@@ -91,6 +91,7 @@ type Server struct {
 	desktopFileOwners                                map[string]string
 	terminals                                        terminalManager
 	notifications                                    notificationHub
+	companion                                        companionHub
 	mobileCLI                                        mobileCLIStore
 	conversationMu                                   sync.Mutex
 	conversationDiscovered                           conversationDiscovery       // guarded by conversationMu
@@ -342,6 +343,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/host-tools/client-bridge", s.remoteClientPluginBridge)
 	mux.HandleFunc("GET "+desktopclient.HostPluginIconPath, s.hostPluginIcon)
 	mux.HandleFunc("GET /api/notifications/events", s.notificationEvents)
+	mux.HandleFunc("GET /api/companion/events", s.companionEvents)
+	mux.HandleFunc("GET /api/companion/desktop-control", s.companionDesktopControl)
+	mux.HandleFunc("POST /api/companion/desktop-control", s.companionDesktopControl)
 	mux.HandleFunc("POST /api/projects/open", s.openProject)
 	mux.HandleFunc("POST /api/projects/save", s.saveProject)
 	mux.HandleFunc("POST /api/projects/remove", s.removeProject)

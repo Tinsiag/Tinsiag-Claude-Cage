@@ -51,6 +51,8 @@ type guestChannelEvent struct {
 	Connection string `json:"connection"`
 	CLIID      string `json:"cli_id"`
 	Seq        int    `json:"seq"`
+	// Activity is the companion's snapshot of the session ("activity" events).
+	Activity json.RawMessage `json:"activity,omitempty"`
 }
 
 type notificationHub struct {
@@ -255,7 +257,7 @@ func (s *Server) monitorTerminalNotifications(ctx context.Context) {
 		s.mu.Unlock()
 		epoch, unlocked := s.account.access()
 		connections := s.terminals.managedConnections()
-		if !ready || !unlocked || len(connections) == 0 {
+		if !ready || !unlocked || (len(connections) == 0 && !s.companion.watched()) {
 			select {
 			case <-ctx.Done():
 				return
@@ -325,6 +327,7 @@ func (s *Server) streamGuestNotifications(ctx context.Context, connections []str
 	payload, err := json.Marshal(map[string]any{
 		"connections": connections,
 		"max_age":     notificationMaxAge.Seconds(),
+		"activity":    true,
 	})
 	if err != nil {
 		return err
@@ -348,6 +351,10 @@ func (s *Server) streamGuestNotifications(ctx context.Context, connections []str
 			continue
 		}
 		if raw.Event == "ping" {
+			continue
+		}
+		if raw.Event == "activity" {
+			s.dispatchCompanionActivity(raw)
 			continue
 		}
 		s.dispatchGuestNotification(raw)

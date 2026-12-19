@@ -1568,5 +1568,73 @@ class ChannelTests(unittest.TestCase):
                 self.assertEqual((event["id"], event["event"]), (f"{late}:approval:a1", "approval_requested"))
                 self.assertFalse(select.select([watcher.stdout], [], [], 0.3)[0], "unexpected extra event")
 
+    def fire_hook(self, connection, **payload):
+        payload.setdefault("session_id", self.session)
+        with patch.object(channel.sys, "stdin", io.StringIO(json.dumps(payload))):
+            channel.hook(connection)
+        return channel.read_json(self.root / connection / "state.json")
+
+    def test_tool_hooks_record_only_safe_activity_for_the_companion(self):
+        connection = str(uuid.uuid4())
+        state = self.fire_hook(connection, hook_event_name="PreToolUse", tool_name="Edit", tool_use_id="t1",
+                               tool_input={"file_path": "/home/u/project/src/Secret Plan.cs", "old_string": "password=hunter2", "new_string": "x"})
+        self.assertEqual(state["tool"]["name"], "Edit")
+        self.assertEqual((state["tool"]["detail"], state["tool"]["phase"], state["tool"]["id"]), ("Secret Plan.cs", "running", "t1"))
+        self.assertNotIn("hunter2", json.dumps(state))
+        first = state["activity_seq"]
+        state = self.fire_hook(connection, hook_event_name="PreToolUse", tool_name="Bash", tool_use_id="t2",
+                               tool_input={"command": "curl -H 'Authorization: Bearer abc' x", "description": "Run   unit tests"})
+        self.assertEqual(state["tool"]["detail"], "Run unit tests")
+        self.assertNotIn("Bearer", json.dumps(state))
+        self.assertGreater(state["activity_seq"], first)
+        state = self.fire_hook(connection, hook_event_name="PreToolUse", tool_name="WebFetch", tool_use_id="t3",
+                               tool_input={"url": "https://user:pw@docs.example.com:443/a?token=1", "prompt": "summarize"})
+        self.assertEqual(state["tool"]["detail"], "docs.example.com")
+        state = self.fire_hook(connection, hook_event_name="PreToolUse", tool_name="Grep", tool_use_id="t4", tool_input={"pattern": "api_key"})
+        self.assertEqual(state["tool"]["detail"], "")
+        state = self.fire_hook(connection, hook_event_name="PostToolUseFailure", tool_name="Grep", tool_use_id="t4", tool_input={})
+        self.assertEqual(state["tool"]["phase"], "failed")
+        state = self.fire_hook(connection, hook_event_name="Stop", transcript_path=str(self.home / "missing.jsonl"))
+        self.assertNotIn("tool", state)
+
+    def test_prompt_submit_confirms_the_pending_companion_message(self):
+        connection = str(uuid.uuid4())
+        with channel.state_file(connection) as state:
+            state["pending_send"] = "req-1"
+        state = self.fire_hook(connection, hook_event_name="UserPromptSubmit")
+        self.assertEqual(state["delivered_request"], "req-1")
+        self.assertEqual(state["prompt_seq"], 1)
+        self.assertNotIn("pending_send", state)
+
+    def test_watch_streams_activity_only_when_asked(self):
+        connection = str(uuid.uuid4())
+        channel.save(self.root / connection / "state.json", {"cli_id": self.session, "busy": True, "activity_seq": 3, "updated_at": time.time(),
+                                                            "tool": {"name": "Read", "id": "t", "phase": "running", "detail": "a.cs", "at": 1},
+                                                            "display": {"id": "m", "text": "hello", "index": 0}, "approvals": [{"id": "a", "tool": "Bash"}]})
+        watcher = self.watcher({"connections": [connection], "heartbeat": 30, "activity": True})
+        first = self.read_event(watcher, timeout=15)
+        self.assertEqual(first["event"], "activity")
+        self.assertEqual(first["activity"]["tool"], {"name": "Read", "id": "t", "phase": "running", "detail": "a.cs"})
+        self.assertEqual((first["activity"]["busy"], first["activity"]["approvals"], first["activity"]["approval_tool"]), (True, 1, "Bash"))
+        # Streamed text is coalesced but the newest text always arrives.
+        for index in range(20):
+            channel.save(self.root / connection / "state.json", {"cli_id": self.session, "busy": True, "activity_seq": 3, "updated_at": time.time(),
+                                                                "tool": {"name": "Read", "id": "t", "phase": "running", "detail": "a.cs"},
+                                                                "display": {"id": "m", "text": "hello" + "!" * index, "index": index}, "approvals": [{"id": "a", "tool": "Bash"}]})
+            time.sleep(0.02)
+        events = []
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            if not select.select([watcher.stdout], [], [], 0.6)[0]:
+                break
+            event = json.loads(watcher.stdout.readline())
+            if event["event"] == "activity":
+                events.append(event)
+        self.assertLess(len(events), 20)
+        self.assertEqual(events[-1]["activity"]["display"], "hello" + "!" * 19)
+        # The approval banner still arrives as before.
+        approvals = [e for e in events if e["event"] == "approval_requested"]
+        self.assertEqual(approvals, [])
+
 if __name__ == "__main__":
     unittest.main()

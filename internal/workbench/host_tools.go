@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -168,10 +169,22 @@ func (s *Server) startHostTools(serving bool) error {
 			}
 		}
 	}
+	// The desktop companion's pause, takeover and input hold stop calls to
+	// plugins that see the screen or use the mouse and keyboard, by what each
+	// plugin declares; filled in once the plugins are loaded.
+	var declaredMu sync.RWMutex
+	declared := map[string][]string{}
+	permissionsOf := func(name string) []string { declaredMu.RLock(); defer declaredMu.RUnlock(); return declared[name] }
 	external, failures := hostbridge.LoadPlugins(ctx, filepath.Join(s.profile, "plugins"), hostbridge.LoadOptions{
 		Taken: hostbridge.CommandTools(true, true), TakenPrompts: []string{desktopclient.HostCommandsPlugin}, Off: off, Version: version.Version,
 		ProjectDir: s.hostActiveProjectDir(), CheckProject: s.checkCLIHostProject,
-		Approve: approvals.ApproveTool, Guest: s.guestPluginCommand, GuestOnly: !serving, Env: s.workspaceControlPluginEnv(control)})
+		Approve: approvals.ApproveTool, Guest: s.guestPluginCommand, GuestOnly: !serving, Env: s.workspaceControlPluginEnv(control),
+		Gate: s.companion.gate(permissionsOf), Observe: s.companion.observe(permissionsOf)})
+	declaredMu.Lock()
+	for _, plugin := range external {
+		declared[plugin.Manifest.Name] = plugin.Manifest.Permissions
+	}
+	declaredMu.Unlock()
 	var problems []string
 	pluginProblems := map[string]string{}
 	missingPrograms := map[string]string{}

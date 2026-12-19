@@ -3787,5 +3787,13 @@
   "设置已保存，但代理核心未能按所选出口网卡重新绑定，外网保持关闭：{0}": "Dejinta waa la kaydiyay, laakiin xudunta wakiilka kuma xirmin kaarka bixitaanka ee la doortay. Gelitaanka dibadda wuu xiran yahay: {0}",
   "{0}（未启用）": "{0} (dansan)",
   "{0}（无 IPv4）": "{0} (IPv4 maqan)",
-  "{0}（不存在）": "{0} (ma jiro)"
+  "{0}（不存在）": "{0} (ma jiro)",
+  "桌宠": "Xayawaanka desktop-ka",
+  "显示桌宠": "Muuji xayawaanka desktop-ka",
+  "让桌宠常驻桌面。Claude 操控电脑时，它会显示实时进度，屏幕四周亮起氛围光。": "Ku hay xayawaanka desktop-kaaga. Marka Claude uu kombiyuutarka maamulayo, wuxuu muujiyaa horumarka si toos ah, geesaha shaashaddana iftiin jilicsan ayaa ifiya.",
+  "当前桌宠": "Xayawaanka hadda",
+  "导入 Codex 桌宠…": "Soo deji xayawaanka Codex…",
+  "桌宠大小": "Cabbirka xayawaanka",
+  "屏幕四周氛围光": "Iftiinka geesaha shaashadda",
+  "移除桌宠": "Ka saar xayawaanka"
 }

@@ -16,6 +16,7 @@
     "clipboardSyncRelease",
     "clipboardSyncWrite",
     "clipboardWrite",
+    "companion",
     "desktopFileAction",
     "exportDiagnostics",
     "exportTheme",
@@ -36,5 +37,10 @@
     "uploadHostFiles",
     "workbenchReady"
   ],
-  "unsupported": {}
+  "unsupported": {
+    "companion": {
+      "macos": "The desktop pet runs in the Windows shell only for now (desktop/windows.companion).",
+      "linux": "The desktop pet runs in the Windows shell only for now (desktop/windows.companion)."
+    }
+  }
 }

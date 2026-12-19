@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Cage Companion: the desktop pet, progress bubble, input panel and screen
+    edge glow shown while Claude controls this computer. A library, so that
+    Cage.Windows can reference it later; the dev harness in
+    ../windows.companion.dev drives it with simulated events.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>Cage.Companion</AssemblyName>
+    <RootNamespace>Cage.Companion</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Cage.Companion.Tests" />
+  </ItemGroup>
+</Project>

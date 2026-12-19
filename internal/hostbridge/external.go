@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -132,6 +133,34 @@ type ToolRequest struct {
 	FromView bool
 }
 
+// CallEvent is one step in the life of a tool call, for observers such as the
+// desktop companion: requested, refused (by Gate), denied (by Approve),
+// started, then completed, failed, cancelled or timeout. A call is reported
+// once whatever the plugin program does inside it, retries included.
+type CallEvent struct {
+	Call     uint64
+	Plugin   string
+	Tool     string
+	FromView bool
+	Phase    string
+	// Detail says why a call did not run or failed; never tool arguments.
+	Detail string
+}
+
+// Call phases reported to External.Observe.
+const (
+	CallRequested = "requested"
+	CallRefused   = "refused"
+	CallDenied    = "denied"
+	CallStarted   = "started"
+	CallCompleted = "completed"
+	CallFailed    = "failed"
+	CallCancelled = "cancelled"
+	CallTimedOut  = "timeout"
+)
+
+var callSequence atomic.Uint64
+
 // RefusedError is a call the user, or the rules, did not let through.
 type RefusedError struct{ Reason error }
 
@@ -246,6 +275,13 @@ type External struct {
 	ProjectDir   string
 	CheckProject func(string) error
 	Approve      func(context.Context, ToolRequest) error
+	// Gate, if set, can refuse a call outright, as while the user has paused
+	// or taken over the computer. It is asked before Approve, again once the
+	// call is approved, and again before the program is started anew for a
+	// retry, so a call waiting on approval cannot slip past a pause.
+	Gate func(ToolRequest) error
+	// Observe, if set, hears each step of every call (see CallEvent).
+	Observe func(CallEvent)
 	// Env, if set, gives the variables added for the plugin's program on
 	// this computer, read again each time it starts.
 	Env func(context.Context) ([]string, error)
@@ -630,23 +666,62 @@ func (e *External) call(ctx context.Context, name string, arguments json.RawMess
 }
 
 func (e *External) callWithin(ctx context.Context, name string, arguments json.RawMessage, fromView bool, wait time.Duration) (*mcp.CallToolResult, error) {
+	request := ToolRequest{Plugin: e.Manifest.Name, Tool: name, Arguments: string(arguments), FromView: fromView}
+	call := callSequence.Add(1)
+	observe := func(phase, detail string) {
+		if e.Observe != nil {
+			e.Observe(CallEvent{Call: call, Plugin: e.Manifest.Name, Tool: name, FromView: fromView, Phase: phase, Detail: detail})
+		}
+	}
+	observe(CallRequested, "")
+	if err := e.gate(request); err != nil {
+		observe(CallRefused, err.Error())
+		return nil, &RefusedError{err}
+	}
 	if e.Approve != nil {
-		if err := e.Approve(ctx, ToolRequest{Plugin: e.Manifest.Name, Tool: name, Arguments: string(arguments), FromView: fromView}); err != nil {
+		if err := e.Approve(ctx, request); err != nil {
+			observe(CallDenied, err.Error())
 			return nil, &RefusedError{err}
 		}
 	}
+	// Approval can take minutes; a pause meanwhile still stops the call.
+	if err := e.gate(request); err != nil {
+		observe(CallRefused, err.Error())
+		return nil, &RefusedError{err}
+	}
+	observe(CallStarted, "")
+	var result *mcp.CallToolResult
+	var err error
 	if wait > 0 {
 		outer := ctx
 		limited, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
-		ctx = limited
-		result, err := e.run(ctx, name, arguments, fromView)
+		result, err = e.run(limited, name, arguments, fromView)
 		if err != nil && limited.Err() != nil && outer.Err() == nil {
+			observe(CallTimedOut, ErrCallTimedOut.Error())
 			return nil, ErrCallTimedOut
 		}
-		return result, err
+	} else {
+		result, err = e.run(ctx, name, arguments, fromView)
 	}
-	return e.run(ctx, name, arguments, fromView)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		observe(CallCancelled, "")
+	case err != nil:
+		observe(CallFailed, err.Error())
+	case result != nil && result.IsError:
+		observe(CallFailed, "")
+	default:
+		observe(CallCompleted, "")
+	}
+	return result, err
+}
+
+func (e *External) gate(request ToolRequest) error {
+	if e.Gate == nil {
+		return nil
+	}
+	return e.Gate(request)
 }
 
 // run calls the tool, starting the plugin's program again once if it is gone.
@@ -693,6 +768,10 @@ func (e *External) run(ctx context.Context, name string, arguments json.RawMessa
 	}
 	if err := e.checkModelProject(project, fromView); err != nil {
 		return nil, err
+	}
+	// The retry is a second chance to act on the computer: ask the gate again.
+	if gateErr := e.gate(ToolRequest{Plugin: e.Manifest.Name, Tool: name, Arguments: string(arguments), FromView: fromView}); gateErr != nil {
+		return nil, &RefusedError{gateErr}
 	}
 	return session.CallTool(ctx, params)
 }
@@ -812,6 +891,9 @@ type LoadOptions struct {
 	ProjectDir   string
 	CheckProject func(string) error
 	Approve      func(context.Context, ToolRequest) error
+	// Gate and Observe are given to every plugin; see External.Gate and External.Observe.
+	Gate    func(ToolRequest) error
+	Observe func(CallEvent)
 	// Env gives the variables from the user's settings for a plugin that
 	// runs on this computer; see External.Env.
 	Env func(ctx context.Context, manifest Manifest) ([]string, error)
@@ -868,7 +950,8 @@ func LoadPlugins(ctx context.Context, dir string, options LoadOptions) ([]*Exter
 		if options.GuestOnly && manifest.Kind != KindGuest {
 			continue
 		}
-		plugin := &External{Manifest: manifest, Dir: path, ProjectDir: options.ProjectDir, CheckProject: options.CheckProject, Approve: approve}
+		plugin := &External{Manifest: manifest, Dir: path, ProjectDir: options.ProjectDir, CheckProject: options.CheckProject, Approve: approve,
+			Gate: options.Gate, Observe: options.Observe}
 		if manifest.Kind == KindGuest {
 			plugin.Spawn = func(ctx context.Context) (*exec.Cmd, error) { return options.Guest(ctx, manifest, path) }
 		} else if options.Env != nil {

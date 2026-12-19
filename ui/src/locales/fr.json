@@ -3787,5 +3787,13 @@
   "设置已保存，但代理核心未能按所选出口网卡重新绑定，外网保持关闭：{0}": "Réglages enregistrés, mais le cœur du proxy n'a pas pu se lier à la carte de sortie choisie. L'accès externe reste fermé : {0}",
   "{0}（未启用）": "{0} (désactivée)",
   "{0}（无 IPv4）": "{0} (sans IPv4)",
-  "{0}（不存在）": "{0} (absente)"
+  "{0}（不存在）": "{0} (absente)",
+  "桌宠": "Compagnon de bureau",
+  "显示桌宠": "Afficher le compagnon de bureau",
+  "让桌宠常驻桌面。Claude 操控电脑时，它会显示实时进度，屏幕四周亮起氛围光。": "Garde le compagnon sur le bureau. Quand Claude contrôle l'ordinateur, il affiche la progression en direct et une lueur douce éclaire les bords de l'écran.",
+  "当前桌宠": "Compagnon actuel",
+  "导入 Codex 桌宠…": "Importer un compagnon Codex…",
+  "桌宠大小": "Taille du compagnon",
+  "屏幕四周氛围光": "Lueur sur les bords de l'écran",
+  "移除桌宠": "Retirer le compagnon"
 }

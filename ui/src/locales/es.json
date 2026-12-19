@@ -3787,5 +3787,13 @@
   "设置已保存，但代理核心未能按所选出口网卡重新绑定，外网保持关闭：{0}": "Ajustes guardados, pero el núcleo del proxy no pudo enlazarse a la tarjeta de salida elegida. El acceso externo permanece cerrado: {0}",
   "{0}（未启用）": "{0} (desactivada)",
   "{0}（无 IPv4）": "{0} (sin IPv4)",
-  "{0}（不存在）": "{0} (no existe)"
+  "{0}（不存在）": "{0} (no existe)",
+  "桌宠": "Mascota de escritorio",
+  "显示桌宠": "Mostrar mascota de escritorio",
+  "让桌宠常驻桌面。Claude 操控电脑时，它会显示实时进度，屏幕四周亮起氛围光。": "Mantén la mascota en el escritorio. Cuando Claude controla el equipo, muestra el progreso en directo y un brillo suave ilumina los bordes de la pantalla.",
+  "当前桌宠": "Mascota actual",
+  "导入 Codex 桌宠…": "Importar mascota de Codex…",
+  "桌宠大小": "Tamaño de la mascota",
+  "屏幕四周氛围光": "Brillo en los bordes de la pantalla",
+  "移除桌宠": "Quitar mascota"
 }

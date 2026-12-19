@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Standalone harness for Cage Companion: shows the pet, bubble, input panel
+    and edge glow on the real desktop, driven by simulated events. It needs no
+    Claude account, virtual machine or Cage backend, and never sends input to
+    other programs.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>Cage.Companion.Dev</AssemblyName>
+    <RootNamespace>Cage.Companion.Dev</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../windows.companion/Cage.Companion.csproj" />
+  </ItemGroup>
+</Project>

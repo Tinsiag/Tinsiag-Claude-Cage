@@ -30,6 +30,7 @@ internal sealed class MainWindow : Form
     private readonly Button complete = new() { Text = InterfaceLanguage.Text("保存后停止环境并完成更新"), AutoSize = true, Visible = false };
     private readonly NotifyIcon tray;
     private readonly ToolStripMenuItem completeUpdateTrayItem;
+    private readonly CompanionHost companion;
     private readonly AppUpdater updater;
     private int expectedPort;
     private bool controllerNeedsUpdate, allowQuit, bootstrapping, initializing, webFailed, quitProbeInFlight, pickerOpen;
@@ -84,10 +85,18 @@ internal sealed class MainWindow : Form
         AddTrayItem("关于 Cage", TrayIconKind.About, (_, _) => MessageBox.Show(this,
             $"Cage {AppUpdater.Version}\n" + InterfaceLanguage.Text("本机隔离编码工作区"),
             InterfaceLanguage.Text("关于 Cage")));
+        // The desktop pet switch, like Codex's: on keeps 月薪喵 (or another imported pet) on the desktop.
+        companion = new CompanionHost(this, script => Script(script), RestoreWindow);
+        var petTrayItem = (ToolStripMenuItem)AddTrayItem("显示桌宠", TrayIconKind.None, (_, _) => ToggleCompanion());
+        companion.EnabledChanged += enabled => {
+            petTrayItem.Checked = enabled;
+            Script("window.dispatchEvent(new CustomEvent('cage-companion-changed',{detail:" + JsonSerializer.Serialize(new { enabled }) + "}));");
+        };
         trayMenu.Items.Add(new ToolStripSeparator());
         AddTrayItem("退出 Cage…", TrayIconKind.Quit, async (_, _) => await RequestQuit(), destructive: true);
         trayMenu.Opening += (_, _) => {
             completeUpdateTrayItem.Visible = controllerNeedsUpdate;
+            petTrayItem.Checked = companion.Enabled;
             foreach (ToolStripItem item in trayMenu.Items)
                 if (item.Tag is TrayItemMetadata meta) item.Text = InterfaceLanguage.Text(meta.SourceKey);
             (chrome ?? WindowChrome.SystemDefault()).ApplyMenu(trayMenu);
@@ -107,6 +116,8 @@ internal sealed class MainWindow : Form
         updater = new AppUpdater(PublishUpdate, () => { allowQuit = true; Close(); }, () => _ = Bootstrap(), report: message => _ = Backend.Report(message));
         Shown += async (_, _) => {
             if (Program.SmokeOutput != null) _ = SmokeDeadline();
+            // The pet does not wait for the workbench; self-tests leave it off.
+            if (Program.SmokeOutput == null) BeginInvoke(companion.Start);
             await Initialize();
         };
         Resize += (_, _) => PublishVisibility(); VisibleChanged += (_, _) => PublishVisibility();
@@ -114,13 +125,19 @@ internal sealed class MainWindow : Form
             SaveWindowPlacement();
             if (!allowQuit && web.Visible && !webFailed && e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)) { e.Cancel = true; Hide(); }
         };
-        FormClosed += (_, _) => { lifetime.Cancel(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose(); };
+        FormClosed += (_, _) => { lifetime.Cancel(); updater.Dispose(); companion.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose(); };
         ToolStripItem AddTrayItem(string source, TrayIconKind icon, EventHandler action, bool destructive = false)
         {
             var item = trayMenu.Items.Add(InterfaceLanguage.Text(source), null, action);
             item.Tag = new TrayItemMetadata(source, icon, destructive);
             return item;
         }
+    }
+
+    private void ToggleCompanion()
+    {
+        if (companion.SetEnabled(!companion.Enabled) is { } problem)
+            MessageBox.Show(this, problem, InterfaceLanguage.Text("桌宠"), MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private WindowChrome? LoadSavedAppearance()
@@ -860,6 +877,7 @@ internal sealed class MainWindow : Form
                     var (exit, data) = await Backend.Json(controllerNeedsUpdate ? ["desktop", "--json", "--existing"] : ["desktop", "--json"], lifetime.Token);
                     if (exit != 0) throw new IOException("工作台会话恢复失败");
                     result = new { url = UpdatePolicy.Entry(data.Text("url")).AbsoluteUri }; break;
+                case "companion": result = companion.Handle(request); break;
                 case "reconnect": result = true; _ = Bootstrap(); break;
                 case "quitNow": result = true; allowQuit = true; BeginInvoke(Close); break;
                 default: throw new InvalidDataException("未知原生操作");

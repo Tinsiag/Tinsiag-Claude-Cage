@@ -706,6 +706,29 @@ def discover(request):
     return sessions
 
 
+# Tools whose single file argument names what Claude is reading or changing.
+FILE_TOOLS = ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "NotebookRead")
+TOOL_PHASES = {"PreToolUse": "running", "PostToolUse": "done", "PostToolUseFailure": "failed"}
+
+
+def tool_activity(payload, event):
+    """What the desktop companion may show about a tool call: its name, the
+    file's base name, Claude's own short description of a command, or a web
+    host. Never command lines, file contents, queries or other arguments."""
+    name = str(payload.get("tool_name") or "")[:120]
+    data = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    detail = ""
+    path = data.get("file_path") or data.get("notebook_path")
+    if name in FILE_TOOLS and isinstance(path, str):
+        detail = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    elif name in ("Bash", "PowerShell") and isinstance(data.get("description"), str):
+        detail = data["description"]
+    elif name == "WebFetch" and isinstance(data.get("url"), str):
+        detail = re.sub(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", "", data["url"]).split("/", 1)[0].rsplit("@", 1)[-1].split(":", 1)[0]
+    return {"name": name, "id": str(payload.get("tool_use_id") or "")[:80], "phase": TOOL_PHASES[event],
+            "detail": clip_text(" ".join(detail.split()), 160), "at": time.time()}
+
+
 def delivered(payload, request_id):
     try:
         with open(payload["transcript_path"], "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
@@ -743,9 +766,20 @@ def hook(connection):
         if event in ("UserPromptSubmit", "PreToolUse"):
             state["busy"] = True
         if event == "UserPromptSubmit":
+            # The companion confirms a message only once Claude took it as a prompt.
+            if state.get("pending_send"):
+                state["delivered_request"] = state["pending_send"]
+            state["prompt_seq"] = state.get("prompt_seq", 0) + 1
+            state.pop("tool", None)
             state.pop("account_failure", None)
             state.pop("stopped", None)
             state.pop("pending_send", None)
+        if event in TOOL_PHASES:
+            state["tool"] = tool_activity(payload, event)
+        if event in ("Stop", "StopFailure", "SessionEnd"):
+            state.pop("tool", None)
+        # Every hook moves the companion's view of this session forward.
+        state["activity_seq"] = state.get("activity_seq", 0) + 1
         if event in ("UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd"):
             state["approvals"] = []
         # A sent message belongs to this Stop only once it is in the transcript;

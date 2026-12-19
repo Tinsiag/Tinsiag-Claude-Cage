@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -702,5 +704,96 @@ func TestPluginPromptsAreForwardedAndFallbackGenerated(t *testing.T) {
 	// Runtime prompt output containing a reserved word is rejected.
 	if _, err := session.GetPrompt(ctx, &mcp.GetPromptParams{Name: "leaky_prompt"}); err == nil {
 		t.Fatal("expected leaky_prompt returning reserved wording to be refused")
+	}
+}
+
+func TestGateAndObserveFollowEachCallOnce(t *testing.T) {
+	root := t.TempDir()
+	dir := writePlugin(t, root, "fragile", "dies")
+	manifest, err := LoadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	var events []CallEvent
+	var paused atomic.Bool
+	approvals := 0
+	plugin := &External{Manifest: manifest, Dir: dir,
+		Observe: func(event CallEvent) { mu.Lock(); events = append(events, event); mu.Unlock() },
+		Gate: func(ToolRequest) error {
+			if paused.Load() {
+				return errors.New("paused by the user")
+			}
+			return nil
+		},
+		// The user pauses while this call waits for approval.
+		Approve: func(_ context.Context, request ToolRequest) error {
+			approvals++
+			if strings.Contains(request.Arguments, "pause-during-approval") {
+				paused.Store(true)
+			}
+			return nil
+		},
+	}
+	if err := plugin.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer plugin.Close()
+	phases := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		var list []string
+		for _, event := range events {
+			list = append(list, event.Phase)
+		}
+		events = nil
+		return strings.Join(list, ",")
+	}
+
+	if result, err := plugin.call(ctx, "repeat_text", json.RawMessage(`{"text":"ok"}`), false); err != nil || result.IsError {
+		t.Fatalf("call: %v %+v", err, result)
+	}
+	if got := phases(); got != "requested,started,completed" {
+		t.Fatalf("phases %s", got)
+	}
+	// The program exits and is started again inside one call: one start, one end.
+	_, _ = plugin.call(ctx, "repeat_text", json.RawMessage(`{"text":"die"}`), false)
+	if got := phases(); strings.Count(got, CallStarted) != 1 || strings.Count(got, CallRequested) != 1 {
+		t.Fatalf("a retried call was reported %s", got)
+	}
+	// A pause that arrives while approval is pending still stops the call.
+	if _, err := plugin.call(ctx, "repeat_text", json.RawMessage(`{"text":"pause-during-approval"}`), false); err == nil {
+		t.Fatal("a call paused during approval ran")
+	} else if !strings.Contains(err.Error(), "paused by the user") {
+		t.Fatalf("error %v", err)
+	}
+	if got := phases(); got != "requested,refused" {
+		t.Fatalf("phases %s", got)
+	}
+	// While paused nothing reaches approval.
+	before := approvals
+	if _, err := plugin.call(ctx, "repeat_text", json.RawMessage(`{"text":"x"}`), false); err == nil {
+		t.Fatal("a paused call ran")
+	}
+	if approvals != before {
+		t.Fatal("a paused call was put to the user")
+	}
+	if got := phases(); got != "requested,refused" {
+		t.Fatalf("phases %s", got)
+	}
+	paused.Store(false)
+	plugin.Approve = func(context.Context, ToolRequest) error { return errors.New("no") }
+	_, _ = plugin.call(ctx, "repeat_text", json.RawMessage(`{"text":"x"}`), false)
+	if got := phases(); got != "requested,denied" {
+		t.Fatalf("phases %s", got)
+	}
+	plugin.Approve = nil
+	cancelled, stop := context.WithCancel(ctx)
+	stop()
+	_, _ = plugin.call(cancelled, "repeat_text", json.RawMessage(`{"text":"x"}`), false)
+	if got := phases(); got != "requested,started,cancelled" {
+		t.Fatalf("phases %s", got)
 	}
 }

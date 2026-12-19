@@ -77,6 +77,10 @@ Windows 同时安装了原生 Claude Desktop（MSIX）或 CLI 时，先确认连
 
 反馈问题时提供 Cage 版本、Windows 版本与内部版本号、CPU 架构、失败步骤和错误原文。不要附带代理密码、订阅链接、会话地址或未脱敏的配置文件。
 
+## 桌宠
+
+托盘菜单的「显示桌宠」或「设置 → 外观 → 桌宠」可以让 Codex 格式的桌宠常驻桌面；Claude 操控电脑时它会显示实时进度。详见 [Windows 桌宠](windows-companion.md)。
+
 ## Windows 源码构建
 
 在 Windows x64 上安装以下工具。构建脚本需要 PowerShell 7，可用 `pwsh` 打开终端。安装命令行工具后重新打开终端，或在当前会话中更新 `PATH`。

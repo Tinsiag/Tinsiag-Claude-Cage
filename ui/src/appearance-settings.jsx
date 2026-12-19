@@ -37,6 +37,7 @@ import {
   uiFontSuggestionsForPlatform,
 } from "./appearance-state.mjs";
 import { useTranslation } from "./interface-language.mjs";
+import { DesktopPetSettings } from "./desktop-pet-settings";
 
 const codeFontSuggestions = ["SF Mono", "Menlo", "Monaco", "JetBrains Mono"];
 const windowsCodeFontSuggestions = ["Cascadia Mono", "Cascadia Code", "Consolas", "JetBrains Mono"];
@@ -866,6 +867,7 @@ export function AppearanceSettings() {
             </div>
           </div>
         </div>
+        {isWindows && nativeAvailable() && <DesktopPetSettings />}
       </fieldset>
       {(error || syncError) && (
         <div className="error-message" role="alert">

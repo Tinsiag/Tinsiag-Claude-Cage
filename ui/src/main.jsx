@@ -3,7 +3,7 @@ import { rememberDragRelease, reorderedTap } from "./reordered-tap.mjs";
 import { adjacentTerminal, containsPane, resizeTerminalSplit, splitTerminal } from "./terminal-splits.mjs";
 import { canPlaceTerminalSplit, terminalLayoutScope } from "./workspace-layout-state.mjs";
 import { savedLayoutTab, useWorkspaceLayout } from "./workspace-layout.js";
-import { isMac, shortcut } from "./platform.mjs";
+import { isMac, isWindows, shortcut } from "./platform.mjs";
 import { resolveWorkbenchShortcut } from "./workbench-shortcuts.mjs";
 import {
   DEFAULT_SIDEBAR_WIDTH,
@@ -35,6 +35,7 @@ import {
   supersedeDialog,
 } from "./workbench-dialog-state.mjs";
 import { api, normalizeURL, native, nativeAvailable } from "./api";
+import { installCompanionBridge } from "./companion-bridge.mjs";
 import { clientKeyboard, clientStorageKey, getClientContext, isRemoteClient, runtimeURL, runtimeSocketURL } from "./client-context.mjs";
 import { shareClipboard } from "./shared-clipboard.mjs";
 import { RemoteView, TerminalView, Modal } from "./views";
@@ -1515,6 +1516,27 @@ function App() {
       stream.close();
     };
   }, [status?.ready, clipboardConnection]);
+  // The Windows desktop pet follows this computer's own sessions through this page.
+  const companionBridgeRef = useRef(null);
+  useEffect(() => {
+    const context = getClientContext();
+    if (!status?.ready || context.mode !== "local" || context.client_only || !isWindows || !nativeAvailable()) return;
+    const bridge = installCompanionBridge({
+      runtimeURL,
+      native,
+      api,
+      openTerminal: (terminalId) => window.dispatchEvent(new CustomEvent("cage-notification-click", { detail: { terminal_id: terminalId } })),
+    });
+    companionBridgeRef.current = bridge;
+    return () => {
+      bridge.close();
+      companionBridgeRef.current = null;
+    };
+  }, [status?.ready]);
+  useEffect(() => {
+    const viewing = layout?.active || "";
+    companionBridgeRef.current?.viewed(viewing.startsWith("terminal:") ? viewing.slice("terminal:".length) : null);
+  }, [layout?.active, status?.ready]);
   useEffect(() => {
     if (!status?.ready) return;
     const stream = new EventSource(runtimeURL("/browser/events"));
