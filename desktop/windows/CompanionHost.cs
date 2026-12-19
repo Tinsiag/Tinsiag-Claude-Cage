@@ -175,7 +175,7 @@ internal sealed class CompanionHost : IDisposable
         var operation = request.Text("operation");
         switch (operation)
         {
-            case "ready" or "connection" or "viewed" or "event" or "reply":
+            case "ready" or "closed" or "connection" or "viewed" or "event" or "reply":
                 Controller();
                 bridge!.Receive(operation, request);
                 return true;

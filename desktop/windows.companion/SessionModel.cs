@@ -68,8 +68,11 @@ public sealed record SessionViewed(string? TerminalId) : CompanionEvent;
 /// <summary>A step of a desktop plugin call, from the host's execution layer.</summary>
 public sealed record DesktopCall(long Call, string Plugin, string Tool, string Phase, bool FromView, string Detail = "") : CompanionEvent;
 
-/// <summary>The host's pause, takeover and input hold for desktop plugins.</summary>
-public sealed record DesktopControl(ControlState State, bool Hold) : CompanionEvent;
+/// <summary>The host's pause, takeover and input hold for desktop plugins. Rev grows with each change (0: unknown).</summary>
+public sealed record DesktopControl(ControlState State, bool Hold, long Rev = 0) : CompanionEvent;
+
+/// <summary>The workbench page (re)loaded and takes requests; ones sent to the page before it are lost.</summary>
+public sealed record ChannelReady : CompanionEvent;
 
 /// <summary>The live event stream connected or dropped.</summary>
 public sealed record SourceConnection(bool Connected, string Detail = "") : CompanionEvent;

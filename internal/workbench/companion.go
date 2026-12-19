@@ -50,6 +50,10 @@ type companionEvent struct {
 	// For "desktop-control".
 	State string `json:"state,omitempty"`
 	Hold  bool   `json:"hold,omitempty"`
+	// Rev orders control states, so a late answer never replaces a newer one.
+	Rev int64 `json:"rev,omitempty"`
+	// HoldSeq answers a hold request: the newest one applied for its owner.
+	HoldSeq int64 `json:"hold_seq,omitempty"`
 }
 
 // Desktop control states set by the user through the companion.
@@ -59,15 +63,43 @@ const (
 	desktopTakenOver = "taken_over"
 )
 
+// An input hold is a lease. The pet renews it while its input panel is open;
+// if the pet's window crashes or loses its page, the hold ends by itself
+// instead of stopping desktop tools for good.
+const (
+	companionHoldLease = 20 * time.Second
+	// A released or lapsed hold is remembered this long, so that a request
+	// overtaken on the way cannot bring it back.
+	companionHoldMemory = 5 * time.Minute
+)
+
+// companionHold is one pet controller's input hold.
+type companionHold struct {
+	seq     int64
+	until   time.Time // zero: released
+	touched time.Time
+}
+
 type companionHub struct {
 	mu          sync.Mutex
 	subscribers map[chan companionEvent]struct{}
 	// The newest activity per terminal, replayed to a new subscriber so the
 	// pet starts from the real state instead of waiting for the next hook.
 	latest map[string]companionEvent
-	// The gate for desktop tools.
+	// The gate for desktop tools: the user's own pause or takeover, and apart
+	// from it the input holds, by owner. Neither ever changes the other.
 	state string
-	hold  bool
+	holds map[string]companionHold
+	lapse *time.Timer // publishes the state when the last lease runs out
+	rev   int64
+	now   func() time.Time // for tests; nil: time.Now
+}
+
+func (h *companionHub) clock() time.Time {
+	if h.now != nil {
+		return h.now()
+	}
+	return time.Now()
 }
 
 // watched reports whether a pet window listens, so the guest watcher runs
@@ -103,6 +135,10 @@ func (h *companionHub) subscribe() (<-chan companionEvent, []companionEvent, fun
 func (h *companionHub) publish(event companionEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.publishLocked(event)
+}
+
+func (h *companionHub) publishLocked(event companionEvent) {
 	if event.Kind == "activity" && event.TerminalID != "" {
 		if h.latest == nil {
 			h.latest = map[string]companionEvent{}
@@ -130,7 +166,23 @@ func (h *companionHub) controlLocked() companionEvent {
 	if state == "" {
 		state = desktopRunning
 	}
-	return companionEvent{Kind: "desktop-control", State: state, Hold: h.hold}
+	if h.rev == 0 {
+		// Revisions keep growing over a restart of this program.
+		h.rev = h.clock().UnixMilli() * 1000
+	}
+	return companionEvent{Kind: "desktop-control", State: state, Hold: !h.heldUntilLocked().IsZero(), Rev: h.rev}
+}
+
+// heldUntilLocked returns when the last live input hold runs out, or zero.
+func (h *companionHub) heldUntilLocked() time.Time {
+	now := h.clock()
+	var last time.Time
+	for _, hold := range h.holds {
+		if hold.until.After(now) && hold.until.After(last) {
+			last = hold.until
+		}
+	}
+	return last
 }
 
 func (h *companionHub) control() companionEvent {
@@ -139,30 +191,100 @@ func (h *companionHub) control() companionEvent {
 	return h.controlLocked()
 }
 
-// setControl changes the gate and tells every window. state "" keeps it.
-func (h *companionHub) setControl(state string, hold *bool) (companionEvent, error) {
+// changedLocked gives the control state a new revision and tells every window.
+func (h *companionHub) changedLocked() companionEvent {
+	h.controlLocked() // the first revision
+	h.rev++
+	event := h.controlLocked()
+	h.publishLocked(event)
+	return event
+}
+
+// setState records the user's pause, takeover or resume. Input holds stay.
+func (h *companionHub) setState(state string) (companionEvent, error) {
 	switch state {
-	case "", desktopRunning, desktopPaused, desktopTakenOver:
+	case desktopRunning, desktopPaused, desktopTakenOver:
 	default:
 		return companionEvent{}, fmt.Errorf("unknown desktop control state %q", state)
 	}
 	h.mu.Lock()
-	if state != "" {
-		h.state = state
+	defer h.mu.Unlock()
+	h.state = state
+	return h.changedLocked(), nil
+}
+
+// setHold starts, renews or releases one owner's input hold. Requests carry a
+// growing sequence number: one overtaken by a newer request changes nothing.
+// The answer's HoldSeq is the newest request applied, so the caller can tell.
+// A pause or takeover by the user is never changed here.
+func (h *companionHub) setHold(owner string, seq int64, hold bool) (companionEvent, error) {
+	if owner == "" || len(owner) > 64 || seq <= 0 {
+		return companionEvent{}, errors.New("an input hold needs its owner and a sequence number")
 	}
-	if hold != nil {
-		h.hold = *hold
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := h.clock()
+	for id, old := range h.holds {
+		if id != owner && !old.until.After(now) && now.Sub(old.touched) > companionHoldMemory {
+			delete(h.holds, id)
+		}
 	}
+	current := h.holds[owner]
+	if seq <= current.seq {
+		event := h.controlLocked()
+		event.HoldSeq = current.seq
+		return event, nil
+	}
+	before := !h.heldUntilLocked().IsZero()
+	next := companionHold{seq: seq, touched: now}
+	if hold {
+		next.until = now.Add(companionHoldLease)
+	}
+	if h.holds == nil {
+		h.holds = map[string]companionHold{}
+	}
+	h.holds[owner] = next
+	h.watchLapseLocked()
 	event := h.controlLocked()
-	h.mu.Unlock()
-	h.publish(event)
+	if event.Hold != before { // a renewal is not news
+		event = h.changedLocked()
+	}
+	event.HoldSeq = seq
 	return event, nil
+}
+
+// watchLapseLocked arranges for the windows to hear when a hold is not renewed.
+// The gate itself compares times and does not depend on it.
+func (h *companionHub) watchLapseLocked() {
+	if h.lapse != nil {
+		h.lapse.Stop()
+		h.lapse = nil
+	}
+	until := h.heldUntilLocked()
+	if until.IsZero() {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(until.Sub(h.clock())+10*time.Millisecond, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.lapse != timer {
+			return
+		}
+		h.lapse = nil
+		if h.heldUntilLocked().IsZero() {
+			h.changedLocked()
+		} else {
+			h.watchLapseLocked()
+		}
+	})
+	h.lapse = timer
 }
 
 var (
 	errDesktopPaused    = errors.New("用户已在 Cage 桌宠中暂停桌面操作；请等待用户继续后再操作电脑")
 	errDesktopTakenOver = errors.New("用户已接管电脑，桌面操作已停止；请不要继续操作电脑，等待用户的新指示")
-	errDesktopHold      = errors.New("用户正在 Cage 桌宠输入框中输入，桌面操作暂时停止；请稍后重试")
+	errDesktopHold      = errors.New("用户正在 Cage 桌宠输入框中输入，桌面操作暂时停止；用户发送或收起输入框后会自动恢复，请等待几秒，重新截图确认屏幕后再继续")
 )
 
 // desktopPlugin reports whether a plugin sees the screen or acts with the
@@ -321,12 +443,25 @@ func (s *Server) companionDesktopControl(w http.ResponseWriter, r *http.Request)
 	}
 	var input struct {
 		State string `json:"state"`
+		// An input hold, with the pet controller that owns it and its sequence.
 		Hold  *bool  `json:"hold"`
+		Owner string `json:"owner"`
+		Seq   int64  `json:"seq"`
 	}
 	if !readJSON(w, r, &input, 4<<10) {
 		return
 	}
-	event, err := s.companion.setControl(input.State, input.Hold)
+	if (input.State == "") == (input.Hold == nil) {
+		http.Error(w, "set either the desktop control state or an input hold", http.StatusBadRequest)
+		return
+	}
+	var event companionEvent
+	var err error
+	if input.Hold != nil {
+		event, err = s.companion.setHold(input.Owner, input.Seq, *input.Hold)
+	} else {
+		event, err = s.companion.setState(input.State)
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

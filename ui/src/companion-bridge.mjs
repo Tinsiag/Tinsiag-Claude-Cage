@@ -61,7 +61,7 @@ export function installCompanionBridge({ runtimeURL, native, api, openTerminal, 
       case "control":
         return api("/companion/desktop-control", { state: command.state });
       case "hold":
-        return api("/companion/desktop-control", { hold: Boolean(command.hold) });
+        return api("/companion/desktop-control", { hold: Boolean(command.hold), owner: command.owner, seq: command.seq });
       case "open":
         if (command.terminal_id) openTerminal(command.terminal_id);
         return { ok: true };
@@ -94,7 +94,7 @@ export function installCompanionBridge({ runtimeURL, native, api, openTerminal, 
       clearTimeout(retry);
       stream?.close();
       target.removeEventListener("cage-companion-command", onCommand);
-      void forward("connection", { connected: false });
+      void forward("closed", {});
     },
   };
 }

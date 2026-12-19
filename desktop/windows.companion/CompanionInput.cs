@@ -36,6 +36,13 @@ public sealed class ImeSafeTextBox : TextBox
         base.WndProc(ref m);
     }
 
+    /// <summary>A composition does not outlive the focus, even when its end message never arrives.</summary>
+    protected override void OnLostFocus(EventArgs e)
+    {
+        base.OnLostFocus(e);
+        composing = false;
+    }
+
     protected override bool IsInputKey(Keys keyData) => keyData is Keys.Enter or (Keys.Enter | Keys.Shift) || base.IsInputKey(keyData);
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -113,16 +120,19 @@ public sealed class CompanionInput : Form
     private readonly LinkLabel cancel = new() { AutoSize = false, Text = "取消发送", Font = new Font("Microsoft YaHei UI", 8.5f), TextAlign = ContentAlignment.MiddleRight, Visible = false };
     private readonly ToolTip tips = new();
     private string? cancelId;
+    private string? retryId;
     private bool loadingSessions;
     private BubblePalette palette = BubblePalette.Light;
     private bool excluded;
 
-    public event Action<string>? SendRequested;
+    /// <summary>Takes the note; false leaves the text in the box.</summary>
+    public event Func<string, bool>? SendRequested;
     public event Action<ControlState>? ControlRequested;
     public event Action? CloseRequested;
     /// <summary>The user chose a session (null: automatic).</summary>
     public event Action<string?>? SessionChosen;
     public event Action<string>? CancelRequested;
+    public event Action<string>? RetryRequested;
     public event Action? OpenSessionRequested;
 
     public CompanionInput()
@@ -167,7 +177,11 @@ public sealed class CompanionInput : Form
             SessionChosen?.Invoke(sessions.SelectedItem is SessionChoice { TerminalId.Length: > 0 } choice ? choice.TerminalId : null);
         };
         open.LinkClicked += (_, _) => OpenSessionRequested?.Invoke();
-        cancel.LinkClicked += (_, _) => { if (cancelId != null) CancelRequested?.Invoke(cancelId); };
+        cancel.LinkClicked += (_, _) =>
+        {
+            if (retryId != null) RetryRequested?.Invoke(retryId);
+            else if (cancelId != null) CancelRequested?.Invoke(cancelId);
+        };
         foreach (var button in new[] { pause, resume, takeOver, send, close })
         {
             button.FlatStyle = FlatStyle.Flat;
@@ -230,13 +244,16 @@ public sealed class CompanionInput : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
-    private void Submit()
+    /// <summary>Enter or the send button. The box empties only once the note is safely queued.</summary>
+    internal void Submit()
     {
         var text = box.Text.Trim();
-        if (text.Length == 0 || !sendAllowed) return;
-        SendRequested?.Invoke(text);
-        box.Clear();
+        if (text.Length == 0 || !sendAllowed || box.Composing) return;
+        if (SendRequested?.Invoke(text) == true) box.Clear();
     }
+
+    /// <summary>The panel is in use: it has the focus (an input method's candidate window does not take it) or its session list is open.</summary>
+    public bool Engaged => ContainsFocus || sessions.DroppedDown;
 
     public void SetPalette(BubblePalette next) { palette = next; ApplyPalette(next); }
 
@@ -323,10 +340,14 @@ public sealed class CompanionInput : Form
             : $"{Receipt(last)}{(waiting > 0 ? $" · 待发送 {waiting} 条" : "")}";
         var queued = state.Messages.LastOrDefault(m => m.Status == MessageStatus.Queued);
         cancelId = queued?.Id;
-        cancel.Visible = queued != null;
+        retryId = last?.Status == MessageStatus.Failed ? last.Id : null;
+        cancel.Text = retryId != null ? "重新发送" : "取消发送";
+        cancel.Visible = queued != null || retryId != null;
         warning.Visible = state.Simulated || state.DesktopActive;
         warning.Text = state.Simulated ? "当前为模拟测试：消息不会发给 Claude，暂停和接管也不会真正停止桌面控制。"
-            : state.DesktopActive ? "输入期间桌面操作已暂停，收起面板后继续" : "";
+            : state.Control == ControlState.Paused ? "你已暂停桌面操作；发送消息不会恢复，点“继续”才会恢复"
+            : state.Control == ControlState.TakenOver ? "你已接管电脑；发送消息不会交还，点“继续”才会恢复"
+            : state.DesktopActive ? "输入期间桌面操作已暂停，发送或收起后继续" : "";
         warning.ForeColor = state.Simulated ? Color.FromArgb(0xB4, 0x6A, 0x0C) : Color.FromArgb(0x4C, 0x7A, 0xC0);
     }
 

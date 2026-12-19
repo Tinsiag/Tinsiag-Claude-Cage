@@ -56,7 +56,7 @@ public static class CompanionProtocol
                     "paused" => ControlState.Paused,
                     "taken_over" => ControlState.TakenOver,
                     _ => ControlState.Running,
-                }, Bool(e, "hold"));
+                }, Bool(e, "hold"), Number(e, "rev"));
         }
         return null;
     }
@@ -64,7 +64,7 @@ public static class CompanionProtocol
     internal static string Text(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
 
-    private static long Number(JsonElement e, string name) =>
+    internal static long Number(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) ? n : 0;
 
     private static bool Bool(JsonElement e, string name) =>
@@ -106,11 +106,16 @@ public sealed class ShellBridge : ICompanionEventSource, ICompanionChannel
         switch (operation)
         {
             case "ready":
+                // A new page: what was asked of the one before will not be answered.
+                FailPending();
                 ready = true;
+                Received?.Invoke(new ChannelReady());
+                break;
+            case "closed":
+                Disconnected();
                 break;
             case "connection":
                 var connected = message.TryGetProperty("connected", out var c) && c.ValueKind == JsonValueKind.True;
-                if (connected) ready = true;
                 Received?.Invoke(new SourceConnection(connected));
                 break;
             case "viewed":
@@ -141,12 +146,17 @@ public sealed class ShellBridge : ICompanionEventSource, ICompanionChannel
     public void Disconnected()
     {
         ready = false;
-        foreach (var id in pending.Keys)
-            if (pending.TryRemove(id, out var waiting)) waiting.TrySetException(new InvalidOperationException("与 Cage 工作台的连接已断开"));
+        FailPending();
         Received?.Invoke(new SourceConnection(false));
     }
 
-    private async Task<JsonElement> Command(object command, CancellationToken cancellation)
+    private void FailPending()
+    {
+        foreach (var id in pending.Keys)
+            if (pending.TryRemove(id, out var waiting)) waiting.TrySetException(new InvalidOperationException("与 Cage 工作台的连接已断开"));
+    }
+
+    private async Task<JsonElement> Command(object command, CancellationToken cancellation, TimeSpan? within = null)
     {
         var id = Guid.NewGuid().ToString();
         var waiting = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -155,7 +165,7 @@ public sealed class ShellBridge : ICompanionEventSource, ICompanionChannel
         // Insert the id without a second serializer pass over the payload.
         post(json.Insert(1, $"\"id\":\"{id}\","));
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        limit.CancelAfter(timeout);
+        limit.CancelAfter(within ?? timeout);
         try { return await waiting.Task.WaitAsync(limit.Token); }
         finally { pending.TryRemove(id, out _); }
     }
@@ -193,16 +203,21 @@ public sealed class ShellBridge : ICompanionEventSource, ICompanionChannel
         catch (Exception error) when (error is InvalidOperationException or OperationCanceledException) { return false; }
     }
 
-    public async Task SetInputHoldAsync(bool hold, CancellationToken cancellation)
+    public async Task<bool> SetInputHoldAsync(string owner, long seq, bool hold, CancellationToken cancellation)
     {
-        if (!ready) return;
+        if (!ready) return false;
         try
         {
-            var result = await Command(new { type = "hold", hold }, cancellation);
-            if (CompanionProtocol.Parse(result) is DesktopControl control) Received?.Invoke(control);
+            // Well inside the host's lease, so that a lost answer is retried before the hold lapses.
+            var result = await Command(new { type = "hold", hold, owner, seq }, cancellation, HoldAnswer < timeout ? HoldAnswer : timeout);
+            if (CompanionProtocol.Parse(result) is not DesktopControl control) return false;
+            Received?.Invoke(control);
+            return CompanionProtocol.Number(result, "hold_seq") == seq;
         }
-        catch (Exception error) when (error is InvalidOperationException or OperationCanceledException) { }
+        catch (Exception error) when (error is InvalidOperationException or OperationCanceledException) { return false; }
     }
+
+    private static readonly TimeSpan HoldAnswer = TimeSpan.FromSeconds(4);
 
     public void OpenSession(string? terminalId)
     {

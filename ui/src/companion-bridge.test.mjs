@@ -56,11 +56,11 @@ test("sends a note to the named session and reports busy without losing it", asy
 test("desktop control, input hold and opening a session", async () => {
   const { calls, opened, command, bridge, sent } = harness(async (path, body) => ({ path, body }));
   command({ id: "a", type: "control", state: "taken_over" });
-  command({ id: "b", type: "hold", hold: true });
+  command({ id: "b", type: "hold", hold: true, owner: "pet", seq: 3 });
   command({ id: "c", type: "open", terminal_id: "t9" });
   command({ id: "d", type: "nope" });
   await settle(); await settle();
-  assert.deepEqual(calls.map((c) => c[1]), [{ state: "taken_over" }, { hold: true }]);
+  assert.deepEqual(calls.map((c) => c[1]), [{ state: "taken_over" }, { hold: true, owner: "pet", seq: 3 }]);
   assert.deepEqual(opened, ["t9"]);
   assert.ok(sent.some((m) => m.operation === "reply" && m.id === "d" && m.error));
   bridge.viewed("t1");
@@ -70,4 +70,6 @@ test("desktop control, input hold and opening a session", async () => {
   assert.deepEqual(sent.filter((m) => m.operation === "viewed").map((m) => m.terminal_id), ["t1", null]);
   bridge.close();
   assert.ok(FakeSource.last.closed);
+  // The shell learns that this page answers nothing any more.
+  assert.equal(sent.at(-1).operation, "closed");
 });

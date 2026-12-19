@@ -41,6 +41,19 @@ public sealed class CompanionController : IDisposable
     private BubbleContent? manualBubble;
     private bool connected = true;
     private string connectionDetail = "";
+    private readonly InputHold hold;
+    // Runs while the panel is open: keeps the host's hold and notices a panel the user left.
+    private readonly System.Windows.Forms.Timer panelTimer = new() { Interval = 500 };
+    private bool inputOpen;
+    private string draft = "";           // kept when the panel closes or its window is lost
+    private long lastRenew;
+    private long leftAt = -1;            // since when the open panel has not been in use
+    private long controlRev;
+    private CompanionMessage? note;      // the last submitted note, for the bubble
+    private long noteSettled = -1;       // when it stopped needing attention
+    private long noteSince;
+
+    internal const int RenewMs = 5000, BlankLeaveMs = 1000, DraftLeaveMs = 4000, NoteFollowMs = 15_000, NoteFailedMs = 15_000, NoteAnswerMs = 30_000;
 
     public CompanionController(CompanionSettings settings, CodexPetProvider pets, ICompanionChannel? channel = null)
     {
@@ -57,19 +70,33 @@ public sealed class CompanionController : IDisposable
         Messages = new CompanionMessageQueue();
         Sessions = new SessionTracker();
         Binder = new SessionBinder();
+        hold = new InputHold(() => this.channel, Log, lifetime.Token);
+        // Notes wait for the release (see PumpMessages).
+        hold.Confirmed += () => { if (!disposed) { PumpMessages(); Refresh(); } };
+        panelTimer.Tick += (_, _) => WatchPanel(input?.Engaged == true);
 
         Machine.PhaseChanged += OnDesktopPhaseChanged;
-        Messages.Changed += RefreshInput;
+        Messages.Changed += OnMessagesChanged;
         Pet.Moved += FollowPet;
         Pet.Clicked += ToggleInput;
         Pet.DoubleClicked += () => { Log("双击桌宠：打开对应会话"); this.channel.OpenSession(Binder.Bound); };
         Pet.ContextRequested += ShowMenu;
         Pet.Dragged += OnDragged;
         Pet.Left += () => { if (!PetShown) Bubble.HideNow(); };
-        Bubble.Clicked += () => { bubbleExpanded = !bubbleExpanded; Refresh(); };
+        Bubble.Clicked += () =>
+        {
+            if (note?.Status == MessageStatus.Failed) { OpenInput(); return; } // where it can be sent again
+            bubbleExpanded = !bubbleExpanded;
+            Refresh();
+        };
         Displays.Changed += (_, _) => { ClampPet(); UpdateAmbientDisplays(); };
         tick.Tick += (_, _) => OnTick();
-        retryTimer.Tick += (_, _) => PumpMessages();
+        retryTimer.Tick += (_, _) =>
+        {
+            // A hold reported after ours was released: ask the host how it stands now.
+            if (hold.Released && Hold) hold.Resync();
+            PumpMessages();
+        };
         ApplySettings();
     }
 
@@ -91,6 +118,9 @@ public sealed class CompanionController : IDisposable
     /// <summary>The host's pause, takeover and input hold, as last reported.</summary>
     public ControlState Control { get; private set; } = ControlState.Running;
     public bool Hold { get; private set; }
+    /// <summary>This controller's own input hold: wanted, and confirmed by the host.</summary>
+    public InputHold InputHold => hold;
+    public bool InputOpen => inputOpen;
     /// <summary>The pet shows: the user's switch is on and a pet is loaded, or the harness previews it.</summary>
     public bool PetShown => Sprite != null && (Settings.Enabled || preview);
     /// <summary>Kept for the harness: the switch is on and a pet is loaded.</summary>
@@ -173,12 +203,15 @@ public sealed class CompanionController : IDisposable
         channel = nextChannel;
         source.Received += OnReceived;
         Log($"已连接事件源：{next.Label}{(next.IsSimulated ? "（模拟）" : "")}");
+        controlRev = 0;
+        if (inputOpen) hold.Set(true);
         RefreshInput();
         tick.Start();
     }
 
     public void Detach()
     {
+        hold.Set(false); // asked on the old channel, while it is still there
         if (source != null) source.Received -= OnReceived;
         source = null;
         channel = new UnboundChannel();
@@ -202,14 +235,25 @@ public sealed class CompanionController : IDisposable
                 OnDesktopCall(call, now);
                 break;
             case DesktopControl control:
+                // Answers and events travel separately; an older state arriving late is dropped.
+                if (control.Rev != 0 && control.Rev < controlRev) return;
+                controlRev = control.Rev;
                 var changed = control.State != Control;
+                if (!changed && control.Hold == Hold) return;
                 Control = control.State;
                 Hold = control.Hold;
                 if (changed) Machine.Apply(new ControlStateChanged(control.State), now);
                 if (control.State == ControlState.TakenOver) Ambient.SetMode(AmbientMode.Off, fast: true);
                 Log($"桌面控制：{control.State}{(control.Hold ? "（输入中，已暂停桌面操作）" : "")}");
+                if (!Hold) PumpMessages();
+                break;
+            case ChannelReady:
+                controlRev = 0;
+                hold.Resync();
+                PumpMessages();
                 break;
             case SourceConnection connection:
+                if (connection.Connected && !connected) { controlRev = 0; hold.Resync(); }
                 connected = connection.Connected;
                 connectionDetail = connection.Detail;
                 Log(connected ? "事件流已连接" : "事件流断开，正在重新连接…");
@@ -292,11 +336,14 @@ public sealed class CompanionController : IDisposable
         if (runningCalls.Count == 0) { Pet.SetClickThrough(false); Bubble.SetClickThrough(false); }
     }
 
-    private void UpdateBinding()
+    /// <param name="chosen">The user just picked a session: that applies at once, even with the panel open.</param>
+    private void UpdateBinding(bool chosen = false)
     {
         Binder.Mode = Settings.Binding;
         Binder.Pinned = Settings.PinnedTerminal;
         Binder.AllowSwitch = Settings.AllowSessionSwitch;
+        // The panel shows where a note goes, and the pet stays with a session it just sent to.
+        Binder.Locked = !chosen && (inputOpen || NoteShown(Now) && Now - noteSince < NoteFollowMs);
         if (Binder.Update(Sessions.Sessions))
         {
             lookKey = "";
@@ -329,6 +376,7 @@ public sealed class CompanionController : IDisposable
     {
         var now = Now;
         var changed = Machine.Tick(now) | Sessions.Tick(now);
+        if (note != null && !NoteShown(now)) { note = null; changed = true; }
         // A desktop phase with no desktop call for a while has ended, whatever the hooks said.
         if (Machine.Visible && runningCalls.Count == 0 && lastDesktopCall > 0 && now - lastDesktopCall > 45_000
             && Machine.Phase is not (CompanionPhase.Leaving or CompanionPhase.Succeeded or CompanionPhase.Failed or CompanionPhase.Paused or CompanionPhase.TakenOver))
@@ -340,8 +388,8 @@ public sealed class CompanionController : IDisposable
         else if (Bubble.Visible && !Bubble.Hovered && !WantsBubble(now)) RefreshBubble(now);
         // Keep above windows raised later, such as the taskbar.
         if (Pet.Visible && now - lastRaise >= 2000) { lastRaise = now; Pet.BringToTop(); Bubble.BringToTop(); }
-        tick.Interval = Machine.Visible || Sessions.Sessions.Any(s => s.Busy) ? 250 : 1000;
-        if (!PetShown && !Machine.Visible && !Sessions.Sessions.Any(s => s.Busy || s.Kind is WorkKind.Succeeded or WorkKind.Failed)) tick.Stop();
+        tick.Interval = Machine.Visible || note != null || Sessions.Sessions.Any(s => s.Busy) ? 250 : 1000;
+        if (!PetShown && !Machine.Visible && note == null && !Sessions.Sessions.Any(s => s.Busy || s.Kind is WorkKind.Succeeded or WorkKind.Failed)) tick.Stop();
     }
 
     // --------------------------------------------------------------- the look
@@ -359,7 +407,7 @@ public sealed class CompanionController : IDisposable
 
     private void ApplyLook(long now)
     {
-        if (lookKey == "greet" && Pet.Animator?.PlayingOnce == true) return; // let the greeting finish
+        if (lookKey is "greet" or "sent" && Pet.Animator?.PlayingOnce == true) return; // let the greeting finish
         string key;
         PetStateMapper.Look look;
         var bound = BoundSession;
@@ -369,6 +417,7 @@ public sealed class CompanionController : IDisposable
             key = "desktop:" + Machine.Phase;
             look = PetStateMapper.ForPhase(Machine.Phase);
         }
+        else if (bound?.Busy != true && NoteShown(now) && note!.Status != MessageStatus.Failed) { key = "note"; look = new(PetAnimations.Waiting); }
         else if (bound == null) { key = "idle"; look = new(PetAnimations.Idle); }
         else
         {
@@ -382,8 +431,8 @@ public sealed class CompanionController : IDisposable
 
     private bool WantsBubble(long now)
     {
-        if (!PetShown || !Settings.ShowBubble || input?.Visible == true) return false;
-        if (manualBubble != null) return true;
+        if (!PetShown || !Settings.ShowBubble || inputOpen) return false;
+        if (manualBubble != null || NoteShown(now)) return true;
         if (bubbleExpanded || Bubble.Hovered) return Bubble.Visible || bubbleExpanded;
         if (DesktopShown) return true;
         var bound = BoundSession;
@@ -432,10 +481,59 @@ public sealed class CompanionController : IDisposable
             (badge, color) = WorkBadge(bound?.Kind ?? WorkKind.Idle);
             if (bound?.Kind == WorkKind.Approval && bound.ApprovalSummary is { } summary) { body = summary; source = ProgressSource.Companion; }
         }
+        var queued = "";
+        if (NoteShown(now) && NoteText() is { } sent)
+        {
+            // Claude's own work keeps the bubble; the note then shows below it.
+            if (note!.Status != MessageStatus.Failed && (active || DesktopShown)) queued = sent;
+            else
+            {
+                if (note.Status == MessageStatus.Failed) { badge = "未送达"; color = Color.FromArgb(0xEA, 0x58, 0x0C); }
+                else { badge = note.Status == MessageStatus.Queued ? "排队中" : note.Status == MessageStatus.Sending ? "发送中" : "已发送"; color = Color.FromArgb(0x3B, 0x82, 0xF6); }
+                title = "Claude · " + note.SessionLabel;
+                body = note.Status == MessageStatus.Failed ? TextSanitizer.Clean(note.Detail, 120) : "";
+                source = ProgressSource.Companion;
+                status = sent;
+                active = note.Status != MessageStatus.Failed;
+            }
+        }
         if (Simulated && source == ProgressSource.Claude) source = ProgressSource.Simulated;
-        string? foot = Simulated ? "模拟事件 · 不会真正操作电脑" : !connected ? "正在重新连接 Cage…" : null;
+        string? foot = Simulated ? "模拟事件 · 不会真正操作电脑" : !connected ? "正在重新连接 Cage…" : queued.Length > 0 ? queued : null;
         var history = bound?.History ?? (IReadOnlyList<string>)[];
         return new BubbleContent(title, badge, color, body, source, status, StatusColor(bound), active, foot, history, bubbleExpanded);
+    }
+
+    /// <summary>The last note still has something to say: on its way, unanswered, or just failed.</summary>
+    private bool NoteShown(long now) => note != null && note.Status switch
+    {
+        MessageStatus.Queued or MessageStatus.Sending => true,
+        MessageStatus.Accepted => now - noteSettled < NoteAnswerMs,
+        MessageStatus.Failed => now - noteSettled < NoteFailedMs,
+        _ => false, // delivered: the session's own state speaks now
+    };
+
+    /// <summary>Where the note really is. Control is never said to be back before the host confirmed it.</summary>
+    private string? NoteText() => note?.Status switch
+    {
+        MessageStatus.Queued when !DesktopReleased => "已加入队列，正在解除输入保护…",
+        MessageStatus.Queued => note.Attempts == 0 || Sessions.Sessions.Any(s => s.Info.SessionId == note.SessionId && s.Busy)
+            ? "消息已加入队列，等待本轮结束…" : "消息已加入队列，稍后重试…",
+        MessageStatus.Sending => "正在发送…",
+        MessageStatus.Accepted => "已发送，等待 Claude 回复…",
+        MessageStatus.Failed => "发送失败，点此重新发送",
+        _ => null,
+    };
+
+    private void OnMessagesChanged()
+    {
+        if (note != null)
+        {
+            var settled = note.Status is not (MessageStatus.Queued or MessageStatus.Sending);
+            if (!settled) noteSettled = -1;
+            else if (noteSettled < 0) noteSettled = Now;
+        }
+        if (note != null && !inputOpen) tick.Start();
+        Refresh();
     }
 
     private (string, Color) DesktopBadge() => Machine.Phase switch
@@ -653,7 +751,7 @@ public sealed class CompanionController : IDisposable
 
     private void ToggleInput()
     {
-        if (input?.Visible == true) { CloseInput(); return; }
+        if (inputOpen) { CloseInput(); return; }
         OpenInput();
     }
 
@@ -662,8 +760,15 @@ public sealed class CompanionController : IDisposable
         if (!PetShown) return;
         if (input == null || input.IsDisposed)
         {
-            input = new CompanionInput();
-            input.SendRequested += SendNote;
+            var panel = new CompanionInput();
+            input = panel;
+            panel.TextBox.Text = draft;
+            panel.TextBox.TextChanged += (_, _) => draft = panel.TextBox.Text;
+            // However the window goes away, the hold goes with it.
+            panel.VisibleChanged += (_, _) => { if (!panel.Visible && panel == input) EndInput(); };
+            panel.Disposed += (_, _) => { if (panel == input) EndInput(); };
+            input.SendRequested += Submit;
+            input.RetryRequested += RetryNote;
             input.ControlRequested += state => _ = RequestControl(state);
             input.CloseRequested += CloseInput;
             input.SessionChosen += ChooseSession;
@@ -673,27 +778,59 @@ public sealed class CompanionController : IDisposable
         }
         input.SetPalette(BubblePalette.For(Settings.Theme));
         input.ExcludeFromCapture = Settings.ExcludeFromCapture;
-        // The panel shows where a note goes; that does not change while it is open.
+        // Settle the session first: it does not change while the panel is open.
+        note = note?.Status == MessageStatus.Failed ? null : note;
         UpdateBinding();
+        inputOpen = true;
         Binder.Locked = true;
-        RefreshInput();
+        // Claude's keyboard must not type into the panel: the host holds desktop tools while it is open.
+        hold.Set(true);
+        lastRenew = Now;
+        leftAt = -1;
+        panelTimer.Start();
         var display = Displays.FromPoint(Center(Pet.Bounds));
         input.Open(Pet.ContentBounds, display.WorkArea, display.Scale);
+        RefreshInput();
         Bubble.Hide(120);
-        // Claude's keyboard must not type into the panel: the host holds desktop tools while it is open.
-        _ = channel.SetInputHoldAsync(true, lifetime.Token);
-        Log("打开输入面板" + (channel.SupportsDesktopControl ? "（桌面操作在本机暂停，直到收起）" : ""));
+        Log("打开输入面板" + (channel.SupportsDesktopControl ? "（桌面操作在本机暂停，直到发送或收起）" : ""));
     }
 
+    /// <summary>Puts the panel away; an unsent draft stays for the next time.</summary>
     public void CloseInput()
     {
-        if (input?.Visible != true) return;
-        input.Hide();
-        Binder.Locked = false;
-        _ = channel.SetInputHoldAsync(false, lifetime.Token);
+        if (input is { IsDisposed: false, Visible: true }) input.Hide();
+        EndInput();
+    }
+
+    /// <summary>The panel is gone, whichever way: ends the hold and follows the sessions again.</summary>
+    private void EndInput()
+    {
+        if (!inputOpen) return;
+        inputOpen = false;
+        panelTimer.Stop();
+        hold.Set(false);
+        if (disposed) return;
         Log("收起输入面板");
         UpdateBinding();
         Refresh();
+    }
+
+    /// <summary>
+    /// Renews the hold while the panel is open, and puts away a panel the user
+    /// left for another window: soon when it is blank, later with a draft
+    /// (which is kept). It stays while an input method is composing.
+    /// </summary>
+    internal void WatchPanel(bool engaged)
+    {
+        if (!inputOpen) return;
+        if (input is not { IsDisposed: false, Visible: true }) { EndInput(); return; }
+        var now = Now;
+        if (now - lastRenew >= RenewMs) { lastRenew = now; hold.Renew(); }
+        if (engaged) { leftAt = -1; return; }
+        if (leftAt < 0) leftAt = now;
+        if (now - leftAt < (draft.Trim().Length == 0 ? BlankLeaveMs : DraftLeaveMs)) return;
+        Log(draft.Trim().Length == 0 ? "已切换到其他窗口，收起空白输入面板" : "已切换到其他窗口，收起输入面板并保留草稿");
+        CloseInput();
     }
 
     private void ChooseSession(string? terminalId)
@@ -701,9 +838,8 @@ public sealed class CompanionController : IDisposable
         Settings.Binding = terminalId == null ? BindingMode.Auto : BindingMode.Pinned;
         Settings.PinnedTerminal = terminalId;
         Save();
-        Binder.Locked = false;
-        UpdateBinding();
-        Binder.Locked = input?.Visible == true;
+        UpdateBinding(chosen: true);
+        Binder.Locked = inputOpen;
         Log("绑定会话：" + (terminalId == null ? "自动" : BoundSession?.Info.Label ?? terminalId));
         RefreshInput();
         StateChanged?.Invoke();
@@ -735,27 +871,71 @@ public sealed class CompanionController : IDisposable
             channel.SupportsDesktopControl, desktopActive, Settings.AllowMessages));
     }
 
-    public void SendNote(string text)
+    /// <summary>The panel's note: once it is safely queued the panel closes by itself.</summary>
+    private bool Submit(string text)
+    {
+        if (!SendNote(text)) return false;
+        CloseInput();
+        if (PetShown && Pet.Visible)
+        {
+            lookKey = "sent";
+            Pet.Apply(new PetStateMapper.Look(PetAnimations.Running, Once: true, Then: PetAnimations.Waiting, Urgent: true));
+        }
+        return true;
+    }
+
+    private void RetryNote(string id)
+    {
+        if (!Messages.Retry(id)) return; // the same request id: the session drops a repeat
+        Log("重新发送消息");
+        Follow(Messages.Items.First(m => m.Id == id));
+        CloseInput();
+        PumpMessages();
+    }
+
+    private void Follow(CompanionMessage message)
+    {
+        note = message;
+        noteSince = Now;
+        noteSettled = -1;
+        tick.Start();
+    }
+
+    /// <summary>Queues a note for the bound session, which is fixed from here on. False when it was not taken.</summary>
+    public bool SendNote(string text)
     {
         var bound = BoundSession;
-        if (bound == null || !Settings.AllowMessages) { Log("未绑定会话，消息未发送"); return; }
+        if (bound == null || bound.Info.SessionId.Length == 0 || !Settings.AllowMessages) { Log("未绑定会话，消息未发送"); return false; }
         try
         {
             var message = Messages.Enqueue(bound.Info.SessionId, bound.Info.Label, text, DateTimeOffset.Now);
             Log($"补充消息入队（{message.Text.Length} 字）→ {bound.Info.Label}");
+            Follow(message);
         }
-        catch (Exception error) when (error is ArgumentException or InvalidOperationException) { Log("无法发送：" + error.Message); return; }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException) { Log("无法发送：" + error.Message); return false; }
         PumpMessages();
+        return true;
     }
+
+    /// <summary>No input hold stands in the way: ours is confirmed ended and the host reports none.</summary>
+    private bool DesktopReleased => hold.Released && !Hold;
 
     /// <summary>
     /// Sends the oldest waiting note whose session is idle. A busy session gets
     /// its notes when its turn ends: they are never injected into a running
-    /// turn, and never marked delivered before the session confirms them.
+    /// turn, and never marked delivered before the session confirms them. Nothing
+    /// goes out while an input hold stands, or Claude would start on it and find
+    /// every desktop tool refused. The release never waits for a note, so the two
+    /// cannot block each other.
     /// </summary>
     private async void PumpMessages()
     {
-        if (!channel.CanSend) return;
+        if (disposed) return;
+        if (!channel.CanSend || !DesktopReleased)
+        {
+            if (Messages.Waiting > 0 && !inputOpen) retryTimer.Start(); else retryTimer.Stop();
+            return;
+        }
         var message = Messages.TakeNext(sessionId => Sessions.Sessions.Any(s => s.Info.SessionId == sessionId && !s.Busy && s.Kind != WorkKind.Closed));
         if (message == null)
         {
@@ -791,14 +971,15 @@ public sealed class CompanionController : IDisposable
         if (state == ControlState.TakenOver) Ambient.SetMode(AmbientMode.Off, fast: true);
         var accepted = await channel.RequestAsync(state, lifetime.Token);
         if (!accepted) Log("未能切换到 " + state);
-        if (state == ControlState.TakenOver) CloseInput();
+        // Closing ends the input hold: only once the takeover itself stops Claude.
+        else if (state == ControlState.TakenOver) CloseInput();
     }
 
     private void ShowMenu(Point screen)
     {
         menu?.Dispose();
         menu = new ContextMenuStrip { ShowImageMargin = false, Font = new Font("Microsoft YaHei UI", 9f) };
-        menu.Items.Add(input?.Visible == true ? "收起输入框" : "展开输入框", null, (_, _) => ToggleInput());
+        menu.Items.Add(inputOpen ? "收起输入框" : "展开输入框", null, (_, _) => ToggleInput());
         menu.Items.Add("打开对应 Cage 会话", null, (_, _) => channel.OpenSession(Binder.Bound)).Enabled = Binder.Bound != null;
         var sessions = new ToolStripMenuItem("跟随会话");
         var auto = new ToolStripMenuItem("自动选择", null, (_, _) => ChooseSession(null)) { Checked = Settings.Binding != BindingMode.Pinned };
@@ -883,9 +1064,12 @@ public sealed class CompanionController : IDisposable
     public void Dispose()
     {
         if (disposed) return;
+        // The release goes out before the channel does; if it is lost, the host's lease ends the hold.
+        hold.Set(false);
         disposed = true;
-        lifetime.Cancel();
         Detach();
+        lifetime.Cancel();
+        panelTimer.Dispose();
         tick.Dispose();
         retryTimer.Dispose();
         menu?.Dispose();

@@ -14,6 +14,8 @@ internal static class Program
     private static int Main()
     {
         // Controller tests create real (hidden until shown) overlay windows on this thread.
+        // Application.DoEvents would otherwise take the context away again.
+        WindowsFormsSynchronizationContext.AutoInstall = false;
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
         var tests = typeof(Program).GetMethods(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
             .Where(m => m.Name.StartsWith("Test", StringComparison.Ordinal)).OrderBy(m => m.MetadataToken);
@@ -621,7 +623,7 @@ internal static class Program
         public Task<DeliveryResult> SendAsync(string sessionId, string messageId, string text, CancellationToken cancellation)
         { Sent.Add((sessionId, messageId, text)); return Task.FromResult(DeliveryResult.Accepted("ok")); }
         public Task<bool> RequestAsync(ControlState state, CancellationToken cancellation) => Task.FromResult(true);
-        public Task SetInputHoldAsync(bool hold, CancellationToken cancellation) => Task.CompletedTask;
+        public Task<bool> SetInputHoldAsync(string owner, long seq, bool hold, CancellationToken cancellation) => Task.FromResult(true);
         public void OpenSession(string? terminalId) { }
     }
 
@@ -713,6 +715,313 @@ internal static class Program
         Assert(c.Messages.Items.Single().Status != MessageStatus.Delivered, "another session cannot confirm it");
         c.Handle(Snap("a", s => s with { Busy = true, PromptSeq = 2, TurnDone = 1, DeliveredRequest = id }));
         Equal(MessageStatus.Delivered, c.Messages.Items.Single().Status, "confirmed by its session");
+    }
+
+    // ------------------------------------------------------------ input hold
+
+    /// <summary>
+    /// The host's side of the hold, by the rules of internal/workbench/companion.go:
+    /// newest sequence per owner wins, pause and takeover apart. Answers can be
+    /// kept back and delivered in any order.
+    /// </summary>
+    private sealed class FakeHost : ICompanionChannel, ICompanionEventSource
+    {
+        private readonly Dictionary<string, (long Seq, bool Hold)> holds = [];
+        public List<(string Session, string Id, string Text, bool HeldThen)> Sent { get; } = [];
+        public List<(string Owner, long Seq, bool Hold, Action Arrive)> Delayed { get; } = [];
+        public bool Delay { get; set; }
+        public bool Down { get; set; }
+        public int HoldRequests { get; private set; }
+        public Func<DeliveryResult> Answer { get; set; } = () => DeliveryResult.Accepted("已交给会话");
+        public ControlState State { get; private set; } = ControlState.Running;
+        public bool Held => holds.Values.Any(h => h.Hold);
+        public bool IsSimulated => false;
+        public bool CanSend => true;
+        public bool SupportsDesktopControl => true;
+        public string Label => "host";
+        public event Action<CompanionEvent>? Received;
+        public Task<DeliveryResult> SendAsync(string sessionId, string messageId, string text, CancellationToken cancellation)
+        { Sent.Add((sessionId, messageId, text, Held)); return Task.FromResult(Answer()); }
+        public Task<bool> RequestAsync(ControlState state, CancellationToken cancellation)
+        { if (Down) return Task.FromResult(false); State = state; Received?.Invoke(new DesktopControl(State, Held)); return Task.FromResult(true); }
+        public Task<bool> SetInputHoldAsync(string owner, long seq, bool hold, CancellationToken cancellation)
+        {
+            HoldRequests++;
+            if (Down) return Task.FromResult(false);
+            var answer = new TaskCompletionSource<bool>();
+            void Arrive()
+            {
+                if (!holds.TryGetValue(owner, out var now) || seq > now.Seq) holds[owner] = (seq, hold);
+                Received?.Invoke(new DesktopControl(State, Held)); // the answer carries the state
+                answer.TrySetResult(holds[owner].Seq == seq);
+            }
+            if (Delay) Delayed.Add((owner, seq, hold, Arrive)); else Arrive();
+            return answer.Task;
+        }
+        public void OpenSession(string? terminalId) { }
+        public void Dispose() { }
+    }
+
+    /// <summary>Runs posted work and timers until the condition holds.</summary>
+    private static void Until(Func<bool> condition, string what, int ms = 5000)
+    {
+        for (var end = Environment.TickCount64 + ms; !condition(); Thread.Sleep(5))
+        {
+            if (Environment.TickCount64 > end) throw new Exception("timed out: " + what);
+            Application.DoEvents();
+        }
+    }
+
+    private static CompanionController WithPanel(out FakeHost host, bool busy = false)
+    {
+        var c = Controller(out var settings, out _);
+        settings.Enabled = true;
+        settings.Binding = BindingMode.Pinned;
+        settings.PinnedTerminal = "a";
+        host = new FakeHost();
+        c.Attach(host, host);
+        c.ApplySettings();
+        c.ApplyResident();
+        c.Handle(Snap("a", s => s with { Busy = busy, PromptSeq = 1 }));
+        c.Handle(Snap("b", s => s));
+        c.OpenInput();
+        Assert(c.InputOpen && host.Held, "opening the panel holds desktop tools");
+        return c;
+    }
+
+    private static void TestSubmitClosesThePanelReleasesThenSends()
+    {
+        using var c = WithPanel(out var host);
+        c.Input!.TextBox.Text = "控制我的电脑打开 Edge 浏览器";
+        c.Input.Submit(); // Enter and the send button both end here
+        Assert(!c.InputOpen && !c.Input.Visible, "the panel closed by itself");
+        Assert(!host.Held && c.InputHold.Released, "the host let go");
+        Equal(1, host.Sent.Count, "sent once");
+        Assert(!host.Sent[0].HeldThen, "the hold was gone before Claude got the note");
+        Equal("sess-a", host.Sent[0].Session, "to the session shown");
+        Equal("", c.Input.TextBox.Text, "box emptied");
+        Assert(c.Pet.Visible, "the pet stays");
+    }
+
+    private static void TestNoteWaitsForTheConfirmedRelease()
+    {
+        using var c = WithPanel(out var host);
+        host.Down = true;
+        c.Input!.TextBox.Text = "hi";
+        c.Input.Submit();
+        Equal(0, host.Sent.Count, "not sent while the host still holds");
+        Assert(host.Held && !c.InputHold.Released, "and not reported as released");
+        host.Down = false;
+        Until(() => host.Sent.Count == 1, "the release is retried and the note follows");
+        Assert(!host.Sent[0].HeldThen, "released first");
+        Equal(MessageStatus.Accepted, c.Messages.Items.Single().Status, "sent");
+    }
+
+    private static void TestEveryWayOfClosingReleasesTheHold()
+    {
+        foreach (var (what, close) in new (string, Action<CompanionController>)[]
+        {
+            ("Esc, the close button, the pet", c => c.CloseInput()),
+            ("the pet's menu", c => c.HidePet()),
+            ("the switch in the tray or settings", c => { c.Settings.Enabled = false; c.ApplyResident(); }),
+            ("hidden behind the controller's back", c => c.Input!.Hide()),
+            ("window destroyed", c => c.Input!.Dispose()),
+            ("channel detached", c => c.Detach()),
+            ("controller disposed", c => c.Dispose()),
+        })
+        {
+            using var c = WithPanel(out var host);
+            close(c);
+            Assert(!host.Held, "released by: " + what);
+        }
+    }
+
+    private static void TestTypingKeepsTheHold()
+    {
+        using var c = WithPanel(out var host);
+        var box = c.Input!.TextBox;
+        box.Text = "第一行\r\n第二行";
+        c.WatchPanel(engaged: true);
+        Assert(c.InputOpen && host.Held, "a new line or more text keeps it");
+        // An input method composing: neither Enter nor the button sends.
+        const int start = 0x010D, end = 0x010E;
+        SendMessage(box.Handle, start, 0, 0);
+        Assert(!box.WouldSubmit(Keys.Enter, 13), "Enter belongs to the input method");
+        c.Input.Submit();
+        Assert(c.InputOpen && host.Held && host.Sent.Count == 0, "still typing");
+        SendMessage(box.Handle, end, 0, 0);
+        c.Input.TextBox.Text = "   ";
+        c.Input.Submit();
+        Assert(c.InputOpen && host.Held, "a blank note is not sent and closes nothing");
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern nint SendMessage(nint window, int message, nint w, nint l);
+
+    private static void TestALeftPanelClosesAndKeepsItsDraft()
+    {
+        using var c = WithPanel(out var host);
+        c.WatchPanel(engaged: false);
+        Assert(c.InputOpen, "a moment without focus is nothing");
+        Thread.Sleep(CompanionController.BlankLeaveMs + 50);
+        c.WatchPanel(engaged: false);
+        Assert(!c.InputOpen && !host.Held, "a blank panel left behind closes");
+        c.OpenInput();
+        c.Input!.TextBox.Text = "没写完";
+        c.WatchPanel(engaged: false);
+        Thread.Sleep(CompanionController.BlankLeaveMs + 50);
+        c.WatchPanel(engaged: false);
+        Assert(c.InputOpen && host.Held, "a draft gets longer");
+        c.WatchPanel(engaged: true);
+        Thread.Sleep(CompanionController.DraftLeaveMs + 50);
+        c.WatchPanel(engaged: false);
+        Assert(c.InputOpen, "coming back starts the wait again");
+        Thread.Sleep(CompanionController.DraftLeaveMs + 50);
+        c.WatchPanel(engaged: false);
+        Assert(!c.InputOpen && !host.Held && host.Sent.Count == 0, "left for good: closed, not sent");
+        c.Input.Dispose();
+        c.OpenInput();
+        Equal("没写完", c.Input.TextBox.Text, "the draft survives even a lost window");
+    }
+
+    private static void TestReorderedHoldRequestsEndInTheNewestState()
+    {
+        using var c = WithPanel(out var host);
+        host.Delay = true;
+        c.CloseInput(); c.OpenInput(); c.CloseInput(); c.OpenInput(); c.CloseInput();
+        Equal(5, host.Delayed.Count, "each change is asked at once");
+        foreach (var request in host.Delayed.AsEnumerable().Reverse().ToList()) request.Arrive();
+        Assert(!host.Held, "closed wins over late requests");
+        Until(() => c.InputHold.Released, "confirmed");
+        host.Delayed.Clear();
+        c.OpenInput(); c.CloseInput(); c.OpenInput();
+        foreach (var request in host.Delayed.AsEnumerable().Reverse().ToList()) request.Arrive();
+        Assert(host.Held && !c.InputHold.Released, "a late release does not end a newer hold");
+    }
+
+    private static void TestReconnectSyncsTheRealState()
+    {
+        using var c = WithPanel(out var host);
+        var before = host.HoldRequests;
+        c.Handle(new ChannelReady());
+        Assert(host.HoldRequests > before && host.Held, "open: held again after a reload");
+        host.Down = true;
+        c.CloseInput();
+        Assert(host.Held, "the release got lost");
+        host.Down = false;
+        c.Handle(new ChannelReady());
+        Assert(!host.Held && c.InputHold.Released, "closed: released at once after a reload");
+    }
+
+    private static void TestReleaseLeavesPauseAndTakeover()
+    {
+        foreach (var state in new[] { ControlState.Paused, ControlState.TakenOver })
+        {
+            using var c = WithPanel(out var host);
+            c.RequestControl(state).GetAwaiter().GetResult();
+            Until(() => c.Control == state, "host reported " + state);
+            if (!c.InputOpen) c.OpenInput(); // taking over puts the panel away
+            c.Input!.TextBox.Text = "补充";
+            c.Input.Submit();
+            Until(() => host.Sent.Count == 1, "the note goes out");
+            Assert(!host.Held, "hold ended");
+            Equal(state, host.State, "the user's own choice stays");
+            Equal(state, c.Control, "and shows");
+        }
+        // A takeover the host did not take must not end the protection.
+        using var failed = WithPanel(out var down);
+        down.Down = true;
+        failed.RequestControl(ControlState.TakenOver).GetAwaiter().GetResult();
+        Assert(failed.InputOpen && down.Held, "still held");
+    }
+
+    private static void TestFailedNoteIsKeptAndSentAgainWithTheSameId()
+    {
+        using var c = WithPanel(out var host);
+        host.Answer = () => DeliveryResult.Failed("网络错误");
+        c.Input!.TextBox.Text = "别丢了我";
+        c.Input.Submit();
+        var note = c.Messages.Items.Single();
+        Equal(MessageStatus.Failed, note.Status, "failed");
+        Equal("别丢了我", note.Text, "text kept");
+        host.Answer = () => DeliveryResult.Accepted("ok");
+        Assert(c.Messages.Retry(note.Id), "can be sent again");
+        c.OpenInput();
+        c.CloseInput();
+        Equal(2, host.Sent.Count, "sent again");
+        Equal(host.Sent[0].Id, host.Sent[1].Id, "same request id, so the session drops a repeat");
+        // Refused outright (too long): the box keeps the text and the panel stays.
+        c.OpenInput();
+        c.Input.TextBox.Text = new string('长', CompanionMessageQueue.TextLimit + 1);
+        c.Input.Submit();
+        Assert(c.InputOpen && host.Held && c.Input.TextBox.TextLength > CompanionMessageQueue.TextLimit, "nothing lost");
+    }
+
+    private static void TestQueuedNoteIsSentOnceToItsOwnSession()
+    {
+        using var c = WithPanel(out var host, busy: true);
+        c.Input!.TextBox.Text = "给 A 的补充";
+        c.Input.Submit();
+        Assert(!host.Held, "released although the session is busy");
+        Equal(0, host.Sent.Count, "queued");
+        // The pet follows another session meanwhile.
+        c.Settings.PinnedTerminal = "b";
+        c.ApplySettings();
+        // Ending the turn while the user types again must not send into a held desktop.
+        c.OpenInput();
+        c.Handle(Snap("a", s => s with { Busy = false, PromptSeq = 1, TurnDone = 1 }));
+        Equal(0, host.Sent.Count, "waits while the panel is open");
+        c.CloseInput();
+        c.Handle(Snap("b", s => s));
+        c.Handle(Snap("a", s => s with { Busy = false, PromptSeq = 1, TurnDone = 1 }));
+        Equal(1, host.Sent.Count, "once");
+        Equal("sess-a", host.Sent[0].Session, "to the session it was written for");
+    }
+
+    private static void TestChoosingASessionWorksWithThePanelOpen()
+    {
+        using var c = WithPanel(out var host);
+        c.Settings.PinnedTerminal = "b";
+        c.ApplySettings();
+        Equal("a", c.Binder.Bound, "nothing but the user's own choice moves an open panel");
+        var choose = typeof(CompanionController).GetMethod("ChooseSession", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        choose.Invoke(c, ["b"]);
+        Equal("b", c.Binder.Bound, "the user's choice applies at once");
+        c.Input!.TextBox.Text = "给 B";
+        c.Input.Submit();
+        Equal("sess-b", host.Sent.Single().Session, "sent there");
+    }
+
+    private static void TestShellBridgeHoldNeedsTheHostsAnswer()
+    {
+        var posted = new List<string>();
+        var bridge = new ShellBridge(posted.Add, TimeSpan.FromMilliseconds(200));
+        var events = new List<CompanionEvent>();
+        bridge.Received += events.Add;
+        using var empty = System.Text.Json.JsonDocument.Parse("{}");
+        Task<bool> Ask(long seq) => Task.Run(() => bridge.SetInputHoldAsync("pet", seq, false, CancellationToken.None));
+        bool Answered(long seq, string result)
+        {
+            posted.Clear();
+            var asked = Ask(seq);
+            for (var i = 0; i < 100 && posted.Count == 0; i++) Thread.Sleep(5);
+            using var command = System.Text.Json.JsonDocument.Parse(posted.Single());
+            Equal("pet", command.RootElement.GetProperty("owner").GetString(), "owner");
+            Equal(seq, command.RootElement.GetProperty("seq").GetInt64(), "sequence");
+            using var reply = System.Text.Json.JsonDocument.Parse($"{{\"id\":\"{command.RootElement.GetProperty("id").GetString()}\",{result}}}");
+            bridge.Receive("reply", reply.RootElement);
+            return asked.GetAwaiter().GetResult();
+        }
+        Assert(!Ask(1).GetAwaiter().GetResult(), "no page: not confirmed");
+        bridge.Receive("ready", empty.RootElement);
+        Assert(events.OfType<ChannelReady>().Any(), "the controller hears of a new page");
+        Assert(Answered(2, """ "result":{"kind":"desktop-control","state":"paused","rev":5,"hold_seq":2}"""), "confirmed");
+        Assert(events.OfType<DesktopControl>().Single() is { State: ControlState.Paused, Hold: false, Rev: 5 }, "state reported");
+        Assert(!Answered(3, """ "result":{"kind":"desktop-control","state":"running","hold_seq":9}"""), "overtaken: not confirmed");
+        Assert(!Answered(4, "\"error\":\"500\""), "refused: not confirmed");
+        Assert(!Ask(5).GetAwaiter().GetResult(), "no answer: not confirmed");
+        bridge.Receive("closed", empty.RootElement);
+        Assert(!bridge.CanSend, "a closed page takes nothing");
     }
 
     private sealed class NullSource : ICompanionEventSource

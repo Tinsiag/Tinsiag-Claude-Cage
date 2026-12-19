@@ -50,8 +50,11 @@ public interface ICompanionChannel
     Task<DeliveryResult> SendAsync(string sessionId, string messageId, string text, CancellationToken cancellation);
     /// <summary>Asks the host for a desktop control state; it reports back with a DesktopControl event.</summary>
     Task<bool> RequestAsync(ControlState state, CancellationToken cancellation);
-    /// <summary>The user opened or closed the input panel: the host holds desktop tools meanwhile.</summary>
-    Task SetInputHoldAsync(bool hold, CancellationToken cancellation);
+    /// <summary>
+    /// Starts, renews or ends the host's hold on desktop tools while the user types (see <see cref="InputHold"/>).
+    /// True only when the host applied this very request.
+    /// </summary>
+    Task<bool> SetInputHoldAsync(string owner, long seq, bool hold, CancellationToken cancellation);
     /// <summary>Brings Cage forward on this terminal (double click).</summary>
     void OpenSession(string? terminalId);
 }
@@ -66,6 +69,6 @@ public sealed class UnboundChannel : ICompanionChannel
     public Task<DeliveryResult> SendAsync(string sessionId, string messageId, string text, CancellationToken cancellation) =>
         Task.FromResult(DeliveryResult.Failed("没有可发送的会话"));
     public Task<bool> RequestAsync(ControlState state, CancellationToken cancellation) => Task.FromResult(false);
-    public Task SetInputHoldAsync(bool hold, CancellationToken cancellation) => Task.CompletedTask;
+    public Task<bool> SetInputHoldAsync(string owner, long seq, bool hold, CancellationToken cancellation) => Task.FromResult(true); // no host, nothing held
     public void OpenSession(string? terminalId) { }
 }

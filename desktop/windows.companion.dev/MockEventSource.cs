@@ -151,11 +151,11 @@ public sealed class MockEventSource : ICompanionEventSource, ICompanionChannel
         return true;
     }
 
-    public Task SetInputHoldAsync(bool next, CancellationToken cancellation)
+    public Task<bool> SetInputHoldAsync(string owner, long seq, bool next, CancellationToken cancellation)
     {
         hold = next;
         Emit(new DesktopControl(control, hold));
-        return Task.CompletedTask;
+        return Task.FromResult(true);
     }
 
     public void OpenSession(string? terminalId) => Logged?.Invoke($"请求打开 Cage 会话 {terminalId ?? "（未绑定）"}（模拟）");
