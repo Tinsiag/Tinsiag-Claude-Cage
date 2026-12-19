@@ -71,6 +71,24 @@ button.primary:hover:not(:disabled) {
 .appearance-control {
   flex: none;
 }
+.appearance-control:has(> input[type="range"]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.settings-content .appearance-control > input[type="range"] {
+  width: 160px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  accent-color: var(--accent);
+}
+.appearance-control > output {
+  min-width: 48px;
+  color: var(--muted);
+  font-size: 0.857rem;
+  text-align: right;
+}
 .appearance-mode {
   display: flex;
   padding: 3px;

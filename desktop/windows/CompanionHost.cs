@@ -69,7 +69,26 @@ internal sealed class CompanionHost : IDisposable
         controller = new CompanionController(Settings, Pets);
         controller.Attach(bridge, bridge);
         controller.HideRequested += () => EnabledChanged?.Invoke(false);
+        controller.Measured += WriteTiming;
         return controller;
+    }
+
+    private const int TimingLimit = 256 << 10;
+
+    /// <summary>Keeps how long recent notes took: ids and milliseconds, no text. The older half goes when the file is full.</summary>
+    private static void WriteTiming(string line)
+    {
+        var path = Path.Combine(Root, "timing.jsonl");
+        try
+        {
+            if (File.Exists(path) && new FileInfo(path).Length > TimingLimit)
+            {
+                var lines = File.ReadAllLines(path);
+                File.WriteAllLines(path, lines[(lines.Length / 2)..]);
+            }
+            File.AppendAllText(path, line + "\n");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     /// <summary>Loads the chosen pet (or the first one). Returns a problem, or null.</summary>
@@ -226,8 +245,19 @@ internal sealed class CompanionHost : IDisposable
                     "typing" => AmbientMode.Typing,
                     "approval" => AmbientMode.Approval,
                     _ => AmbientMode.Pointer,
-                });
+                }, 4000);
                 break;
+            case "previewPointer":
+                Controller().PreviewPointer();
+                break;
+            case "resetVisuals":
+            {
+                var c = Controller();
+                Settings.ResetVisuals();
+                Save();
+                c.ApplySettings();
+                break;
+            }
             case "resetPosition":
                 Controller().ResetPosition();
                 break;
@@ -268,6 +298,21 @@ internal sealed class CompanionHost : IDisposable
             if (request.TryGetProperty("pinned", out var pinned)) s.PinnedTerminal = pinned.ValueKind == JsonValueKind.String ? pinned.GetString() : null;
         }
         if (Flag("ambient") is { } ambient) s.AmbientEnabled = ambient;
+        if (request.TryGetProperty("ambientStrength", out var strength) && strength.ValueKind == JsonValueKind.String
+            && Enum.TryParse<AmbientStrength>(strength.GetString(), true, out var level) && Enum.IsDefined(level)) s.SetStrength(level);
+        if (Number("ambientLine") is { } line) s.AmbientLineWidth = line;
+        if (request.TryGetProperty("ambientDisplays", out var scope) && scope.ValueKind == JsonValueKind.String
+            && Enum.TryParse<AmbientDisplayMode>(scope.GetString(), true, out var where) && Enum.IsDefined(where)) s.AmbientDisplays = where;
+        if (Flag("pointer") is { } pointer) s.PointerEnabled = pointer;
+        if (Flag("pointerLabel") is { } label) s.PointerLabel = label;
+        if (Flag("pointerTrail") is { } trail) s.PointerTrail = trail;
+        if (Flag("pointerRipple") is { } ripple) s.PointerRipple = ripple;
+        if (Flag("pointerDrag") is { } drag) s.PointerDrag = drag;
+        if (Flag("pointerScroll") is { } scroll) s.PointerScroll = scroll;
+        if (Number("pointerSize") is { } size) s.PointerSize = size;
+        if (Number("pointerOpacity") is { } clear) s.PointerOpacity = clear;
+        if (request.TryGetProperty("pointerColor", out var colour) && colour.ValueKind == JsonValueKind.String
+            && Enum.TryParse<PointerColor>(colour.GetString(), true, out var chosen) && Enum.IsDefined(chosen)) s.PointerColor = chosen;
         if (request.TryGetProperty("ambientTheme", out var theme) && theme.ValueKind == JsonValueKind.String)
             s.AmbientTheme = Enum.TryParse<AmbientTheme>(theme.GetString(), true, out var t) ? t : AmbientTheme.State;
         if (Number("ambientBrightness") is { } brightness) s.AmbientBrightness = brightness;
@@ -277,6 +322,9 @@ internal sealed class CompanionHost : IDisposable
         if (Flag("ambientOnlyControlled") is { } only) s.AmbientDisplays = only ? AmbientDisplayMode.Controlled : AmbientDisplayMode.All;
         Save();
         c.ApplySettings();
+        // A changed glow shows itself for a moment, so that the choice can be seen.
+        if (s.AmbientEnabled && request.EnumerateObject().Any(p => p.Name.StartsWith("ambient", StringComparison.Ordinal) || p.Name is "flowSeconds" or "breatheSeconds")
+            && !c.Machine.Visible) c.PreviewAmbient(AmbientMode.Pointer, 3000);
         // The switch last: turning on may ask for a pet.
         if (Flag("enabled") is { } enabled && enabled != s.Enabled && SetEnabled(enabled) is { } problem) throw new InvalidDataException(problem);
     }
@@ -322,6 +370,18 @@ internal sealed class CompanionHost : IDisposable
             flowSeconds = s.FlowPeriodSeconds,
             breatheSeconds = s.BreathePeriodSeconds,
             ambientOnlyControlled = s.AmbientDisplays == AmbientDisplayMode.Controlled,
+            ambientStrength = s.AmbientStrength.ToString().ToLowerInvariant(),
+            ambientLine = s.AmbientLineWidth,
+            ambientDisplays = s.AmbientDisplays.ToString().ToLowerInvariant(),
+            pointer = s.PointerEnabled,
+            pointerLabel = s.PointerLabel,
+            pointerTrail = s.PointerTrail,
+            pointerRipple = s.PointerRipple,
+            pointerDrag = s.PointerDrag,
+            pointerScroll = s.PointerScroll,
+            pointerSize = s.PointerSize,
+            pointerOpacity = s.PointerOpacity,
+            pointerColor = s.PointerColor.ToString().ToLowerInvariant(),
         };
     }
 

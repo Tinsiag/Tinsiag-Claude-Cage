@@ -19,8 +19,12 @@ public enum DeliveryOutcome
 {
     /// <summary>The session's channel took it; Claude has not necessarily read it yet.</summary>
     Accepted,
-    /// <summary>The session is working; try again when its turn ends.</summary>
+    /// <summary>Claude works; the session keeps it and hands it over at the next step, or when the turn ends.</summary>
+    Held,
+    /// <summary>The session is working and cannot keep it; try again when its turn ends.</summary>
     Busy,
+    /// <summary>Nothing reached the session (a connection starting, another operation running); try again soon.</summary>
+    Unavailable,
     /// <summary>It cannot be sent (session gone, refused).</summary>
     Failed,
 }
@@ -28,10 +32,22 @@ public enum DeliveryOutcome
 /// <summary>The answer to sending a note.</summary>
 public sealed record DeliveryResult(DeliveryOutcome Outcome, string Detail)
 {
+    /// <summary>How long the parts of the way took, for the diagnostics.</summary>
+    public DeliveryTiming? Timing { get; init; }
+    public static DeliveryResult Held(string detail) => new(DeliveryOutcome.Held, detail);
+    public static DeliveryResult Unavailable(string detail) => new(DeliveryOutcome.Unavailable, detail);
     public static DeliveryResult Accepted(string detail) => new(DeliveryOutcome.Accepted, detail);
     public static DeliveryResult Busy(string detail) => new(DeliveryOutcome.Busy, detail);
     public static DeliveryResult Failed(string detail) => new(DeliveryOutcome.Failed, detail);
 }
+
+/// <summary>
+/// Milliseconds, each measured by one process on its own monotonic clock:
+/// the whole command here, the page's request, Cage's handler, its wait for
+/// another operation, its round trip to the guest, and the session's channel.
+/// Each contains the next ones.
+/// </summary>
+public sealed record DeliveryTiming(double Command, double Page, double Handler, double Lock, double Guest, double Channel);
 
 /// <summary>
 /// The way back to the sessions: notes from the user, and pause, resume and

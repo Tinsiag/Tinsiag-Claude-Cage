@@ -57,6 +57,12 @@ public sealed record ActivitySnapshot
     public bool Closed { get; init; }
     public string PendingSend { get; init; } = "";
     public string DeliveredRequest { get; init; } = "";
+    /// <summary>Notes the session keeps until Claude's next step.</summary>
+    public IReadOnlyList<string> HeldRequests { get; init; } = [];
+    /// <summary>The last notes Claude has.</summary>
+    public IReadOnlyList<string> DeliveredRequests { get; init; } = [];
+    /// <summary>From the channel to Claude's prompt, on the guest's clock, for the last note sent to an idle session.</summary>
+    public long DeliveryMs { get; init; }
 }
 
 /// <summary>A session reported its state.</summary>
@@ -66,7 +72,7 @@ public sealed record SessionActivity(SessionInfo Session, ActivitySnapshot Activ
 public sealed record SessionViewed(string? TerminalId) : CompanionEvent;
 
 /// <summary>A step of a desktop plugin call, from the host's execution layer.</summary>
-public sealed record DesktopCall(long Call, string Plugin, string Tool, string Phase, bool FromView, string Detail = "") : CompanionEvent;
+public sealed record DesktopCall(long Call, string Plugin, string Tool, string Phase, bool FromView, string Detail = "", PointerAction? Pointer = null) : CompanionEvent;
 
 /// <summary>The host's pause, takeover and input hold for desktop plugins. Rev grows with each change (0: unknown).</summary>
 public sealed record DesktopControl(ControlState State, bool Hold, long Rev = 0) : CompanionEvent;
@@ -124,9 +130,11 @@ public sealed class SessionTracker
             state = new SessionState(info);
             sessions[info.TerminalId] = state;
         }
-        else if (state.Info.CliSessionId != info.CliSessionId && info.CliSessionId.Length > 0)
+        else if (state.Info.CliSessionId != info.CliSessionId && info.CliSessionId.Length > 0
+            || state.Info.Connection != info.Connection && info.Connection.Length > 0)
         {
-            // The terminal now runs another Claude session (/clear, resume).
+            // The terminal now runs another Claude session (/clear, resume), or the same one
+            // over a new connection, which counts its events from the start again.
             state = new SessionState(info);
             sessions[info.TerminalId] = state;
         }

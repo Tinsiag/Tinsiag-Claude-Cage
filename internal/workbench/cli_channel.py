@@ -163,6 +163,23 @@ def process_status(pid):
     return "exited" if stat in (b"", b"Z", b"X", b"x") else "running"
 
 
+# The watcher (cli_events_watch.py) runs this same function: the host copies
+# the lines between the two marks into it.
+# --- shared with the watcher
+def at_prompt(state):
+    """Claude Code's own session registry says it waits at its prompt, since
+    after our last hook. Interrupting a turn (Esc) runs no Stop hook, so the
+    hooks alone would leave the session busy for good."""
+    try:
+        path = Path(state["config"]) / "sessions" / f"{int(state['pid'])}.json"
+        row = json.loads(path.read_text(encoding="utf-8"))
+        since = float(row["statusUpdatedAt"]) / 1000
+        return row.get("sessionId") == state.get("cli_id") and row.get("status") == "idle" and since > float(state.get("hook_at") or state["updated_at"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+# --- end shared
+
+
 def live(pid):
     return process_status(pid) != "exited"
 
@@ -737,9 +754,76 @@ def delivered(payload, request_id):
         return False
 
 
+# A note is a message the user sent while Claude works. It waits in the state
+# file until the next tool of the main conversation finishes, and goes to
+# Claude as that hook's additionalContext (a documented hook output). What no
+# tool call took is sent through the channel once the turn is over. Nothing
+# here touches the terminal or the running turn.
+NOTE_LIMIT, NOTES_LIMIT, CONTEXT_LIMIT = 6000, 20, 9500
+NOTE_INTRODUCTION = "用户在工作期间通过桌宠输入框发来补充消息，这是用户本人的要求，请从下一步开始按它执行："
+
+
+def note_records(state, key):
+    return [item for item in state.get(key) or () if isinstance(item, dict)]
+
+
+def confirm(state, request_ids):
+    """Records messages Claude has taken, newest last, for the companion."""
+    if request_ids:
+        state["delivered_request"] = request_ids[-1]
+        state["delivered_requests"] = [item for item in state.get("delivered_requests") or () if item not in request_ids][-12:] + list(request_ids)
+
+
+def confirm_handed(state, payload):
+    handed = note_records(state, "handed")
+    if handed:
+        arrived = [item["id"] for item in handed if delivered(payload, item["id"])]
+        confirm(state, arrived)
+        state["handed"] = [item for item in handed if item["id"] not in arrived]
+
+
+def hand_notes(state):
+    """Takes the waiting notes that fit in one hook answer, oldest first."""
+    notes, taken, size = note_records(state, "notes"), [], len(NOTE_INTRODUCTION)
+    for item in notes:
+        size += len(item["text"]) + 60
+        if taken and size > CONTEXT_LIMIT:
+            break
+        taken.append(item)
+    if not taken:
+        return ""
+    state["notes"] = notes[len(taken):]
+    # Still ours until the transcript shows them: see confirm_handed.
+    state["handed"] = note_records(state, "handed") + taken
+    return NOTE_INTRODUCTION + "".join(f"\n\n[消息 {item['id']}]\n{item['text']}" for item in taken)
+
+
+def await_handed(connection, payload):
+    """The turn ends: give the transcript a moment to show a note handed over
+    by the last tool call, so it is not sent a second time."""
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline:
+        handed = note_records(read_json(ROOT / identifier(connection) / "state.json", {}) or {}, "handed")
+        if all(delivered(payload, item["id"]) for item in handed):
+            return
+        time.sleep(0.05)
+
+
+def drop_notes(state):
+    """Undelivered messages of a conversation that is over. Their ids are free
+    again, so that sending one once more is not taken for a repeat."""
+    for item in note_records(state, "notes") + note_records(state, "handed"):
+        state.get("requests", {}).pop(item.get("id"), None)
+    state.pop("notes", None)
+    state.pop("handed", None)
+
+
 def hook(connection):
     payload = json.load(sys.stdin)
     event = payload.get("hook_event_name")
+    answer = {}
+    if event in ("Stop", "StopFailure"):
+        await_handed(connection, payload)
     with state_file(connection) as state:
         if event == "UserPromptSubmit" and state.get("login_subject") and client_runtime().get("changed_prompt_login", lambda _: False)(state):
             return {"decision": "block", "reason": "正在核对这个终端已更改的 Claude 登录，请稍后继续。"}
@@ -755,10 +839,14 @@ def hook(connection):
             # The same terminal now serves an empty session. An older handoff
             # must not replay its frozen history or trigger a quota switch here.
             for key in ("resume_task", "resume_transcript", "account_resume", "account_failure", "stopped",
-                        "busy", "pending_send", "display", "approvals"):
+                        "busy", "pending_send", "pending_also", "display", "approvals"):
                 state.pop(key, None)
-        state["updated_at"] = time.time()
+            drop_notes(state)
+        state["updated_at"] = state["hook_at"] = time.time()
         state["cli_id"] = session_id
+        if isinstance(payload.get("transcript_path"), str):
+            state["transcript"] = payload["transcript_path"]
+        confirm_handed(state, payload)
         state["workspace"] = payload.get("cwd", state.get("workspace", ""))
         state["config"] = str(config_directory("default"))
         if event == "SessionStart":
@@ -768,14 +856,22 @@ def hook(connection):
         if event == "UserPromptSubmit":
             # The companion confirms a message only once Claude took it as a prompt.
             if state.get("pending_send"):
-                state["delivered_request"] = state["pending_send"]
+                confirm(state, [state["pending_send"], *(state.get("pending_also") or ())])
+                if isinstance(state.get("pending_at"), (int, float)):
+                    state["delivery_ms"] = max(0, round((time.time() - state["pending_at"]) * 1000))
             state["prompt_seq"] = state.get("prompt_seq", 0) + 1
             state.pop("tool", None)
             state.pop("account_failure", None)
             state.pop("stopped", None)
             state.pop("pending_send", None)
+            state.pop("pending_also", None)
         if event in TOOL_PHASES:
             state["tool"] = tool_activity(payload, event)
+        # A subagent's tools carry agent_id; the note is for the main conversation.
+        if event in ("PostToolUse", "PostToolUseFailure") and not payload.get("agent_id"):
+            text = hand_notes(state)
+            if text:
+                answer = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
         if event in ("Stop", "StopFailure", "SessionEnd"):
             state.pop("tool", None)
         # Every hook moves the companion's view of this session forward.
@@ -791,11 +887,16 @@ def hook(connection):
             state["busy"] = False
             if own or event == "SessionEnd":
                 state.pop("pending_send", None)
+                state.pop("pending_also", None)
             state.pop("display", None)
+            # Not in the transcript after all: the channel sends it (serve).
+            state["notes"] = note_records(state, "handed") + note_records(state, "notes")
+            state.pop("handed", None)
         if event == "StopFailure":
             state["account_failure"] = payload.get("error", "unknown")
         if event == "SessionEnd":
             state["closed"] = True
+            drop_notes(state)
         if event == "MessageDisplay":
             current = state.get("display") or {}
             if current.get("id") != payload.get("message_id"):
@@ -804,7 +905,7 @@ def hook(connection):
                 current["text"] = clip_text(current["text"] + payload.get("delta", ""), REPLY_LIMIT)
                 current["index"] = payload.get("index", 0)
             state["display"] = current
-    return {}
+    return answer
 
 
 def migrate_cage_policy():
@@ -1392,7 +1493,9 @@ def launch(request):
         state.update(codex_enabled=request.get("codex_enabled") is True, cli_id=session_id, config=str(config_directory("default")), login_subject=_controller_context.get("ACCOUNT_SUBJECT"),
                      workspace=str(Path.cwd()), pid=os.getpid(), closed=False, updated_at=time.time(), approvals=[], busy=False,
                      channel_pid=None, pending_send=None, display=None, stopped=False,
-                     requests=previous.get("requests", {}), sent=previous.get("sent", []))
+                     requests={key: value for key, value in previous.get("requests", {}).items()
+                               if key not in {item.get("id") for item in note_records(previous, "notes") + note_records(previous, "handed")}},
+                     sent=previous.get("sent", []), notes=[], handed=[], pending_also=[])
         if os.name == "posix":
             state["pid_birth"] = process_birth(os.getpid())
         receipt = handoff_receipt(config_directory("default"), session_id)
@@ -1481,9 +1584,63 @@ def serve(connection):
         if factory:
             mailbox = factory()
 
+    def settle(state):
+        """Puts right what no hook reports: a turn the user interrupted, and a
+        message the channel lost. Claude's own registry says both."""
+        if not at_prompt(state):
+            return
+        state["busy"] = False
+        state.pop("tool", None)
+        if state.get("pending_send") and time.time() - float(state.get("pending_at") or 0) > 10:
+            state.pop("pending_send", None)
+            state.pop("pending_also", None)
+
+    def submit(state, items):
+        """Sends messages to Claude as one channel event. Persist admission
+        before writing to the CLI: a lost acknowledgement must never replay it."""
+        text = "\n\n".join(item["text"] for item in items)
+        state.pop("stopped", None)
+        state["pending_send"], state["pending_also"] = items[0]["id"], [item["id"] for item in items[1:]]
+        state["pending_at"] = time.time()
+        state.setdefault("sent", []).append({"id": items[0]["id"], "text": text})
+        save(ROOT / connection / "state.json", state)
+        emit({"method": "notifications/claude/channel", "params": {"content": text, "meta": {"request_id": items[0]["id"]}}})
+
+    waiting = threading.Event()
+
+    def flush_notes():
+        """Sends the notes no tool call took, once the turn is over."""
+        while True:
+            waiting.wait()
+            time.sleep(0.15)
+            try:
+                waiting.clear() # first: a note accepted from here on sets it again
+                seen = read_json(ROOT / connection / "state.json", {}) or {}
+                if not (note_records(seen, "notes") or note_records(seen, "handed")):
+                    continue
+                waiting.set()
+                if seen.get("busy") and not at_prompt(seen) or seen.get("account_switch") or terminal_status(seen) != "running":
+                    continue
+                with state_file(connection) as state:
+                    settle(state)
+                    if state.get("busy") or state.get("pending_send") or state.get("account_switch") or state.get("closed"):
+                        continue
+                    # An interrupted turn runs no further hook to confirm what it was handed.
+                    confirm_handed(state, {"transcript_path": state.get("transcript")})
+                    items = note_records(state, "handed") + note_records(state, "notes")
+                    if items:
+                        state["notes"], state["handed"] = [], []
+                        state["activity_seq"] = state.get("activity_seq", 0) + 1
+                        submit(state, items)
+            except (OSError, ValueError, KeyError, TypeError):
+                time.sleep(0.5)
+
+    threading.Thread(target=flush_notes, daemon=True).start()
+
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             self.connection.settimeout(5)
+            started, extra = time.perf_counter(), {}
             try:
                 request = json.loads(self.rfile.readline(72 << 10))
                 action = request["action"]
@@ -1509,17 +1666,22 @@ def serve(connection):
                         if previous is not None:
                             if previous != digest:
                                 raise ValueError("同一发送编号已用于另一条消息")
+                            if any(item["id"] == request_id for item in note_records(state, "notes") + note_records(state, "handed")):
+                                extra["held"] = True
                         else:
+                            settle(state)
                             if state.get("busy") or state.get("pending_send"):
-                                raise ValueError("这段会话已有消息正在处理，请等待后重试")
-                            state.pop("stopped", None)
-                            state["pending_send"] = request_id
-                            requests[request_id] = digest
-                            state.setdefault("sent", []).append({"id": request_id, "text": text})
-                            # Persist admission before writing to the CLI. A lost
-                            # acknowledgement must never replay a channel event.
-                            save(ROOT / connection / "state.json", state)
-                            emit({"method": "notifications/claude/channel", "params": {"content": text, "meta": {"request_id": request_id}}})
+                                if not request.get("note"):
+                                    raise ValueError("这段会话已有消息正在处理，请等待后重试")
+                                if len(text) > NOTE_LIMIT or len(note_records(state, "notes")) >= NOTES_LIMIT:
+                                    raise ValueError("等待中的补充消息太多或太长，请等待本轮结束后重试")
+                                requests[request_id] = digest
+                                state["notes"] = note_records(state, "notes") + [{"id": request_id, "text": text}]
+                                state["activity_seq"] = state.get("activity_seq", 0) + 1
+                                extra["held"] = True
+                            else:
+                                requests[request_id] = digest
+                                submit(state, [{"id": request_id, "text": text}])
                     elif action == "approve":
                         pending = state.get("approvals", [])
                         if not pending or pending[0]["id"] != request["approval_id"] or type(request["allow"]) is not bool:
@@ -1544,7 +1706,11 @@ def serve(connection):
                     else:
                         raise ValueError("unsupported operation")
                     state["updated_at"] = time.time()
-                response = {"ok": True}
+                if extra.get("held"):
+                    waiting.set()
+                if request.get("note"):
+                    extra["channel_ms"] = round((time.perf_counter() - started) * 1000, 1)
+                response = {"ok": True, **extra}
             except (OSError, ValueError, KeyError, TypeError) as error:
                 response = {"error": str(error)}
             self.wfile.write(json.dumps(response).encode() + b"\n")

@@ -47,6 +47,8 @@ type companionEvent struct {
 	Phase    string `json:"phase,omitempty"`
 	FromView bool   `json:"from_view,omitempty"`
 	Detail   string `json:"detail,omitempty"`
+	// Pointer is set for mouse and keyboard calls that run or ran.
+	Pointer *companionPointer `json:"pointer,omitempty"`
 	// For "desktop-control".
 	State string `json:"state,omitempty"`
 	Hold  bool   `json:"hold,omitempty"`
@@ -93,6 +95,10 @@ type companionHub struct {
 	lapse *time.Timer // publishes the state when the last lease runs out
 	rev   int64
 	now   func() time.Time // for tests; nil: time.Now
+	// The latest full screenshot of each display; see pointerOf.
+	shots map[int]pointerShot
+	// Subscribers that missed an event while stalled; see missed.
+	lagging map[chan companionEvent]bool
 }
 
 func (h *companionHub) clock() time.Time {
@@ -127,9 +133,30 @@ func (h *companionHub) subscribe() (<-chan companionEvent, []companionEvent, fun
 		once.Do(func() {
 			h.mu.Lock()
 			delete(h.subscribers, ch)
+			delete(h.lagging, ch)
 			h.mu.Unlock()
 		})
 	}
+}
+
+// missed returns the current state of everything for a subscriber that lost
+// events while it was stalled: the lost one may have been a session's last
+// word, such as the end of its turn.
+func (h *companionHub) missed(events <-chan companionEvent) []companionEvent {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for ch := range h.lagging {
+		if (<-chan companionEvent)(ch) != events {
+			continue
+		}
+		delete(h.lagging, ch)
+		replay := []companionEvent{h.controlLocked()}
+		for _, event := range h.latest {
+			replay = append(replay, event)
+		}
+		return replay
+	}
+	return nil
 }
 
 func (h *companionHub) publish(event companionEvent) {
@@ -149,7 +176,12 @@ func (h *companionHub) publishLocked(event companionEvent) {
 		select {
 		case ch <- event:
 		default:
-			// A stalled window misses intermediate states, not the next one.
+			// A stalled window misses intermediate states; it gets the
+			// current ones once it reads again (see missed).
+			if h.lagging == nil {
+				h.lagging = map[chan companionEvent]bool{}
+			}
+			h.lagging[ch] = true
 		}
 	}
 }
@@ -316,6 +348,10 @@ func (h *companionHub) gate(permissions func(string) []string) func(hostbridge.T
 
 // observe publishes each step of a desktop plugin's calls.
 func (h *companionHub) observe(permissions func(string) []string) func(hostbridge.CallEvent) {
+	// The plugins start anew with this observer, and know no screenshot yet.
+	h.mu.Lock()
+	h.shots = nil
+	h.mu.Unlock()
 	return func(call hostbridge.CallEvent) {
 		if !desktopPlugin(permissions(call.Plugin)) {
 			return
@@ -324,7 +360,8 @@ func (h *companionHub) observe(permissions func(string) []string) func(hostbridg
 		if len(detail) > 200 {
 			detail = detail[:200]
 		}
-		h.publish(companionEvent{Kind: "desktop", Call: call.Call, Plugin: call.Plugin, Tool: call.Tool, Phase: call.Phase, FromView: call.FromView, Detail: detail})
+		h.publish(companionEvent{Kind: "desktop", Call: call.Call, Plugin: call.Plugin, Tool: call.Tool, Phase: call.Phase, FromView: call.FromView, Detail: detail,
+			Pointer: h.pointerOf(call)})
 	}
 }
 
@@ -426,6 +463,14 @@ func (s *Server) companionEvents(w http.ResponseWriter, r *http.Request) {
 			if !write(event) {
 				return
 			}
+			if len(events) > 0 {
+				continue
+			}
+			for _, state := range s.companion.missed(events) {
+				if !write(state) {
+					return
+				}
+			}
 		}
 	}
 }
@@ -459,6 +504,9 @@ func (s *Server) companionDesktopControl(w http.ResponseWriter, r *http.Request)
 	var err error
 	if input.Hold != nil {
 		event, err = s.companion.setHold(input.Owner, input.Seq, *input.Hold)
+		if err == nil && *input.Hold {
+			s.warmGuestLink()
+		}
 	} else {
 		event, err = s.companion.setState(input.State)
 	}

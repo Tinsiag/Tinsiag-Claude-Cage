@@ -1527,8 +1527,9 @@ class ChannelTests(unittest.TestCase):
         helper = Path(__file__).with_name("cli_channel.py").read_text(encoding="utf-8")
         # Mirror the host: the watcher reuses cli_channel.py's ROOT line.
         root = next(line for line in helper.split("\n") if line.startswith("ROOT = "))
+        shared = helper.split("# --- shared with the watcher\n", 1)[1].split("# --- end shared\n", 1)[0]
         script = self.home / "watch.py"
-        script.write_text("import os\nfrom pathlib import Path\n_controller_context = dict(os.environ)\n" + root + "\n" + source.read_text(encoding="utf-8"))
+        script.write_text("import os\nfrom pathlib import Path\n_controller_context = dict(os.environ)\n" + root + "\nimport json\n" + shared + source.read_text(encoding="utf-8"))
         watcher = subprocess.Popen(
             [sys.executable, "-I", str(script), json.dumps(request)],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env,
@@ -1635,6 +1636,124 @@ class ChannelTests(unittest.TestCase):
         # The approval banner still arrives as before.
         approvals = [e for e in events if e["event"] == "approval_requested"]
         self.assertEqual(approvals, [])
+
+    # ---------------------------------------------------------------- notes
+
+    def registry(self, status, since):
+        channel.save(self.home / ".claude/sessions" / f"{os.getpid()}.json",
+                     {"pid": os.getpid(), "sessionId": self.session, "status": status, "statusUpdatedAt": round(since * 1000)})
+
+    def serving(self):
+        """A live channel server for self.session; returns its event reader and rpc."""
+        with channel.state_file(self.session) as state:
+            state.update(cli_id=self.session, config=str(self.home / ".claude"), workspace=self.project, pid=os.getpid())
+        process = subprocess.Popen([sys.executable, "-I", str(source), "serve", self.session],
+                                   env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(lambda: (process.stdin.close(), process.wait(timeout=5), process.stdout.close()))
+        self.addCleanup(os.chdir, os.getcwd()) # rpc works from the connection's directory
+        process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n")
+        process.stdin.flush()
+        process.stdout.readline()
+        def sent(timeout):
+            return json.loads(process.stdout.readline())["params"] if select.select([process.stdout], [], [], timeout)[0] else None
+        return sent, lambda **fields: channel.rpc({"cli_id": self.session, "connection": self.session, "action": "send", **fields})
+
+    def fire_output(self, event, **payload):
+        payload = {"hook_event_name": event, "session_id": self.session, "cwd": self.project, **payload}
+        with patch.object(channel.sys, "stdin", io.StringIO(json.dumps(payload))):
+            return channel.hook(self.session)
+
+    def note_state(self):
+        return channel.read_json(self.root / self.session / "state.json")
+
+    def test_note_reaches_a_working_session_after_its_current_tool(self):
+        sent, rpc = self.serving()
+        transcript = self.home / "t.jsonl"
+        transcript.write_text("{}\n")
+        where = {"transcript_path": str(transcript)}
+        self.fire_output("UserPromptSubmit", **where)
+        note, body = str(uuid.uuid4()), "先不要提交 Git"
+        # Without asking for a note, a working session still refuses.
+        self.assertIn("error", rpc(request_id=str(uuid.uuid4()), text="x"))
+        reply = rpc(request_id=note, text=body, note=True)
+        self.assertEqual((reply["ok"], reply["held"]), (True, True))
+        self.assertTrue(rpc(request_id=note, text=body, note=True)["held"], "a repeat must not queue twice")
+        self.assertEqual(len(self.note_state()["notes"]), 1)
+        # A subagent's tool does not take it; the main conversation's does, once.
+        self.assertEqual(self.fire_output("PostToolUse", tool_name="Read", agent_id="a1", **where), {})
+        answer = self.fire_output("PostToolUse", tool_name="Read", **where)["hookSpecificOutput"]
+        self.assertEqual(answer["hookEventName"], "PostToolUse")
+        self.assertIn(body, answer["additionalContext"])
+        self.assertEqual(self.fire_output("PostToolUse", tool_name="Read", **where), {})
+        # Handed over is not delivered: that takes the transcript.
+        self.assertNotIn(note, self.note_state().get("delivered_requests", []))
+        with transcript.open("a") as stream:
+            stream.write(json.dumps({"attachment": {"content": [answer["additionalContext"]]}}, ensure_ascii=False) + "\n")
+        self.fire_output("Stop", **where)
+        state = self.note_state()
+        self.assertEqual(state["delivered_requests"], [note])
+        self.assertEqual((state["notes"], state.get("handed")), ([], None))
+        self.assertIsNone(sent(0.6), "a delivered note was sent again")
+
+    def test_notes_no_tool_took_are_sent_when_the_turn_ends(self):
+        sent, rpc = self.serving()
+        where = {"transcript_path": str(self.home / "missing.jsonl")}
+        self.fire_output("UserPromptSubmit", **where)
+        notes = [str(uuid.uuid4()) for _ in range(2)]
+        for index, note in enumerate(notes):
+            self.assertTrue(rpc(request_id=note, text=f"第{index}条", note=True)["held"])
+        self.assertIsNone(sent(0.5), "sent into a running turn")
+        self.fire_output("Stop", **where)
+        event = sent(3)
+        self.assertEqual((event["content"], event["meta"]["request_id"]), ("第0条\n\n第1条", notes[0]))
+        self.fire_output("UserPromptSubmit", **where)
+        self.assertEqual(self.note_state()["delivered_requests"], notes)
+        self.assertIsNone(sent(0.5))
+
+    def test_interrupted_turn_does_not_keep_the_session_busy(self):
+        sent, rpc = self.serving()
+        self.fire_output("UserPromptSubmit")
+        # Esc: no Stop hook. Only Claude's own registry says it is idle again.
+        self.registry("idle", time.time() - 60)
+        self.assertIn("error", rpc(request_id=str(uuid.uuid4()), text="x"), "an idle report from before this turn is not news")
+        self.registry("busy", time.time() + 1)
+        self.assertIn("error", rpc(request_id=str(uuid.uuid4()), text="x"))
+        self.registry("idle", time.time() + 1)
+        request = str(uuid.uuid4())
+        self.assertEqual(rpc(request_id=request, text="继续"), {"ok": True})
+        self.assertEqual(sent(2)["meta"]["request_id"], request)
+
+    def test_note_survives_an_interrupt_and_a_new_session_frees_its_id(self):
+        sent, rpc = self.serving()
+        self.fire_output("UserPromptSubmit")
+        note = str(uuid.uuid4())
+        self.assertTrue(rpc(request_id=note, text="改用方案二", note=True)["held"])
+        self.registry("idle", time.time() + 1)
+        self.assertEqual(sent(3)["meta"]["request_id"], note)
+        # A session that ends drops what was not delivered, and the id may be sent again.
+        self.registry("busy", time.time() + 1)
+        self.fire_output("UserPromptSubmit")
+        other = str(uuid.uuid4())
+        self.assertTrue(rpc(request_id=other, text="y", note=True)["held"])
+        self.fire_output("SessionEnd", reason="other")
+        state = self.note_state()
+        self.assertNotIn("notes", state)
+        self.assertNotIn(other, state["requests"])
+        self.assertIn(note, state["requests"])
+
+    def test_watch_reports_an_interrupted_turn_as_idle(self):
+        connection = str(uuid.uuid4())
+        now = time.time()
+        channel.save(self.root / connection / "state.json", {"cli_id": self.session, "config": str(self.home / ".claude"), "pid": os.getpid(),
+                                                            "busy": True, "activity_seq": 3, "updated_at": now, "hook_at": now,
+                                                            "notes": [{"id": "n1", "text": "private words"}]})
+        watcher = self.watcher({"connections": [connection], "heartbeat": 30, "activity": True})
+        first = self.read_event(watcher, timeout=15)["activity"]
+        self.assertEqual((first["busy"], first["held_requests"]), (True, ["n1"]))
+        self.assertNotIn("private", json.dumps(first))
+        self.registry("idle", now + 1)
+        second = self.read_event(watcher, timeout=3)["activity"]
+        self.assertEqual((second["busy"], second["stopped"]), (False, True))
 
 if __name__ == "__main__":
     unittest.main()

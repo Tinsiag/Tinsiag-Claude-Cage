@@ -5,7 +5,7 @@ namespace Cage.Companion.Dev;
 
 /// <summary>Options from the command line or scripts/run-companion-dev.ps1.</summary>
 public sealed record DevOptions(string DataDirectory, string? PetDirectory, string? PetName, string? GifDirectory, bool Import,
-    bool Workflow, bool SelfTest, int ExitAfterSeconds, bool? ExcludeFromCapture)
+    bool Workflow, bool SelfTest, int ExitAfterSeconds, bool? ExcludeFromCapture, bool PointerCheck = false, Point? RealClick = null)
 {
     public static DevOptions Parse(string[] args)
     {
@@ -14,7 +14,8 @@ public sealed record DevOptions(string DataDirectory, string? PetDirectory, stri
         var exit = int.TryParse(Value("--exit-after"), out var seconds) ? seconds : 0;
         bool? exclude = args.Contains("--capture-visible") ? false : args.Contains("--capture-excluded") ? true : null;
         return new DevOptions(Path.GetFullPath(data), Value("--pet-dir"), Value("--pet-name"), Value("--gif-dir"), args.Contains("--import"),
-            args.Contains("--workflow"), args.Contains("--self-test"), exit, exclude);
+            args.Contains("--workflow"), args.Contains("--self-test"), exit, exclude, args.Contains("--pointer-check"),
+            Value("--real-click")?.Split(',') is [var x, var y] && int.TryParse(x, out var px) && int.TryParse(y, out var py) ? new Point(px, py) : null);
     }
 }
 

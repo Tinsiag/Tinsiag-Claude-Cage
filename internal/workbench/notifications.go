@@ -21,11 +21,16 @@ import (
 var cliEventsWatchHelper string
 
 // The watcher reads the same guest state directory as cli_channel.py. Reuse
-// that file's ROOT definition instead of keeping a second copy of the path.
+// that file's ROOT definition and idle check instead of keeping a second copy.
 var cliEventsWatchSource = sync.OnceValue(func() string {
+	_, rest, begins := strings.Cut(cliChannelHelper, "# --- shared with the watcher\n")
+	shared, _, ends := strings.Cut(rest, "# --- end shared\n")
+	if !begins || !ends {
+		panic("cli_channel.py has no shared block")
+	}
 	for _, line := range strings.Split(cliChannelHelper, "\n") {
 		if strings.HasPrefix(line, "ROOT = ") {
-			return "import os\nfrom pathlib import Path\n_controller_context = dict(os.environ)\n" + line + "\n" + cliEventsWatchHelper
+			return "import os\nfrom pathlib import Path\n_controller_context = dict(os.environ)\n" + line + "\nimport json\n" + shared + cliEventsWatchHelper
 		}
 	}
 	panic("cli_channel.py has no ROOT definition")

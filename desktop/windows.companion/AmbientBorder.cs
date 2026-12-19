@@ -28,7 +28,7 @@ public sealed class AmbientBorder : IDisposable
 
     private readonly DisplayManager displays;
     private readonly CompanionSettings settings;
-    private readonly System.Windows.Forms.Timer timer = new() { Interval = 42 }; // about 24 fps
+    private readonly System.Windows.Forms.Timer timer = new() { Interval = 33 }; // about 21 fps: the timer counts in steps of 15.6 ms
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly List<Ring> rings = [];
     private List<string> devices = [];
@@ -37,11 +37,13 @@ public sealed class AmbientBorder : IDisposable
     private AmbientLook from = AmbientLook.For(AmbientMode.Observe);
     private AmbientLook to = AmbientLook.For(AmbientMode.Observe);
     private long transitionStart;
-    private double fade, fadeTarget, fadeInMs = 300, fadeOutMs = 520;
+    private double fade, fadeTarget, fadeInMs = 240, fadeOutMs = 520;
     private double phase, breathe;
-    private long lastTick;
+    private long lastTick, raised;
     private bool excluded;
     private bool dirty = true;
+    private double width, line;
+    private AmbientStrength strength = (AmbientStrength)(-1);
     private string lastSignature = "";
 
     public AmbientBorder(DisplayManager displays, CompanionSettings settings)
@@ -91,7 +93,7 @@ public sealed class AmbientBorder : IDisposable
             Start();
             return;
         }
-        var target = Styled(AmbientLook.For(next));
+        var target = Styled(AmbientLook.For(next, settings.AmbientStrength));
         if (next != mode || target != to)
         {
             from = fade <= 0 ? target : look;
@@ -109,12 +111,14 @@ public sealed class AmbientBorder : IDisposable
         if (!settings.AmbientEnabled) { SetMode(AmbientMode.Off); return; }
         if (mode != AmbientMode.Off)
         {
-            to = Styled(AmbientLook.For(mode));
+            to = Styled(AmbientLook.For(mode, settings.AmbientStrength));
             from = look;
             transitionStart = clock.ElapsedMilliseconds;
         }
-        Rebuild();
-        Start();
+        // Colour, brightness and speed apply to the strips as they are.
+        if (width != settings.AmbientWidth || line != settings.AmbientLineWidth || strength != settings.AmbientStrength) { strength = settings.AmbientStrength; Rebuild(); }
+        dirty = true;
+        if (mode != AmbientMode.Off || fade > 0) Start();
     }
 
     /// <summary>Hides everything at once and stops the timer.</summary>
@@ -130,12 +134,12 @@ public sealed class AmbientBorder : IDisposable
     {
         if (settings.AmbientColors is [var a, var b, var c]
             && CompanionSettings.TryParseColor(a, out var ca) && CompanionSettings.TryParseColor(b, out var cb) && CompanionSettings.TryParseColor(c, out var cc))
-            return baseLook with { A = ca, B = cb, C = cc };
+            return baseLook with { A = ca, B = cb, C = cc, D = cb };
         return settings.AmbientTheme switch
         {
-            AmbientTheme.Blue => baseLook with { A = AmbientLook.Blue, B = Color.FromArgb(0xBC, 0xD9, 0xFF), C = Color.FromArgb(0x98, 0xC2, 0xFA) },
-            AmbientTheme.Lavender => baseLook with { A = AmbientLook.Lavender, B = Color.FromArgb(0xDA, 0xCF, 0xFF), C = Color.FromArgb(0xB9, 0xC6, 0xFF) },
-            AmbientTheme.Aqua => baseLook with { A = AmbientLook.Aqua, B = Color.FromArgb(0xBF, 0xF3, 0xEE), C = Color.FromArgb(0xA4, 0xE2, 0xF2) },
+            AmbientTheme.Blue => baseLook with { A = AmbientLook.Blue, B = AmbientLook.Sky, C = Color.FromArgb(0x3D, 0x86, 0xF5), D = AmbientLook.Sky },
+            AmbientTheme.Lavender => baseLook with { A = AmbientLook.Lavender, B = Color.FromArgb(0xB7, 0x9B, 0xFF), C = Color.FromArgb(0x7F, 0x7B, 0xFF), D = Color.FromArgb(0xB7, 0x9B, 0xFF) },
+            AmbientTheme.Aqua => baseLook with { A = AmbientLook.Aqua, B = Color.FromArgb(0x3F, 0xE0, 0xD2), C = Color.FromArgb(0x38, 0xB6, 0xE8), D = Color.FromArgb(0x3F, 0xE0, 0xD2) },
             _ => baseLook,
         };
     }
@@ -151,10 +155,12 @@ public sealed class AmbientBorder : IDisposable
         {
             var display = displays.Displays.FirstOrDefault(d => d.Device == device);
             if (display == null) continue;
+            width = settings.AmbientWidth;
+            line = settings.AmbientLineWidth;
             var scale = display.Scale;
-            var line = settings.AmbientLineWidth * scale;
-            var glow = settings.AmbientWidth * scale;
-            var thickness = (int)Math.Ceiling(Math.Max(line, glow)) + 2;
+            var edge = line * scale;
+            var glow = width * scale;
+            var thickness = (int)Math.Ceiling(Math.Max(edge * (settings.AmbientStrength == AmbientStrength.Gentle ? 1 : 3.4), glow)) + 2;
             var size = display.Bounds.Size;
             Rectangle[] parts =
             [
@@ -163,7 +169,7 @@ public sealed class AmbientBorder : IDisposable
                 new(0, thickness, thickness, size.Height - 2 * thickness),
                 new(size.Width - thickness, thickness, thickness, size.Height - 2 * thickness),
             ];
-            var strips = parts.Select(part => new Strip(new AmbientRenderer(part, size, line, glow), display.Bounds.Location) { ExcludeFromCapture = excluded }).ToArray();
+            var strips = parts.Select(part => new Strip(new AmbientRenderer(part, size, edge, glow), display.Bounds.Location) { ExcludeFromCapture = excluded }).ToArray();
             rings.Add(new Ring(display, strips));
         }
     }
@@ -196,6 +202,12 @@ public sealed class AmbientBorder : IDisposable
             timer.Stop();
             lastSignature = "";
             return;
+        }
+        // The taskbar puts itself on top whenever it slides in.
+        if (now - raised >= 300)
+        {
+            raised = now;
+            foreach (var ring in rings) foreach (var strip in ring.Strips) strip.BringToTop();
         }
         var breath = 1 - look.BreatheDepth * (0.5 - 0.5 * Math.Cos(2 * Math.PI * breathe));
         var eased = fade * fade * (3 - 2 * fade);

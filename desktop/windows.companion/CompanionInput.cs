@@ -315,7 +315,7 @@ public sealed class CompanionInput : Form
         box.ReadOnly = !state.CanSend;
         placeholder.Text = !state.MessagesAllowed ? "已在设置中关闭通过桌宠发送消息"
             : state.CanSend ? "补充指令…（Enter 发送，Shift+Enter 换行）"
-            : state.ChannelLabel != "未绑定会话" ? "Claude 桌面版会话暂不支持从桌宠发送" : "未绑定会话：请在上方选择要发送到的会话";
+            : state.ChannelLabel != "未绑定会话" ? "Claude 桌面版会话没有消息通道，请在上方选择 Cage 会话" : "未绑定会话：请在上方选择要发送到的会话";
         // The session list; the choice shown is where a note goes.
         loadingSessions = true;
         var choices = state.Sessions ?? [];
@@ -335,7 +335,7 @@ public sealed class CompanionInput : Form
         var hint = desktop ? "" : "当前连接不支持在本机拦截桌面操作";
         foreach (var b in new[] { pause, resume, takeOver }) tips.SetToolTip(b, hint);
         var last = state.Messages.LastOrDefault();
-        var waiting = state.Messages.Count(m => m.Status is MessageStatus.Queued or MessageStatus.Sending);
+        var waiting = state.Messages.Count(m => m.Status is MessageStatus.Queued or MessageStatus.Sending or MessageStatus.Held);
         receipt.Text = last == null ? (state.CanSend ? $"发送到：{state.ChannelLabel}" : "")
             : $"{Receipt(last)}{(waiting > 0 ? $" · 待发送 {waiting} 条" : "")}";
         var queued = state.Messages.LastOrDefault(m => m.Status == MessageStatus.Queued);
@@ -354,6 +354,7 @@ public sealed class CompanionInput : Form
     private static string Receipt(CompanionMessage m) => m.Status switch
     {
         MessageStatus.Queued => "⏳ " + m.Detail,
+        MessageStatus.Held => "⏳ " + m.Detail,
         MessageStatus.Sending => "↗ 正在发送…",
         MessageStatus.Accepted => "↗ " + m.Detail,
         MessageStatus.Delivered => "✓ " + m.Detail,

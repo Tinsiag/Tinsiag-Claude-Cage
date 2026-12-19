@@ -106,12 +106,28 @@ public sealed class MockEventSource : ICompanionEventSource, ICompanionChannel
         var toolId = "toolu_" + Guid.NewGuid().ToString("N")[..10];
         session?.Update(s => s with { Tool = new ToolSnapshot(ToolCatalog.HostServerPrefix + tool, toolId, "running", "") });
         Emit(new DesktopCall(id, "desktop-control", tool, "requested", false));
-        Emit(new DesktopCall(id, "desktop-control", tool, "started", false));
-        // The harness has the target point; a real call does not reach the companion with arguments.
-        if (target is { } point) Emit(new ToolStarted(tool, "target-" + id, point));
+        var pointer = Pointer(tool, target);
+        Emit(new DesktopCall(id, "desktop-control", tool, "started", false, "", pointer));
         await Task.Delay(ms, ct);
-        Emit(new DesktopCall(id, "desktop-control", tool, fail ? "failed" : "completed", false, fail ? "模拟失败" : ""));
+        Emit(new DesktopCall(id, "desktop-control", tool, fail ? "failed" : "completed", false, fail ? "模拟失败" : "", pointer));
         session?.Update(s => s with { Tool = new ToolSnapshot(ToolCatalog.HostServerPrefix + tool, toolId, fail ? "failed" : "done", "") });
+    }
+
+    /// <summary>What the host would say of the call, with the harness's point in desktop pixels.</summary>
+    private static PointerAction? Pointer(string tool, Point? target)
+    {
+        if (tool is "type_text" or "press_key") return new PointerAction(tool == "type_text" ? "type" : "key", 0);
+        if (target is not { } p) return null;
+        return tool switch
+        {
+            "move_pointer" => new("move", 0, p.X, p.Y, Desktop: true),
+            "drag" => new("drag", 0, p.X, p.Y, p.X + 420, p.Y + 180, "left", Desktop: true),
+            "scroll" => new("scroll", 0, p.X, p.Y, Down: 3, Desktop: true),
+            "mouse_down" => new("down", 0, p.X, p.Y, Button: "left", Desktop: true),
+            "mouse_up" => new("up", 0, p.X, p.Y, Button: "left", Desktop: true),
+            "click" => new("click", 0, p.X, p.Y, Button: "left", Desktop: true),
+            _ => null,
+        };
     }
 
     /// <summary>Kept for the 13 tool buttons: a desktop call in the main session.</summary>
@@ -125,7 +141,13 @@ public sealed class MockEventSource : ICompanionEventSource, ICompanionChannel
         await Task.Delay(300, cancellation);
         var session = sessions.FirstOrDefault(s => s.Info.SessionId == sessionId);
         if (session == null || session.State.Closed) return DeliveryResult.Failed("会话已结束（模拟）");
-        if (session.Busy || SimulateBusy) return DeliveryResult.Busy("会话正在工作，本轮结束后发送（模拟）");
+        if (SimulateBusy) return DeliveryResult.Busy("会话正在工作，本轮结束后发送（模拟）");
+        if (session.Busy)
+        {
+            session.Update(s => s with { HeldRequests = [.. s.HeldRequests, messageId] });
+            _ = Task.Delay(1500, CancellationToken.None).ContinueWith(_ => session.Update(s => s with { HeldRequests = [], DeliveredRequests = [messageId] }), TaskScheduler.Default);
+            return DeliveryResult.Held("Claude 正在工作，完成当前步骤后收到（模拟）");
+        }
         Logged?.Invoke($"模拟会话收到补充消息（{text.Length} 字），未发送给 Claude");
         _ = Reply(session, messageId);
         return DeliveryResult.Accepted("已交给会话（模拟）");

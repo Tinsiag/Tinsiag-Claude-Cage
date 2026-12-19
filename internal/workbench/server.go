@@ -346,6 +346,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/companion/events", s.companionEvents)
 	mux.HandleFunc("GET /api/companion/desktop-control", s.companionDesktopControl)
 	mux.HandleFunc("POST /api/companion/desktop-control", s.companionDesktopControl)
+	mux.HandleFunc("POST /api/companion/messages", s.companionMessage)
 	mux.HandleFunc("POST /api/projects/open", s.openProject)
 	mux.HandleFunc("POST /api/projects/save", s.saveProject)
 	mux.HandleFunc("POST /api/projects/remove", s.removeProject)

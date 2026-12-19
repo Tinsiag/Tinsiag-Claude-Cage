@@ -4,8 +4,6 @@
 // to a session, pause or take over desktop control, open a session) through
 // the same authenticated API the workbench itself uses.
 
-const BUSY_STATUS = 409;
-
 /**
  * @param {object} deps
  * @param {(path: string) => string} deps.runtimeURL
@@ -49,13 +47,17 @@ export function installCompanionBridge({ runtimeURL, native, api, openTerminal, 
   const run = async (command) => {
     switch (command.type) {
       case "send": {
+        const started = performance.now();
+        const timed = (answer) => ({ ...answer, page_ms: performance.now() - started });
         try {
-          await api(`/mobile/cli/sessions/${encodeURIComponent(command.session_id)}/messages`, { request_id: command.request_id, text: command.text });
-          return { outcome: "accepted", detail: "已交给会话" };
+          const { outcome, detail, timing } = await api("/companion/messages", { session_id: command.session_id, request_id: command.request_id, text: command.text });
+          return timed({ outcome, detail, timing });
         } catch (error) {
-          // The session is in a turn (or delivering another note): keep it queued.
-          if (error?.status === BUSY_STATUS) return { outcome: "busy", detail: "会话正在工作，本轮结束后发送" };
-          return { outcome: "failed", detail: error?.message || "发送失败" };
+          // Refused as it is: sending it again would not help. Anything else
+          // (Cage restarting, the connection lost) is tried again by the shell;
+          // the session drops a repeated request id.
+          const refused = [400, 403, 413].includes(error?.status);
+          return timed({ outcome: refused ? "failed" : "unavailable", detail: error?.message || "发送失败" });
         }
       }
       case "control":

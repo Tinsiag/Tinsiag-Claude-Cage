@@ -39,18 +39,18 @@ test("forwards companion events and connection state to the shell", async () => 
   assert.equal(sent[2].event.terminal_id, "t1");
 });
 
-test("sends a note to the named session and reports busy without losing it", async () => {
-  const busy = Object.assign(new Error("busy"), { status: 409 });
-  let first = true;
-  const { sent, calls, command } = harness(async () => { if (first) { first = false; throw busy; } return { ok: true }; });
-  command({ id: "c1", type: "send", session_id: "s/1", request_id: "r1", text: "hi" });
-  await settle(); await settle();
-  command({ id: "c2", type: "send", session_id: "s/1", request_id: "r1", text: "hi" });
-  await settle(); await settle();
-  assert.equal(calls[0][0], "/mobile/cli/sessions/s%2F1/messages");
-  assert.deepEqual(calls[0][1], { request_id: "r1", text: "hi" });
+test("sends a note to the named session and passes on what became of it", async () => {
+  const answers = [{ outcome: "held", detail: "d", timing: { total_ms: 5 } }, Object.assign(new Error("gone"), { status: 502 }), Object.assign(new Error("no"), { status: 403 })];
+  const { sent, calls, command } = harness(async () => { const next = answers.shift(); if (next instanceof Error) throw next; return next; });
+  for (const id of ["c1", "c2", "c3"]) {
+    command({ id, type: "send", session_id: "s1", request_id: "r1", text: "hi" });
+    await settle(); await settle();
+  }
+  assert.deepEqual(calls[0], ["/companion/messages", { session_id: "s1", request_id: "r1", text: "hi" }]);
   const replies = sent.filter((m) => m.operation === "reply");
-  assert.deepEqual(replies.map((r) => [r.id, r.result.outcome]), [["c1", "busy"], ["c2", "accepted"]]);
+  assert.deepEqual(replies.map((r) => [r.id, r.result.outcome]), [["c1", "held"], ["c2", "unavailable"], ["c3", "failed"]]);
+  assert.equal(replies[0].result.timing.total_ms, 5);
+  assert.ok(replies.every((r) => r.result.page_ms >= 0));
 });
 
 test("desktop control, input hold and opening a session", async () => {

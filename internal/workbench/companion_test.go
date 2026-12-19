@@ -5,9 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
@@ -258,4 +261,112 @@ func TestCompanionHoldOverHTTPReachesTheGate(t *testing.T) {
 	if w := post(`{"state":"running"}`, false); w.Code != http.StatusForbidden {
 		t.Fatalf("another client changed desktop control: %d", w.Code)
 	}
+}
+
+func TestCompanionPointerTellsOnlyWhereAndWhat(t *testing.T) {
+	var hub companionHub
+	observe := hub.observe(func(string) []string { return []string{"screen", "input"} })
+	events, _, stop := hub.subscribe()
+	defer stop()
+	call := func(tool, phase, arguments string, result *mcp.CallToolResult) companionEvent {
+		t.Helper()
+		observe(hostbridge.CallEvent{Call: 1, Plugin: "desktop-control", Tool: tool, Phase: phase, Arguments: arguments, Result: result})
+		return <-events
+	}
+	text := func(text string) *mcp.CallToolResult {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{Data: []byte("picture")}, &mcp.TextContent{Text: text}}}
+	}
+	// Before any screenshot the companion has to work out the geometry itself.
+	if p := call("click", "started", `{"x":10,"y":20}`, nil).Pointer; p == nil || p.Shot != nil || *p.X != 10 || p.Count != 1 || p.Button != "left" {
+		t.Fatalf("first click %+v", p)
+	}
+	call("screenshot", "completed", `{"display":1}`, text("Display 1: 1568x882 pixels, showing the area of 3840x2160 at (-3840, -100) in desktop coordinates. Positions for the other tools on display 1 are pixels of this picture."))
+	// A picture of a region or window changes no coordinates.
+	call("screenshot", "completed", `{"region":{}}`, text("Display 1, region: the area at (0, 0) of 10x10 pixels of the latest full screenshot, shown at 10x10 pixels."))
+	p := call("drag", "started", `{"from_x":1,"from_y":2,"to_x":3.5,"to_y":4,"display":1,"button":"right","secret":"s3cret"}`, nil).Pointer
+	if p == nil || p.Shot == nil || *p.Shot != (pointerShot{Width: 1568, Height: 882, X: -3840, Y: -100, Wide: 3840, High: 2160}) || *p.ToX != 3.5 || p.Button != "right" {
+		t.Fatalf("drag %+v", p)
+	}
+	if p := call("scroll", "completed", `{"x":1,"y":2,"down":-3}`, nil).Pointer; p == nil || p.Down != -3 || p.Shot != nil {
+		t.Fatalf("scroll on another display %+v", p)
+	}
+	typed, _ := json.Marshal(call("type_text", "started", `{"text":"hunter2"}`, nil))
+	if strings.Contains(string(typed), "hunter2") || !strings.Contains(string(typed), `"action":"type"`) {
+		t.Fatalf("typed text left the host: %s", typed)
+	}
+	// Calls that never act, and arguments the plugin refuses, show nothing.
+	for _, step := range [][2]string{{"refused", `{"x":1,"y":2}`}, {"denied", `{"x":1,"y":2}`}, {"requested", `{"x":1,"y":2}`},
+		{"started", `{"x":"1","y":2}`}, {"started", `{"x":1}`}, {"started", `{"x":-1,"y":2}`}, {"started", `{"x":1,"y":2,"count":9}`}, {"started", `{"x":1,"y":2,"button":"x"}`}, {"started", `nope`}} {
+		if p := call("click", step[0], step[1], nil).Pointer; p != nil {
+			t.Fatalf("%v showed %+v", step, p)
+		}
+	}
+	// The plugin's own page is not Claude, and another plugin's "click" means something else.
+	observe(hostbridge.CallEvent{Call: 2, Plugin: "desktop-control", Tool: "click", Phase: "started", Arguments: `{"x":1,"y":2}`, FromView: true})
+	observe(hostbridge.CallEvent{Call: 3, Plugin: "another", Tool: "click", Phase: "started", Arguments: `{"x":1,"y":2}`})
+	if a, b := <-events, <-events; a.Pointer != nil || b.Pointer != nil {
+		t.Fatalf("pointers %+v %+v", a.Pointer, b.Pointer)
+	}
+}
+
+func TestCompanionStalledWindowStillGetsTheLastState(t *testing.T) {
+	var hub companionHub
+	events, _, stop := hub.subscribe()
+	defer stop()
+	for i := range 100 {
+		hub.publish(companionEvent{Kind: "activity", TerminalID: "t1", Activity: json.RawMessage(`{"seq":` + strconv.Itoa(i) + `,"busy":true}`)})
+	}
+	hub.publish(companionEvent{Kind: "activity", TerminalID: "t1", Activity: json.RawMessage(`{"seq":100,"busy":false}`)})
+	for len(events) > 0 {
+		<-events
+	}
+	replay := hub.missed(events)
+	if len(replay) != 2 || string(replay[1].Activity) != `{"seq":100,"busy":false}` {
+		t.Fatalf("replay %+v", replay)
+	}
+	if again := hub.missed(events); again != nil {
+		t.Fatalf("replayed twice: %+v", again)
+	}
+}
+
+func TestCompanionDeliveryOutcomes(t *testing.T) {
+	for _, step := range []struct {
+		answer channelAnswer
+		err    error
+		want   string
+	}{
+		{channelAnswer{OK: true}, nil, "accepted"},
+		{channelAnswer{OK: true, Held: true}, nil, "held"},
+		{channelAnswer{Error: channelBusyMessage}, nil, "busy"},
+		{channelAnswer{Error: "Claude 已暂停，请先继续对话"}, nil, "busy"},
+		{channelAnswer{}, errors.New("电脑暂时无法连接运行环境"), "unavailable"},
+		{channelAnswer{Error: "同一发送编号已用于另一条消息"}, nil, "failed"},
+	} {
+		if got, detail := step.answer.outcome(step.err); got != step.want || detail == "" {
+			t.Fatalf("%+v %v: %s %q", step.answer, step.err, got, detail)
+		}
+	}
+	// The wording is the channel's own: a change there must not turn "busy" into "failed".
+	for _, message := range []string{channelBusyMessage, channelSwitchedMessage, "Claude 已暂停", "此会话正在切换账号", "等待中的补充消息"} {
+		if !strings.Contains(cliChannelHelper, `"`+message) {
+			t.Fatalf("cli_channel.py no longer says %q", message)
+		}
+	}
+	s := testServer(t)
+	w := httptest.NewRecorder()
+	s.companionMessage(w, httptest.NewRequest(http.MethodPost, "/api/companion/messages", strings.NewReader(`{}`)))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("another client sent a note: %d", w.Code)
+	}
+}
+
+// A note waits out a short environment operation instead of being refused.
+func TestCompanionNoteWaitsForAShortOperation(t *testing.T) {
+	s := testServer(t)
+	s.op.Lock()
+	go func() { time.Sleep(60 * time.Millisecond); s.op.Unlock() }()
+	if !s.lockForCompanion(t.Context()) {
+		t.Fatal("gave up on a short operation")
+	}
+	s.op.Unlock()
 }

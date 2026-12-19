@@ -51,6 +51,7 @@ public sealed class DevControlPanel : Form
         var tabs = new TabControl { Dock = DockStyle.Fill };
         tabs.TabPages.Add(PetTab());
         tabs.TabPages.Add(AmbientTab());
+        tabs.TabPages.Add(PointerTab());
         tabs.TabPages.Add(SimulationTab());
         tabs.TabPages.Add(SystemTab());
         var bottom = new Panel { Dock = DockStyle.Bottom, Height = S(220) };
@@ -75,6 +76,14 @@ public sealed class DevControlPanel : Form
         Log($"截图排除：{(settings.ExcludeFromCapture ? "开启（正式控制模式）" : "关闭（开发预览模式，截图能看到桌宠）")}");
         foreach (var d in controller.Displays.Displays) Log("显示器 " + d);
         if (options.SelfTest) await SelfTest();
+        else if (options.PointerCheck) await CheckPointer();
+        else if (options.RealClick is { } at)
+        {
+            ShowInTaskbar = false; // an icon more would move the others
+            Hide();
+            await Task.Delay(1500);
+            await new PointerCheck(controller, Log, outputDirectory).ClickOnce(PluginFolder, at);
+        }
         else if (options.Workflow) await RunWorkflow();
         if (options.ExitAfterSeconds > 0)
         {
@@ -245,18 +254,56 @@ public sealed class DevControlPanel : Form
         scope.SelectedIndexChanged += (_, _) => { settings.AmbientDisplays = (AmbientDisplayMode)scope.SelectedIndex; controller.ApplySettings(); controller.Save(); };
         controller.Displays.Changed += (_, _) => BeginInvoke(ReloadDisplays);
         ReloadDisplays();
+        var strength = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(160) };
+        strength.Items.AddRange(["轻柔", "标准", "醒目"]);
+        strength.SelectedIndex = (int)settings.AmbientStrength;
+        strength.SelectedIndexChanged += (_, _) => { settings.SetStrength((AmbientStrength)strength.SelectedIndex); controller.ApplySettings(); controller.Save(); foreach (var r in refreshers) r(); };
         return Page("氛围条",
+            Group("强度", strength),
             Group("开关与预览", enabled, modeBox, B("预览", () => controller.PreviewAmbient(modes[modeBox.SelectedIndex])), B("淡出", () => controller.PreviewAmbient(AmbientMode.Off))),
             Group("颜色", colorButtons[0], colorButtons[1], colorButtons[2],
                 B("恢复状态颜色", () => { settings.AmbientColors = null; controller.ApplySettings(); controller.Save(); foreach (var r in refreshers) r(); }, 110)),
             Group("参数",
                 Slider("亮度", 30, 160, () => (int)Math.Round(settings.AmbientBrightness * 100), v => settings.AmbientBrightness = v / 100.0, v => $"{v}%"),
-                Slider("柔光宽度", 8, 40, () => (int)Math.Round(settings.AmbientWidth), v => settings.AmbientWidth = v, v => $"{v} px"),
-                Slider("亮线宽度", 10, 40, () => (int)Math.Round(settings.AmbientLineWidth * 10), v => settings.AmbientLineWidth = v / 10.0, v => $"{v / 10.0:0.0} px"),
+                Slider("柔光宽度", 8, 60, () => (int)Math.Round(settings.AmbientWidth), v => settings.AmbientWidth = v, v => $"{v} px"),
+                Slider("亮线宽度", 10, 80, () => (int)Math.Round(settings.AmbientLineWidth * 10), v => settings.AmbientLineWidth = v / 10.0, v => $"{v / 10.0:0.0} px"),
                 Slider("呼吸周期", 15, 100, () => (int)Math.Round(settings.BreathePeriodSeconds * 10), v => settings.BreathePeriodSeconds = v / 10.0, v => $"{v / 10.0:0.0} 秒"),
                 Slider("流动周期", 4, 30, () => (int)Math.Round(settings.FlowPeriodSeconds), v => settings.FlowPeriodSeconds = v, v => $"{v} 秒")),
             Group("显示器", new Label { Text = "当前控制：", AutoSize = true, Padding = new Padding(0, S(6), 0, 0) }, displayBox,
                 new Label { Text = "氛围条范围：", AutoSize = true, Padding = new Padding(0, S(6), 0, 0) }, scope));
+    }
+
+    private TabPage PointerTab()
+    {
+        CheckBox Switch(string text, Func<bool> get, Action<bool> set)
+        {
+            var box = new CheckBox { Text = text, AutoSize = true, Checked = get() };
+            box.CheckedChanged += (_, _) => { set(box.Checked); controller.ApplySettings(); controller.Save(); };
+            return box;
+        }
+        var color = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(160) };
+        color.Items.AddRange(["蓝紫", "蓝", "青", "珊瑚"]);
+        color.SelectedIndex = (int)settings.PointerColor;
+        color.SelectedIndexChanged += (_, _) => { settings.PointerColor = (PointerColor)color.SelectedIndex; controller.ApplySettings(); controller.Save(); };
+        return Page("AI 鼠标",
+            Group("开关", Switch("显示 Claude 的鼠标", () => settings.PointerEnabled, v => settings.PointerEnabled = v), Switch("名称标签", () => settings.PointerLabel, v => settings.PointerLabel = v),
+                Switch("移动轨迹", () => settings.PointerTrail, v => settings.PointerTrail = v), Switch("点击波纹", () => settings.PointerRipple, v => settings.PointerRipple = v),
+                Switch("拖动轨迹", () => settings.PointerDrag, v => settings.PointerDrag = v), Switch("滚动提示", () => settings.PointerScroll, v => settings.PointerScroll = v)),
+            Group("外观", color,
+                Slider("大小", 18, 56, () => (int)Math.Round(settings.PointerSize), v => settings.PointerSize = v, v => $"{v} px"),
+                Slider("不透明度", 40, 100, () => (int)Math.Round(settings.PointerOpacity * 100), v => settings.PointerOpacity = v / 100.0, v => $"{v}%")),
+            Group("检查", B("预览", controller.PreviewPointer), B("真实精度测试（会控制鼠标约 40 秒）", CheckPointer, 260)));
+    }
+
+    private static string PluginFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude-cage", "plugins", "desktop-control");
+
+    private async Task CheckPointer()
+    {
+        object report;
+        try { report = await new PointerCheck(controller, Log, outputDirectory).Run(PluginFolder); }
+        catch (Exception error) { report = new { error = error.ToString() }; Log("指针精度测试失败：" + error.Message); }
+        Directory.CreateDirectory(outputDirectory);
+        File.WriteAllText(Path.Combine(outputDirectory, "pointer-check.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
     }
 
     private TabPage SimulationTab()

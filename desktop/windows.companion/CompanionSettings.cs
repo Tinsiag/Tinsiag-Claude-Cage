@@ -43,19 +43,38 @@ public sealed class CompanionSettings
     public bool AutoAvoid { get; set; } = true;
     public CompanionTheme Theme { get; set; } = CompanionTheme.System;
 
+    /// <summary>What these settings mean; see Migrate.</summary>
+    public int Version { get; set; } = CurrentVersion;
+    internal const int CurrentVersion = 2;
+
     public bool AmbientEnabled { get; set; } = true;
+    public AmbientStrength AmbientStrength { get; set; } = AmbientStrength.Standard;
     /// <summary>Multiplies the glow's opacity (0.3–1.6).</summary>
     public double AmbientBrightness { get; set; } = 1.0;
-    /// <summary>Soft glow width in logical pixels (8–40).</summary>
-    public double AmbientWidth { get; set; } = 18;
-    /// <summary>Edge line width in logical pixels (1–4).</summary>
-    public double AmbientLineWidth { get; set; } = 2.0;
+    /// <summary>Soft glow width in logical pixels (8–60).</summary>
+    public double AmbientWidth { get; set; } = 30;
+    /// <summary>Edge line width in logical pixels (1–8).</summary>
+    public double AmbientLineWidth { get; set; } = 4.0;
     public double BreathePeriodSeconds { get; set; } = 4.0;
     public double FlowPeriodSeconds { get; set; } = 12.0;
     /// <summary>Custom palette (three #RRGGBB); null follows the control state.</summary>
     public string[]? AmbientColors { get; set; }
     public AmbientDisplayMode AmbientDisplays { get; set; } = AmbientDisplayMode.Controlled;
     public AmbientTheme AmbientTheme { get; set; } = AmbientTheme.State;
+
+    /// <summary>A drawn pointer shows where Claude moves and clicks.</summary>
+    public bool PointerEnabled { get; set; } = true;
+    public bool PointerLabel { get; set; } = true;
+    public bool PointerTrail { get; set; } = true;
+    public bool PointerRipple { get; set; } = true;
+    public bool PointerDrag { get; set; } = true;
+    public bool PointerScroll { get; set; } = true;
+    /// <summary>Height in logical pixels (18–56).</summary>
+    public double PointerSize { get; set; } = 29;
+    public PointerColor PointerColor { get; set; } = PointerColor.Violet;
+    /// <summary>0.4–1.</summary>
+    public double PointerOpacity { get; set; } = 1.0;
+
     /// <summary>Monitor device the glow and pet use when no control target is known; null is the primary.</summary>
     public string? Display { get; set; }
 
@@ -74,11 +93,52 @@ public sealed class CompanionSettings
     public static CompanionSettings Load(string path)
     {
         CompanionSettings settings;
-        try { settings = File.Exists(path) ? JsonSerializer.Deserialize<CompanionSettings>(File.ReadAllText(path), Options) ?? new() : new(); }
+        try { settings = File.Exists(path) ? Read(File.ReadAllText(path)) : new(); }
         catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException) { settings = new(); }
         settings.Path = path;
         settings.Normalize();
         return settings;
+    }
+
+    private static CompanionSettings Read(string json)
+    {
+        var settings = JsonSerializer.Deserialize<CompanionSettings>(json, Options) ?? new();
+        using var saved = JsonDocument.Parse(json);
+        if (!saved.RootElement.TryGetProperty(nameof(Version), out _)) settings.Migrate();
+        settings.Version = CurrentVersion;
+        return settings;
+    }
+
+    /// <summary>
+    /// Files of the first version carry no Version. A glow left at that
+    /// version's defaults gets the new ones; one that the user tuned keeps its
+    /// sizes and its look.
+    /// </summary>
+    private void Migrate()
+    {
+        if (AmbientWidth == 18 && AmbientLineWidth == 2) SetStrength(AmbientStrength.Standard);
+        else AmbientStrength = AmbientStrength.Gentle;
+    }
+
+    /// <summary>Chooses a strength with the sizes that belong to it.</summary>
+    public void SetStrength(AmbientStrength strength)
+    {
+        AmbientStrength = strength;
+        (AmbientWidth, AmbientLineWidth) = strength switch
+        {
+            AmbientStrength.Gentle => (18, 2),
+            AmbientStrength.Vivid => (36, 5),
+            _ => (30, 4),
+        };
+    }
+
+    /// <summary>The glow's and Claude's pointer's settings back to the defaults; the pet's stay.</summary>
+    public void ResetVisuals()
+    {
+        var defaults = new CompanionSettings();
+        foreach (var property in typeof(CompanionSettings).GetProperties().Where(p => p.CanWrite && (p.Name.StartsWith("Ambient", StringComparison.Ordinal)
+            || p.Name.StartsWith("Pointer", StringComparison.Ordinal) || p.Name is nameof(BreathePeriodSeconds) or nameof(FlowPeriodSeconds))))
+            property.SetValue(this, property.GetValue(defaults));
     }
 
     private static readonly object SaveLock = new();
@@ -116,8 +176,10 @@ public sealed class CompanionSettings
         PetOpacity = Math.Clamp(double.IsFinite(PetOpacity) ? PetOpacity : 1, 0.4, 1);
         AnimationDwellMs = Math.Clamp(AnimationDwellMs, 0, 3000);
         AmbientBrightness = Math.Clamp(double.IsFinite(AmbientBrightness) ? AmbientBrightness : 1, 0.3, 1.6);
-        AmbientWidth = Math.Clamp(double.IsFinite(AmbientWidth) ? AmbientWidth : 18, 8, 40);
-        AmbientLineWidth = Math.Clamp(double.IsFinite(AmbientLineWidth) ? AmbientLineWidth : 2, 1, 4);
+        AmbientWidth = Math.Clamp(double.IsFinite(AmbientWidth) ? AmbientWidth : 30, 8, 60);
+        AmbientLineWidth = Math.Clamp(double.IsFinite(AmbientLineWidth) ? AmbientLineWidth : 4, 1, 8);
+        PointerSize = Math.Clamp(double.IsFinite(PointerSize) ? PointerSize : 29, 18, 56);
+        PointerOpacity = Math.Clamp(double.IsFinite(PointerOpacity) ? PointerOpacity : 1, 0.4, 1);
         BreathePeriodSeconds = Math.Clamp(double.IsFinite(BreathePeriodSeconds) ? BreathePeriodSeconds : 4, 1.5, 10);
         FlowPeriodSeconds = Math.Clamp(double.IsFinite(FlowPeriodSeconds) ? FlowPeriodSeconds : 12, 4, 30);
         if (AmbientColors is { Length: not 3 } || AmbientColors?.Any(c => !TryParseColor(c, out _)) == true) AmbientColors = null;

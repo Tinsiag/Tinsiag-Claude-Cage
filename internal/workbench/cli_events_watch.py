@@ -88,6 +88,10 @@ def activity_snapshot(state):
         "closed": bool(state.get("closed")),
         "pending_send": str(state.get("pending_send") or ""),
         "delivered_request": str(state.get("delivered_request") or ""),
+        # Messages taken while Claude works, waiting for its next step, and those it has taken.
+        "held_requests": [str(item.get("id")) for key in ("handed", "notes") for item in state.get(key) or () if isinstance(item, dict)][:24],
+        "delivered_requests": [str(item) for item in state.get("delivered_requests") or ()][-12:],
+        "delivery_ms": number("delivery_ms"),
         "title": str(state.get("title") or "")[:80],
         "workspace": str(state.get("workspace") or "")[:80],
     }
@@ -195,8 +199,11 @@ class DesktopTranscripts:
                 if tool and tool.get("id") == item.get("tool_use_id"):
                     state["tool"] = None
                 changed = True
+            elif kind == "user" and part == "text" and str(item.get("text", "")).startswith("[Request interrupted by user"):
+                state.update(busy=False, tool=None, stopped=True)
+                changed = True
             elif kind == "user" and part == "text" and not record.get("isMeta") and not str(item.get("text", "")).startswith("<"):
-                state.update(busy=True, tool=None, prompt_seq=state["prompt_seq"] + 1)
+                state.update(busy=True, tool=None, stopped=False, prompt_seq=state["prompt_seq"] + 1)
                 state["display"] = {"id": str(record.get("uuid") or ""), "text": ""}
                 changed = True
             elif kind == "assistant" and part == "tool_use":
@@ -225,7 +232,7 @@ def watch(request):
     file_stats, last_done, seen_approvals = {}, {}, set()
     # Opt-in: the companion's live view of each session.
     activity = bool(request.get("activity"))
-    last_activity, activity_at, held = {}, {}, {}
+    last_activity, activity_at, held, working = {}, {}, {}, {}
     desktop = DesktopTranscripts() if activity else None
     try:
         notifier = Inotify() if request.get("inotify", True) else None
@@ -270,6 +277,17 @@ def watch(request):
             if time.monotonic() - activity_at.get(conn, 0) >= ACTIVITY_INTERVAL:
                 emit_activity(conn, state, force=True)
 
+    def interrupted(conn, state):
+        # Interrupted turns run no hook; see at_prompt in cli_channel.py.
+        working.pop(conn, None)
+        state.update(busy=False, stopped=True, tool=None)
+
+    def check_working():
+        for conn, state in list(working.items()):
+            if at_prompt(state):
+                interrupted(conn, state)
+                emit_activity(conn, state)
+
     def scan():
         changed = False
         for conn in active:
@@ -285,6 +303,11 @@ def watch(request):
             changed = True
             state = read_json(path)
             if activity:
+                working.pop(conn, None)
+                if state.get("busy"):
+                    working[conn] = state
+                    if at_prompt(state):
+                        interrupted(conn, state)
                 emit_activity(conn, state)
             updated = state.get("updated_at")
             fresh = isinstance(updated, (int, float)) and time.time() - updated <= max_age and not state.get("closed")
@@ -326,6 +349,7 @@ def watch(request):
             time.sleep(min(interval, remaining) if remaining else 0)
             watching = ensure_watches()
         changed = scan()
+        check_working()
         if desktop is not None:
             for conn, state in desktop.poll():
                 emit_activity(conn, state)

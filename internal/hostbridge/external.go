@@ -145,6 +145,11 @@ type CallEvent struct {
 	Phase    string
 	// Detail says why a call did not run or failed; never tool arguments.
 	Detail string
+	// Arguments and, once completed, Result are the call's own. They can hold
+	// anything, such as typed text or a picture of the screen: an observer
+	// takes the fields it needs out of them and passes nothing else on.
+	Arguments string
+	Result    *mcp.CallToolResult
 }
 
 // Call phases reported to External.Observe.
@@ -668,9 +673,11 @@ func (e *External) call(ctx context.Context, name string, arguments json.RawMess
 func (e *External) callWithin(ctx context.Context, name string, arguments json.RawMessage, fromView bool, wait time.Duration) (*mcp.CallToolResult, error) {
 	request := ToolRequest{Plugin: e.Manifest.Name, Tool: name, Arguments: string(arguments), FromView: fromView}
 	call := callSequence.Add(1)
+	var result *mcp.CallToolResult
 	observe := func(phase, detail string) {
 		if e.Observe != nil {
-			e.Observe(CallEvent{Call: call, Plugin: e.Manifest.Name, Tool: name, FromView: fromView, Phase: phase, Detail: detail})
+			e.Observe(CallEvent{Call: call, Plugin: e.Manifest.Name, Tool: name, FromView: fromView, Phase: phase, Detail: detail,
+				Arguments: request.Arguments, Result: result})
 		}
 	}
 	observe(CallRequested, "")
@@ -690,7 +697,6 @@ func (e *External) callWithin(ctx context.Context, name string, arguments json.R
 		return nil, &RefusedError{err}
 	}
 	observe(CallStarted, "")
-	var result *mcp.CallToolResult
 	var err error
 	if wait > 0 {
 		outer := ctx

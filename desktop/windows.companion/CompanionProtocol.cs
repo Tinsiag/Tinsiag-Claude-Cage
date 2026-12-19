@@ -41,6 +41,9 @@ public static class CompanionProtocol
                     Closed = Bool(a, "closed"),
                     PendingSend = Text(a, "pending_send"),
                     DeliveredRequest = Text(a, "delivered_request"),
+                    HeldRequests = Texts(a, "held_requests"),
+                    DeliveredRequests = Texts(a, "delivered_requests"),
+                    DeliveryMs = Number(a, "delivery_ms"),
                 });
             }
             case "desktop":
@@ -48,7 +51,8 @@ public static class CompanionProtocol
                 var tool = Text(e, "tool");
                 var phase = Text(e, "phase");
                 if (tool.Length == 0 || phase.Length == 0) return null;
-                return new DesktopCall(Number(e, "call"), Text(e, "plugin"), tool, phase, Bool(e, "from_view"), TextSanitizer.Clean(Text(e, "detail"), 160));
+                return new DesktopCall(Number(e, "call"), Text(e, "plugin"), tool, phase, Bool(e, "from_view"), TextSanitizer.Clean(Text(e, "detail"), 160),
+                    e.TryGetProperty("pointer", out var pointer) ? PointerAction.Parse(pointer) : null);
             }
             case "desktop-control":
                 return new DesktopControl(Text(e, "state") switch
@@ -66,6 +70,15 @@ public static class CompanionProtocol
 
     internal static long Number(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) ? n : 0;
+
+    internal static double Real(JsonElement e, string name) => RealOrNull(e, name) ?? 0;
+
+    internal static double? RealOrNull(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var n) && double.IsFinite(n) ? n : null;
+
+    private static IReadOnlyList<string> Texts(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array
+            ? v.EnumerateArray().Where(i => i.ValueKind == JsonValueKind.String).Select(i => i.GetString() ?? "").Take(32).ToList() : [];
 
     private static bool Bool(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
@@ -172,22 +185,28 @@ public sealed class ShellBridge : ICompanionEventSource, ICompanionChannel
 
     public async Task<DeliveryResult> SendAsync(string sessionId, string messageId, string text, CancellationToken cancellation)
     {
-        if (!ready) return DeliveryResult.Busy("正在连接 Cage…");
+        if (!ready) return DeliveryResult.Unavailable("正在连接 Cage");
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         JsonElement result;
         try { result = await Command(new { type = "send", session_id = sessionId, request_id = messageId, text }, cancellation); }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         {
             // No answer in time: the same request id is safe to send again.
-            return DeliveryResult.Busy("Cage 暂未响应，稍后重试");
+            return DeliveryResult.Unavailable("Cage 暂未响应");
         }
-        catch (InvalidOperationException error) { return DeliveryResult.Busy(error.Message); }
+        catch (InvalidOperationException error) { return DeliveryResult.Unavailable(error.Message); }
+        var t = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("timing", out var parts) ? parts : default;
+        var timing = new DeliveryTiming(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, CompanionProtocol.Real(result, "page_ms"),
+            CompanionProtocol.Real(t, "total_ms"), CompanionProtocol.Real(t, "lock_ms"), CompanionProtocol.Real(t, "guest_ms"), CompanionProtocol.Real(t, "channel_ms"));
         var detail = CompanionProtocol.Text(result, "detail");
         return CompanionProtocol.Text(result, "outcome") switch
         {
-            "accepted" => DeliveryResult.Accepted(detail.Length > 0 ? detail : "已交给会话"),
-            "busy" => DeliveryResult.Busy(detail.Length > 0 ? detail : "会话正在工作"),
+            "accepted" => DeliveryResult.Accepted(detail.Length > 0 ? detail : "已交给 Claude"),
+            "held" => DeliveryResult.Held(detail.Length > 0 ? detail : "Claude 正在工作，完成当前步骤后收到"),
+            "busy" => DeliveryResult.Busy(detail.Length > 0 ? detail : "Claude 正在执行任务"),
+            "unavailable" => DeliveryResult.Unavailable(detail.Length > 0 ? detail : "暂时无法连接会话"),
             _ => DeliveryResult.Failed(detail.Length > 0 ? detail : "发送失败"),
-        };
+        } with { Timing = timing };
     }
 
     public async Task<bool> RequestAsync(ControlState state, CancellationToken cancellation)
