@@ -113,6 +113,8 @@ jobs:
             echo "Already published $tag"
             exit 0
           fi
-          gh release create "$tag" dist-preview/* --target "$BUILD_SHA" --prerelease --latest=false \
-            --title "Test build ${BUILD_SHA:0:7}" \
+          # GitHub hides prereleases from the repository home page, so publish
+          # each verified main build as the latest release.
+          gh release create "$tag" dist-preview/* --target "$BUILD_SHA" --latest \
+            --title "Cage $(tr -d '[:space:]' < VERSION) test build ${BUILD_SHA:0:7}" \
             --notes "Unsigned test packages for Windows x64, Linux x64 and macOS (Apple Silicon and Intel). Commit $BUILD_SHA. Not for automatic updates."
