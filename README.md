@@ -18,7 +18,7 @@
 
 </div>
 
-## 本分支独有的功能
+### 本分支独有的功能
 
 这里是 [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) 的分支，会合并原项目的更新，并额外提供以下功能：
 
@@ -29,6 +29,7 @@
   - **Claude 鼠标指针与氛围条**：Claude 操作电脑时，显示它点击和移动的位置，屏幕四周亮起氛围光，强度可调。
   - **不进入截图**：桌宠、气泡、输入面板和氛围条不会出现在 Claude 的截图里。
 - **修复 Windows Terminal 滚动残留。** 在 Windows Terminal 中使用 `cage claude` 时，上下滚动不再在左侧留下旧文字。
+- **自动跟进原项目。** 每 6 小时检查一次原项目的更新，没有冲突且基础检查通过时自动合并；有冲突时只提交 Issue 提醒，不改动 `main`。
 - **自动发布测试包。** `main` 分支的检查通过后，自动把 Windows、Linux 和 macOS 安装包发布到[本仓库的 Releases](https://github.com/Tinsiag/Tinsiag-Claude-Cage/releases)。这些测试包没有签名，也不会通过应用内更新推送，需要手动下载安装。
 
 下文其余内容来自原项目，其中的官网和下载链接指向原项目的版本，不包含以上功能。
