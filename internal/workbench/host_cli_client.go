@@ -669,6 +669,14 @@ func cliExchange(ctx context.Context, controller *desktopclient.Controller, in h
 			restore()
 		}
 	}()
+	// A raw console does not return to column 0 on LF.
+	printMessage := func(message string) {
+		message += "\n"
+		if restore != nil {
+			message = strings.ReplaceAll(message, "\n", "\r\n")
+		}
+		_, _ = io.WriteString(stderr, message)
+	}
 	var display, errDisplay cliScreen
 	filterOut := console != nil && term.IsTerminal(int(console.Fd()))
 	errFile, errIsFile := stderr.(*os.File)
@@ -715,7 +723,7 @@ func cliExchange(ctx context.Context, controller *desktopclient.Controller, in h
 		switch e.Type {
 		case "exit":
 			if e.Message != "" {
-				fmt.Fprintln(stderr, e.Message)
+				printMessage(e.Message)
 			}
 			return e.Code, nil
 		case "error":
@@ -723,7 +731,7 @@ func cliExchange(ctx context.Context, controller *desktopclient.Controller, in h
 		case "login-required":
 			return 1, errHostCLILogin
 		case "notice":
-			fmt.Fprintln(stderr, e.Message)
+			printMessage(e.Message)
 		case "input-ack":
 			select {
 			case inputAck <- struct{}{}:

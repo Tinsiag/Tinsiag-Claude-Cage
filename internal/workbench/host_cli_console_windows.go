@@ -24,7 +24,12 @@ func rawCLIConsole(in, out *os.File) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = windows.SetConsoleMode(handle, mode|windows.ENABLE_PROCESSED_OUTPUT|windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING); err != nil {
+	// The session's own ConPTY re-encodes "cursor down, same column" as a bare
+	// LF. Without DISABLE_NEWLINE_AUTO_RETURN this console also returns to
+	// column 0 on LF, so indented rows are drawn at the left edge and the cells
+	// the program skipped keep text from an earlier frame.
+	const output = windows.ENABLE_PROCESSED_OUTPUT | windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING | windows.DISABLE_NEWLINE_AUTO_RETURN
+	if err = windows.SetConsoleMode(handle, mode|output); err != nil {
 		_ = term.Restore(fd, state)
 		return nil, err
 	}
