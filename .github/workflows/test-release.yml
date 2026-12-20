@@ -23,9 +23,6 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
@@ -53,21 +50,56 @@ jobs:
       - name: Verify and stage only public files
         shell: bash
         run: |
-          node --input-type=module <<'NODE'
-          import { stagePreview } from './scripts/publish-platform-preview.mjs';
-          import { readFileSync } from 'node:fs';
-          stagePreview('incoming/windows', 'incoming/linux', 'dist-preview',
-            readFileSync('VERSION', 'utf8').trim(),
-            JSON.parse(readFileSync('packaging/windows/dependencies.json', 'utf8')));
-          NODE
-          version=$(tr -d '\r\n' < VERSION)
-          for arch in arm64 amd64; do
-            file="Cage-$version-macos-$arch-test.tar.gz"
-            test -s "incoming/$arch/$file"
-            (cd "incoming/$arch" && sha256sum "$file" | diff - SHA256SUMS)
-            cp "incoming/$arch/$file" dist-preview/
-            (cd dist-preview && sha256sum "$file" >> SHA256SUMS)
-          done
+          python3 -I - <<'PY'
+          from pathlib import Path
+          import hashlib
+          import json
+          import re
+          import shutil
+
+          version = Path('VERSION').read_text().strip()
+          assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?', version)
+          deps = json.loads(Path('packaging/windows/dependencies.json').read_text())
+          core = deps['mihomoSource']['file']
+          extra = {
+              f"qemu-keycodemapdb-{deps['qemuKeycodemap']['version']}-source.tar.gz",
+              f"qemu-{deps['qemu']['version']}-cage-changes-source.tar.gz",
+          }
+          packages = {
+              'windows': {f'Cage-{version}-windows-amd64-setup-unsigned.exe', core, deps['qemuSource']['file'] + '.gz'},
+              'linux': {f'Cage-{version}-linux-amd64.deb', core},
+              'arm64': {f'Cage-{version}-macos-arm64-test.tar.gz'},
+              'amd64': {f'Cage-{version}-macos-amd64-test.tar.gz'},
+          }
+          out = Path('dist-preview')
+          out.mkdir()
+          verified = {}
+          for platform, expected in packages.items():
+              # upload-artifact preserves path components from the first wildcard.
+              manifest, = Path('incoming', platform).rglob('SHA256SUMS')
+              print('Validating', manifest)
+              entries = {}
+              for line in manifest.read_text(encoding='utf-8-sig').splitlines():
+                  match = re.fullmatch(r'([a-fA-F0-9]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._-]*)', line)
+                  if not match or match[2] in entries:
+                      raise ValueError(f'Invalid checksum entry in {manifest}')
+                  entries[match[2]] = match[1].lower()
+              if platform == 'windows' and extra.intersection(entries):
+                  expected |= extra
+              if set(entries) != expected:
+                  raise ValueError(f'Unexpected files in {manifest}: {set(entries) ^ expected}')
+              for name, checksum in entries.items():
+                  path = manifest.parent / name
+                  if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+                      raise ValueError(f'Invalid package {path}')
+                  with path.open('rb') as f:
+                      digest = hashlib.file_digest(f, 'sha256').hexdigest()
+                  if digest != checksum or verified.setdefault(name, digest) != digest:
+                      raise ValueError(f'Corrupt or conflicting package {path}')
+                  if not (out / name).exists():
+                      shutil.copyfile(path, out / name)
+          (out / 'SHA256SUMS').write_text(''.join(f'{digest}  {name}\n' for name, digest in sorted(verified.items())))
+          PY
           (cd dist-preview && sha256sum --strict -c SHA256SUMS)
       - name: Publish test build
         env:
