@@ -1530,9 +1530,11 @@ class ChannelTests(unittest.TestCase):
         shared = helper.split("# --- shared with the watcher\n", 1)[1].split("# --- end shared\n", 1)[0]
         script = self.home / "watch.py"
         script.write_text("import os\nfrom pathlib import Path\n_controller_context = dict(os.environ)\n" + root + "\nimport json\n" + shared + source.read_text(encoding="utf-8"))
+        # select() sees only the OS pipe. A text wrapper can read ahead
+        # and hide the final event from the next readiness check.
         watcher = subprocess.Popen(
             [sys.executable, "-I", str(script), json.dumps(request)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, env=self.env,
         )
         self.addCleanup(lambda: (watcher.kill(), watcher.wait(timeout=5), watcher.stdout.close(), watcher.stderr.close()))
         return watcher
