@@ -70,7 +70,6 @@ func TestResourceFailuresKeepDiagnosticCausePrivate(t *testing.T) {
 		}
 		return []byte("invalid metrics"), nil
 	}, func(context.Context, uint64) error { t.Error("failed sample changed memory target"); return nil })
-	defer stop()
 	deadline := time.Now().Add(9 * time.Second)
 	var log []byte
 	for time.Now().Before(deadline) {
@@ -80,6 +79,9 @@ func TestResourceFailuresKeepDiagnosticCausePrivate(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	// The diagnostic is logged before the atomic status replacement.
+	// Join the writer before opening the file, especially on Windows.
+	stop()
 	if !strings.Contains(string(log), "Not a socket") || !strings.Contains(string(log), "incomplete guest resource observation") {
 		t.Fatalf("failure causes missing from diagnostics: %s", log)
 	}

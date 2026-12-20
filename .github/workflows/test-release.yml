@@ -1,0 +1,86 @@
+name: Publish verified test packages
+on:
+  workflow_run:
+    workflows: ['Three-platform checks and test packages']
+    types: [completed]
+    branches: [main]
+permissions: {}
+jobs:
+  preview:
+    if: >-
+      github.repository == 'Tinsiag/Tinsiag-Claude-Cage' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          name: cage-windows-amd64-test-windows-2025
+          path: incoming/windows
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          name: cage-linux-amd64-test
+          path: incoming/linux
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          name: cage-macos-arm64-test
+          path: incoming/arm64
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          name: cage-macos-amd64-test
+          path: incoming/amd64
+      - name: Verify and stage only public files
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { stagePreview } from './scripts/publish-platform-preview.mjs';
+          import { readFileSync } from 'node:fs';
+          stagePreview('incoming/windows', 'incoming/linux', 'dist-preview',
+            readFileSync('VERSION', 'utf8').trim(),
+            JSON.parse(readFileSync('packaging/windows/dependencies.json', 'utf8')));
+          NODE
+          version=$(tr -d '\r\n' < VERSION)
+          for arch in arm64 amd64; do
+            file="Cage-$version-macos-$arch-test.tar.gz"
+            test -s "incoming/$arch/$file"
+            (cd "incoming/$arch" && sha256sum "$file" | diff - SHA256SUMS)
+            cp "incoming/$arch/$file" dist-preview/
+            (cd dist-preview && sha256sum "$file" >> SHA256SUMS)
+          done
+          (cd dist-preview && sha256sum --strict -c SHA256SUMS)
+      - name: Publish test build
+        env:
+          BUILD_SHA: ${{ github.event.workflow_run.head_sha }}
+          BUILD_ID: ${{ github.event.workflow_run.id }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag="test-$BUILD_ID-${BUILD_SHA:0:7}"
+          if gh release view "$tag" --json isDraft --jq '.isDraft' | grep -qx false; then
+            echo "Already published $tag"
+            exit 0
+          fi
+          gh release create "$tag" dist-preview/* --target "$BUILD_SHA" --prerelease --latest=false \
+            --title "Test build ${BUILD_SHA:0:7}" \
+            --notes "Unsigned test packages for Windows x64, Linux x64 and macOS (Apple Silicon and Intel). Commit $BUILD_SHA. Not for automatic updates."
