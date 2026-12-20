@@ -458,20 +458,7 @@ func TestHostCLILoginUsesGuestBrowserAndSelectsVerifiedAccount(t *testing.T) {
 	s.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) {
 		return claudeGuestSnapshot{LoggedIn: true, Email: "fixture@example.test", Organization: "test"}, nil
 	}
-	type openTab struct{ URL, Account string }
-	requested := make(chan openTab, 1)
-	guest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var opened openTab
-		if r.URL.Path != "/new" || r.Method != "POST" || json.NewDecoder(r.Body).Decode(&opened) != nil {
-			http.Error(w, "invalid guest browser request", 400)
-			return
-		}
-		requested <- opened
-		_, _ = w.Write([]byte(`{"id":"fixture-browser-tab"}`))
-	}))
-	defer guest.Close()
-	s.browserControl = localBrowserClient(t, s.lifetimeContext(), guest)
-	defer s.browserControl.close()
+	requested := captureBrowserLinks(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	client, err := desktopclient.AgentConnect(ctx, s.configPath)
@@ -494,7 +481,7 @@ func TestHostCLILoginUsesGuestBrowserAndSelectsVerifiedAccount(t *testing.T) {
 	s.mu.Unlock()
 	pin, err := s.cliPinnedAccount()
 	opened := <-requested
-	if err != nil || !validClaudeID(pin) || opened.URL != "https://claude.ai" || opened.Account != pin || focus.Tab != "fixture-browser-tab" {
+	if err != nil || !validClaudeID(pin) || opened.url != accountBrowserClaudePage || opened.account != pin || focus.Desktop != opened.display || !validClaudeID(focus.Desktop) {
 		t.Fatalf("pin=%q err=%v tab=%+v guest=%+v", pin, err, focus, opened)
 	}
 	list, err := s.cliAccountRoster()

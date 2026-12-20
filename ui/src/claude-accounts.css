@@ -173,6 +173,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
+.claude-scheduling-grid > label:first-child:nth-last-child(3) { grid-column: 1 / -1; }
 .claude-scheduling-grid > label {
   display: grid;
   gap: 6px;
@@ -638,3 +639,25 @@
 .claude-add-form {display:grid;gap:12px;margin-bottom:12px;padding:14px;border:1px solid var(--line);border-radius:12px;}
 .claude-add-form label {display:grid;gap:5px;}
 .claude-add-form > div {display:flex;gap:8px;flex-wrap:wrap;}
+
+.claude-rebind-action {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--muted);
+  font-size: .84rem;
+  margin: 7px 0;
+}
+.claude-rebind { overflow-wrap: anywhere; }
+.claude-rebind dl {
+  display: grid;
+  grid-template-columns: fit-content(32%) minmax(0, 1fr);
+  gap: 12px;
+  padding-block: 14px;
+  border-block: 1px solid var(--line-subtle);
+}
+.claude-rebind dt, .claude-rebind small { color: var(--muted); }
+.claude-rebind dd { margin: 0; font-weight: 600; }
+.claude-rebind small { display: block; font-weight: 400; }
+.claude-rebind .claude-profile-plan { margin-inline-start: 6px; }

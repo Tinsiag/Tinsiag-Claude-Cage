@@ -148,10 +148,30 @@ func (s *Server) browserAction(ctx context.Context, action string, input *browse
 				return nil, browserInputError{errors.New("输入法组合状态无效")}
 			}
 		}
+		if action == "open-link" {
+			// xdg-open publishes a handle to one workbench. The authorization
+			// URL stays between the controller and the selected browser.
+			handle, _ := json.Marshal(map[string]string{"id": input.ID})
+			data, err := s.guestAPI(ctx, token, http.MethodPost, "/take-link", handle)
+			if err != nil {
+				return nil, err
+			}
+			var link browserLink
+			if json.Unmarshal(data, &link) != nil || link.Account != "" && !validClaudeID(link.Account) {
+				return nil, errors.New("无法读取浏览器链接")
+			}
+			return s.openBrowserLink(ctx, link)
+		}
 		if action == "new" && input.URL == "" {
 			s.mu.Lock()
 			input.URL = browserHomeURL(s.preferences)
 			s.mu.Unlock()
+		}
+		if action == "new" {
+			if input.Incognito {
+				return nil, browserInputError{errors.New("Firefox 仅支持持久浏览器窗口")}
+			}
+			return s.openBrowserLink(ctx, browserLink{URL: input.URL})
 		}
 		if action == "editor" || action == "editor-restart" {
 			if !s.op.TryLock() {
@@ -172,6 +192,10 @@ func (s *Server) browserAction(ctx context.Context, action string, input *browse
 		}
 		body, _ = json.Marshal(input)
 	}
+	return s.browserControlRequest(ctx, token, method, action, body)
+}
+
+func (s *Server) browserControlRequest(ctx context.Context, token, method, action string, body []byte) ([]byte, error) {
 	releaseTabOpen := func() {}
 	if opensBrowserTab(action) {
 		releaseTabOpen = s.beginBrowserTabOpen()
@@ -208,7 +232,7 @@ const (
 
 func opensBrowserTab(action string) bool {
 	switch action {
-	case "new", "settings", "internal-page", "editor", "editor-restart":
+	case "editor", "editor-restart":
 		return true
 	default:
 		return false

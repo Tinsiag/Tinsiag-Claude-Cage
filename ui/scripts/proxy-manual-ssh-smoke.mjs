@@ -52,16 +52,17 @@ for (const platform of ["darwin", "windows", "linux"]) {
     const waitDone = () => page.locator(".proxy-import").waitFor({ state: "hidden" });
     await open();
 
-    // Both pointer and keyboard open an in-flow list and restore the layout.
+    // Opening or dismissing a popup must not reflow the form.
     const before = await top(server);
     await protocol.click();
     await page.getByRole("listbox", { name: "协议选项", exact: true }).waitFor();
-    assert.ok(await top(server) > before, "opening the protocol list must push later fields down");
-    assert.equal(await page.getByRole("listbox").evaluate(el => getComputedStyle(el).position), "static");
+    assert.equal(await top(server), before, "opening the protocol list moved the server field");
+    assert.equal(await page.getByRole("option", {selected: true}).innerText(), "SOCKS5");
     await protocol.press("Escape");
     assert.equal(await top(server), before);
     assert.equal(await protocol.evaluate(el => el === document.activeElement), true);
     await protocol.press("ArrowDown");
+    assert.equal(await top(server), before);
     await protocol.press("End");
     await protocol.press("Enter");
     assert.equal(await protocol.innerText(), "SSH");
@@ -78,9 +79,10 @@ for (const platform of ["darwin", "windows", "linux"]) {
     const userTop = await top(username());
     await auth.click();
     await page.getByRole("listbox", { name: "认证方式选项" }).waitFor();
-    assert.ok(await top(username()) > userTop);
+    assert.equal(await top(username()), userTop, "opening authentication options moved the user field");
     await auth.press("Escape");
     assert.equal(await top(username()), userTop);
+    assert.equal(await auth.evaluate(el => el === document.activeElement), true);
     await hostKey().fill("ssh-ed25519 fixture-first\n\nssh-rsa fixture-second\n");
     await submit.click();
     await waitDone();
@@ -165,7 +167,7 @@ for (const platform of ["darwin", "windows", "linux"]) {
     await page.reload();
     assert.equal(submissions.length, count, "reload must not submit a draft");
     assert.deepEqual(f.errors, []);
-    console.log(`PASS ${platform}: password/key payloads, retry, credential isolation, cancel, HTTP/SOCKS5 and inline keyboard controls`);
+    console.log(`PASS ${platform}: password/key payloads, retry, credential isolation, cancel, HTTP/SOCKS5 and keyboard controls`);
   } catch (error) {
     await page.screenshot({ path: path.join(output, `${platform}-failure.png`), mask: [page.locator('textarea, input[type="password"]')] });
     throw error;

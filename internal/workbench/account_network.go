@@ -232,7 +232,7 @@ func (s *Server) routeAccountCommand(ctx context.Context, id, command string) (s
 	if err != nil {
 		return "", err
 	}
-	if !a.BrowserProfile && a.Source == "managed" && s.accountDesktopsSupported() {
+	if !a.BrowserProfile && a.Source != "" && s.accountDesktopsSupported() {
 		a, err = s.prepareAccountBrowser(a.ID, a.guestID())
 		if err != nil {
 			return "", err

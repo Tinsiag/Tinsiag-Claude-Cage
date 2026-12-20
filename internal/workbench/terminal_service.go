@@ -34,7 +34,8 @@ var (
 // true the ended session is removed instead of staying listed.
 type terminalRequest struct {
 	browserInstanceID string
-	programStatusID   string
+	sessionEnvID      string
+	observeProgram    bool
 	controlapi.TerminalRequest
 	loginDraft     *claudeSelection
 	afterLogin     *terminalSession
@@ -89,7 +90,10 @@ func (m *terminalManager) startReplacing(input terminalRequest, cmd *exec.Cmd, w
 		title = "Claude 账号登录"
 	}
 	session := newTerminalSession(file)
-	session.programStatus.id = input.programStatusID
+	session.envID = input.sessionEnvID
+	if input.observeProgram {
+		session.programStatus.id = session.envID
+	}
 	session.hostInput = input.hostInput
 	session.hostStarted = input.hostInput
 	session.creationOrder = m.sequence
@@ -408,9 +412,16 @@ func (m *terminalManager) existingClaudeLogin(id string, login bool) (*terminalS
 	return m.existingProfileLogin(claudeSelection{ID: id}, login)
 }
 func (m *terminalManager) existingProfileLogin(selection claudeSelection, login bool) (*terminalSession, error) {
+	return m.profileLoginExcept(selection, login, nil)
+}
+
+func (m *terminalManager) profileLoginExcept(selection claudeSelection, login bool, origin *terminalSession) (*terminalSession, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, session := range m.sessions {
+		if origin != nil && (session == origin || (session.kind == "shell" || session.kind == "") && selection.ID == "") {
+			continue
+		}
 		sameAccount := session.accountID() == selection.ID
 		if !sameAccount && (selection.GuestID == "" || selection.GuestID != session.physicalProfile) {
 			continue
@@ -623,10 +634,11 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 			launchCommand += " --add-dir " + shellescape.Quote(directory)
 		}
 	}
-	if input.Kind != "claude-login" && s.supportsAgentAwake() {
-		input.programStatusID = randomToken()[:32]
+	if input.Kind != "claude-login" {
+		input.observeProgram = s.supportsAgentAwake()
+		input.sessionEnvID = randomToken()[:32]
 	}
-	script := terminalScript(guestPath(workspace), input.Kind, launchCommand, input.programStatusID)
+	script := terminalScript(guestPath(workspace), input.Kind, launchCommand, input.sessionEnvID)
 	var selection claudeSelection
 	var finished func(*terminalSession)
 	if managed {
@@ -665,7 +677,7 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 			if !login && selection.Subject == "" {
 				return nil, errors.New("Claude 账号状态已变化，请重试")
 			}
-			script = managedClaudeTerminalScript(guestPath(workspace), launchCommand, selection.GuestID, selection.Subject, login, input.programStatusID)
+			script = managedClaudeTerminalScript(guestPath(workspace), launchCommand, selection.GuestID, selection.Subject, login, input.sessionEnvID)
 			if login {
 				if s.accountDesktopsSupported() {
 					a, err := s.prepareAccountBrowser(selection.ID, selection.GuestID)
@@ -690,7 +702,7 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 	}
 	var conversation *mobileRecord
 	if input.Kind == "claude" && sharedCLILauncher(command) {
-		script, conversation, err = s.prepareTerminalConversation(workspace, selection, input.sharedID, input.AutoHandoff, input.programStatusID, worktree)
+		script, conversation, err = s.prepareTerminalConversation(workspace, selection, input.sharedID, input.AutoHandoff, input.sessionEnvID, worktree)
 		if err != nil {
 			return nil, err
 		}
@@ -754,6 +766,9 @@ func (s *Server) selectTerminalClaudeAccount(command, requested string, login bo
 			return claudeSelection{}, errors.New("CCS 使用自己的配置，不能指定 Cage 账号")
 		}
 		return claudeSelection{}, nil
+	}
+	if !login && requested == "" {
+		return s.cliDefaultAccount(s.lifetimeContext(), workspace)
 	}
 	return s.selectClaudeAccount(requested, login, workspace)
 }
@@ -963,6 +978,10 @@ func terminalEnvironment(workspace, terminalID string) string {
 func terminalScript(workspace, kind, command, terminalID string) string {
 	prefix := terminalEnvironment(workspace, terminalID)
 	if kind != "claude" {
+		if terminalID != "" && (kind == "" || kind == "shell") {
+			const profile = "/usr/local/libexec/terminal-tools/profile"
+			return prefix + "bash -c " + shellescape.Quote("if [ -r "+profile+" ]; then exec bash --rcfile "+profile+" -i; fi; exec bash -l")
+		}
 		return prefix + "bash -l"
 	}
 	return prefix + "TERMINAL_COMMAND=" + shellescape.Quote(command) + " bash -lic " + shellescape.Quote("eval \"$TERMINAL_COMMAND\"; unset TERMINAL_COMMAND; exec bash -il")

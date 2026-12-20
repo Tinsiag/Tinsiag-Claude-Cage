@@ -203,7 +203,7 @@ internal sealed class NativeInput : TextBox
         var value = new Dictionary<string, object?> { ["owner"] = owner, ["kind"] = down ? "keydown" : "keyup", ["key"] = text ?? pair.Item1,
             ["code"] = code, ["textKey"] = text != null, ["repeat"] = repeating,
             ["ctrlKey"] = (ModifierKeys & Keys.Control) != 0, ["altKey"] = (ModifierKeys & Keys.Alt) != 0,
-            ["shiftKey"] = (ModifierKeys & Keys.Shift) != 0, ["metaKey"] = false,
+            ["shiftKey"] = (ModifierKeys & Keys.Shift) != 0, ["metaKey"] = GetKeyState((int)Keys.LWin) < 0 || GetKeyState((int)Keys.RWin) < 0,
             ["modifierCapsLock"] = IsKeyLocked(Keys.CapsLock) };
         var physicalKey = code == "Unidentified" ? key.ToString() : code;
         if (down) held[physicalKey] = value; else held.Remove(physicalKey);
@@ -311,6 +311,7 @@ internal sealed class NativeInput : TextBox
     [DllImport("user32.dll")] private static extern bool HideCaret(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool ValidateRect(IntPtr window, IntPtr rect);
+    [DllImport("user32.dll")] private static extern short GetKeyState(int key);
     [DllImport("user32.dll")] private static extern bool GetKeyboardState([Out] byte[] state);
     [DllImport("user32.dll")] private static extern int ToUnicode(uint virtualKey, uint scanCode, byte[] keyState, [Out] char[] buffer, int bufferSize, uint flags);
 }

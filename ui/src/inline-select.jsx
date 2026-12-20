@@ -1,6 +1,6 @@
 import React, { Children, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useSelectPopup } from "./select-popup";
+import { useSelectCursor, useSelectPopup } from "./select-popup";
 import { Check, ChevronDown } from "lucide-react";
 import "./inline-select.css";
 import { useTranslation } from "./interface-language.mjs";
@@ -23,7 +23,6 @@ export function InlineSelect({
   const control = useRef(null);
   const list = useRef(null);
   const [open, setOpen] = useState(false);
-  const [cursor, setCursor] = useState(null);
   const options = Children.toArray(children).flatMap((child) => {
     const group = child.type === "optgroup" ? child.props.label : null;
     return (group ? Children.toArray(child.props.children) : [child]).map(
@@ -49,28 +48,13 @@ export function InlineSelect({
   // Pending saves use aria-disabled to keep keyboard focus on the trigger.
   const blocked = props["aria-disabled"] === true || props["aria-disabled"] === "true";
   const visible = open && !disabled && !blocked && filtered.length > 0;
-  const active = filtered.findIndex(
-    (item) => item.value === cursor && !item.disabled,
-  );
+  const { active, setCursor, nextValue } = useSelectCursor(visible, list, filtered);
   const position = useSelectPopup(
     visible && !inline,
     control,
     list,
     filtered.length,
   );
-  useEffect(() => {
-    if (visible && active >= 0) {
-      const row = list.current.querySelector(`[data-index="${active}"]`);
-      if (row.offsetTop < list.current.scrollTop)
-        list.current.scrollTop = row.offsetTop;
-      else if (
-        row.offsetTop + row.offsetHeight >
-        list.current.scrollTop + list.current.clientHeight
-      )
-        list.current.scrollTop =
-          row.offsetTop + row.offsetHeight - list.current.clientHeight;
-    }
-  }, [visible, active]);
   useEffect(() => {
     if (!open) return;
     const outside = (event) => {
@@ -115,20 +99,7 @@ export function InlineSelect({
       (!editable && ["Home", "End"].includes(key))
     ) {
       event.preventDefault();
-      const enabled = filtered.filter((item) => !item.disabled);
-      const index = enabled.findIndex((item) => item.value === cursor);
-      let next =
-        key === "Home"
-          ? 0
-          : key === "End"
-            ? enabled.length - 1
-            : Math.min(
-                enabled.length - 1,
-                Math.max(0, index + (key === "ArrowUp" ? -1 : 1)),
-              );
-      if (!visible && selected && key.startsWith("Arrow"))
-        next = enabled.indexOf(selected);
-      show(enabled[next]?.value ?? null);
+      show(nextValue(key, selected?.value));
     }
   };
   const common = {
@@ -163,7 +134,6 @@ export function InlineSelect({
           <span
             role="option"
             id={id + "-" + index}
-            data-index={index}
             data-value={item.value}
             data-active={index === active || undefined}
             aria-disabled={Boolean(item.disabled)}

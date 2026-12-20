@@ -247,7 +247,8 @@ exit 1
 );
 
 // Command Line Tools stub for #1095: swiftc reports the duplicate SwiftBridging
-// module unless it receives an existing -ivfsoverlay file.
+// module if the top-level Clang importer or an SDK .swiftinterface compile
+// cannot see the same overlay (#1441).
 const bridgingXcrun = `
 tool="$1"; shift
 case "$tool" in
@@ -257,12 +258,17 @@ case "$tool" in
   *) exit 1 ;;
 esac
 [ -z "\${SDKROOT:-}" ] || { echo UNEXPECTED_FALLBACK >&2; exit 1; }
-overlay=""; next=0
-for arg in "$@"; do
-  if [ "$next" = 1 ] && [ "$arg" != -Xcc ]; then overlay="$arg"; next=0; fi
-  [ "$arg" = -ivfsoverlay ] && next=1
+overlay=""; swift_overlay=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -vfsoverlay) swift_overlay="$2"; shift 2 ;;
+    -Xcc)
+      if [ "$2" = -ivfsoverlay ] && [ "$3" = -Xcc ]; then overlay="$4"; shift 4
+      else shift 2; fi ;;
+    *) shift ;;
+  esac
 done
-if [ -n "$overlay" ] && [ -f "$overlay" ] && [ -z "\${FAKE_OVERLAY_FAILS:-}" ]; then
+if [ "$overlay" = "$swift_overlay" ] && [ -f "$overlay" ] && [ -z "\${FAKE_OVERLAY_FAILS:-}" ]; then
   printf '%s\\n' "$overlay" >> "$FAKE_OVERLAY_LOG"
   exit 0
 fi
@@ -322,7 +328,7 @@ test(
     assert.ok(key, copyName);
     assert.equal(overlayName, `${key}.yaml`);
     const overlay = path.join(fx.cache, overlayName);
-    assert.deepEqual(flags, ["-Xcc", "-ivfsoverlay", "-Xcc", overlay]);
+    assert.deepEqual(flags, ["-Xcc", "-ivfsoverlay", "-Xcc", overlay, "-vfsoverlay", overlay]);
     // The probe ran once with a candidate inside the private probe directory.
     const probed = (await readFile(fx.overlayLog, "utf8")).trim().split("\n");
     assert.equal(probed.length, 1);

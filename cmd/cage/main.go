@@ -55,7 +55,7 @@ cage start         Start Cage in the background and wait for its local environme
                    unless a terminal confirms or --repair is passed.
 cage status        Show the state of the background service and the environment
 cage account list  Show account numbers, stable IDs, names, Claude emails and status
-cage account use SELECTOR|auto    Select a default CLI account or use workbench scheduling
+cage account use SELECTOR|auto    Set the shared default account or enable automatic allocation
 cage account run SELECTOR [--] ARGS   Use an account just for this invocation
 cage account rename SELECTOR NAME     Change the local name used by cage <name>
 cage restart       Restart the local Cage service and environment using the existing disk

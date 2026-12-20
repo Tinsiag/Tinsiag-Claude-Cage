@@ -14,7 +14,9 @@ import (
 	"text/tabwriter"
 )
 
-func (s *Server) cliPinnedAccount() (string, error) {
+// Migrate the previous host-only setting on the next registry write. An
+// existing empty pin records an explicit "account use auto".
+func (s *Server) legacyCLIChoice() (string, error) {
 	data, err := os.ReadFile(filepath.Join(s.profile, "host-cli-account.json"))
 	if os.IsNotExist(err) {
 		return "", nil
@@ -23,12 +25,39 @@ func (s *Server) cliPinnedAccount() (string, error) {
 		return "", err
 	}
 	var record struct {
-		ID string `json:"id"`
+		ID *string `json:"id"`
 	}
-	if json.Unmarshal(data, &record) != nil || record.ID != "" && !validClaudeID(record.ID) {
-		return "", errors.New("CLI 账号设置无效，可用 cage account use auto 恢复自动分配")
+	if json.Unmarshal(data, &record) != nil || record.ID == nil || *record.ID != "" && !validClaudeID(*record.ID) {
+		return "", errors.New("CLI 账号设置无效，请检查配置目录")
 	}
-	return record.ID, nil
+	if *record.ID == "" {
+		return "auto", nil
+	}
+	return *record.ID, nil
+}
+
+func (s *Server) cliPinnedAccount() (string, error) {
+	list, err := s.cliAccountRoster()
+	if list.DefaultAccount == "auto" {
+		return "", err
+	}
+	return list.DefaultAccount, err
+}
+
+// The first confirmed login stays selected across reordering, expiry
+// and additional subscriptions. Older registries use stable account numbers.
+func (list *claudeAccountList) chooseFirstLogin() {
+	if list.DefaultAccount != "" {
+		return
+	}
+	var number uint32
+	for _, a := range list.Accounts {
+		_, err := a.codeSelection()
+		if (err == nil || a.DesktopStatus == "ready" && a.subject() != "") && (number == 0 || a.Number < number) {
+			list.DefaultAccount, number = a.ID, a.Number
+			list.DefaultFromLogin = true
+		}
+	}
 }
 
 func resolveCLIAccount(list claudeAccountList, selector string) (string, error) {
@@ -102,19 +131,30 @@ func (s *Server) cliAccountRoster() (claudeAccountList, error) {
 	return s.loadClaudeAccounts()
 }
 
-func (s *Server) saveCLIAccount(ctx context.Context, id string, onlyIfUnpinned bool) error {
+func (s *Server) setDefaultAccount(ctx context.Context, selector string) error {
+	s.claudeAccounts.mu.Lock()
+	defer s.claudeAccounts.mu.Unlock()
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		return err
+	}
+	id := selector
+	if selector != "auto" {
+		id, err = resolveCLIAccount(list, selector)
+		if err != nil {
+			return err
+		}
+		if _, err = list.explicitCodeAccount(id); err != nil {
+			return err
+		}
+	}
 	s.account.mu.Lock()
 	defer s.account.mu.Unlock()
 	if !s.mobileAuthorized(ctx) {
 		return errMobileLocked
 	}
-	if onlyIfUnpinned {
-		pin, err := s.cliPinnedAccount()
-		if err != nil || pin != "" {
-			return err
-		}
-	}
-	return writePrivate(filepath.Join(s.profile, "host-cli-account.json"), map[string]string{"id": id})
+	list.DefaultAccount, list.DefaultFromLogin = id, false
+	return s.saveClaudeAccounts(list)
 }
 
 func (s *Server) cliAccountCommand(ctx context.Context, c *hostCLIConn, in hostCLIRequest) error {
@@ -151,29 +191,24 @@ func (s *Server) cliAccountCommand(ctx context.Context, c *hostCLIConn, in hostC
 		return c.event(hostCLIEvent{Type: "exit"})
 	}
 	if in.Action == "use-account" {
-		id := ""
-		if in.Account != "auto" {
-			id, err = resolveCLIAccount(list, in.Account)
-			if err != nil {
-				return err
-			}
-			a := list.find(id)
-			if a.CodeUnlinked || a.Status != "ready" {
-				return errors.New("所选 Claude Code 账号尚未登录")
-			}
-		}
-		if err = s.saveCLIAccount(ctx, id, false); err != nil {
+		if err := s.setDefaultAccount(ctx, in.Account); err != nil {
 			return err
 		}
-		return c.event(hostCLIEvent{Type: "exit", Message: "CLI 账号选择已保存。"})
+		return c.event(hostCLIEvent{Type: "exit", Message: "默认账号设置已保存。"})
 	}
-	pin, err := s.cliPinnedAccount()
-	if err != nil {
+	if _, err = (hostCLIOutput{c, 'o'}).Write([]byte(list.cliAccountTable())); err != nil {
 		return err
 	}
+	return c.event(hostCLIEvent{Type: "exit"})
+}
+
+func (list claudeAccountList) cliAccountTable() string {
+	pin := list.DefaultAccount
 	var b strings.Builder
-	if pin == "" {
-		b.WriteString("CLI 使用工作台的账号分配规则。\n")
+	if pin == "auto" {
+		b.WriteString("已选择自动分配。\n")
+	} else if pin != "" && list.find(pin) == nil {
+		b.WriteString("默认账号已移除，请用 cage account use 选择账号。\n")
 	}
 	if len(list.Accounts) == 0 {
 		b.WriteString("尚未登记 Claude 账号，可运行 cage login。\n")
@@ -189,55 +224,38 @@ func (s *Server) cliAccountCommand(ctx context.Context, c *hostCLIConn, in hostC
 		}
 		mark := ""
 		if a.ID == pin {
-			mark = " [CLI]"
+			mark = " [CLI] 默认账号"
 		}
 		fmt.Fprintf(table, "#%d\t%s\t%s\t%s\t%s%s\n", a.Number, a.ID, a.Name, a.Email, state, mark)
 	}
 	table.Flush()
-	if _, err = (hostCLIOutput{c, 'o'}).Write([]byte(b.String())); err != nil {
-		return err
-	}
-	return c.event(hostCLIEvent{Type: "exit"})
+	return b.String()
 }
 
 func (s *Server) cliDefaultAccount(ctx context.Context, project string) (claudeSelection, error) {
-	id, err := s.cliPinnedAccount()
+	list, err := s.cliAccountRoster()
 	if err != nil {
 		return claudeSelection{}, err
 	}
-	selection, err := s.selectClaudeAccount(id, false, project)
-	if id != "" || !errors.Is(err, errNoClaudeAllocation) {
-		return selection, err
+	a := list.find(list.DefaultAccount)
+	if a == nil && validClaudeID(list.DefaultAccount) {
+		return claudeSelection{}, errors.New("默认账号已移除，请用 cage account use 选择账号")
 	}
-	// A single account registered by the desktop is not automatically
-	// enrolled in scheduling. It is still the user's only CLI identity.
-	list, readErr := s.cliAccountRoster()
-	if readErr != nil {
-		return selection, readErr
-	}
-	registered := slices.DeleteFunc(list.Accounts, claudeAccount.browserDraft)
-	if len(registered) != 1 {
-		return selection, err
-	}
-	a := registered[0]
-	if a.Enabled || a.Status != "ready" || a.CodeUnlinked {
-		return selection, err
-	}
-	if a.Source == "managed" && !a.BrowserProfile {
-		// An archived login keeps its settings in the default directory.
-		// Probe its identity without enrolling a different subscription.
+	if list.DefaultFromLogin && a != nil && a.Source == "managed" && !a.CodeUnlinked && a.Status == "ready" && (!a.BrowserProfile || a.ArchivedCode) &&
+		!slices.ContainsFunc(list.Accounts, func(other claudeAccount) bool { return other.ID != a.ID && !other.browserDraft() }) {
+		// Preserve the original CLI defaults of a single archived login.
 		probe, cancel := context.WithTimeout(ctx, claudeDefaultProbeTimeout)
 		defer cancel()
 		if reading, err := s.probeClaude(probe, "default"); err == nil && a.signedInByDefault(reading.subject()) {
 			return claudeSelection{ID: a.ID, GuestID: "default", Subject: a.subject()}, nil
 		}
 	}
-	return s.selectClaudeAccount(a.ID, false, project)
+	return s.selectClaudeAccount(list.DefaultAccount, false, project)
 }
 
-// A login the CLI user just completed can be used explicitly without
-// enrolling that account in the desktop's automatic scheduling pool.
-func (s *Server) bindCLILogin(ctx context.Context, subject string) error {
+// Registration already selected the first login. Verifying later logins
+// must not overwrite the user's choice.
+func (s *Server) checkRegisteredLogin(subject string) error {
 	list, err := s.cliAccountRoster()
 	if err != nil {
 		return err
@@ -246,10 +264,5 @@ func (s *Server) bindCLILogin(ctx context.Context, subject string) error {
 	if a == nil || a.CodeUnlinked || a.Status != "ready" {
 		return errors.New("Claude 已授权，但该身份尚未登记为可用的 Code 账号")
 	}
-	for _, entry := range list.Accounts {
-		if entry.Enabled && entry.Status == "ready" && !entry.CodeUnlinked {
-			return nil
-		}
-	}
-	return s.saveCLIAccount(ctx, a.ID, true)
+	return nil
 }

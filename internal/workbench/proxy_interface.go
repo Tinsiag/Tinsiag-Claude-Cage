@@ -66,10 +66,22 @@ type proxyBindingCall struct {
 // preference is in memory; ChooseEgressInterface applies the same automatic
 // or strict manual rule as process start and preflight.
 func (s *Server) proxyEgressInterface(ctx context.Context) (string, error) {
+	return managedproxy.ChooseEgressInterface(ctx, s.egressSelection(), physicalProxyInterface)
+}
+
+func (s *Server) egressSelection() string {
 	s.mu.Lock()
-	selected := s.preferences.EgressInterface
-	s.mu.Unlock()
-	return managedproxy.ChooseEgressInterface(ctx, selected, physicalProxyInterface)
+	defer s.mu.Unlock()
+	return s.preferences.EgressInterface
+}
+
+func (s *Server) boundInterfaceAvailable(ctx context.Context, bound string) bool {
+	selected := s.egressSelection()
+	if !managedproxy.TunnelSelection(selected) {
+		return proxyInterfaceAvailable(bound)
+	}
+	nic, err := managedproxy.ManualEgressNIC(ctx, selected)
+	return err == nil && nic.Name == bound
 }
 
 // Reading the host route can block inside the operating system and does not
@@ -101,7 +113,7 @@ func (s *Server) observeProxyInterface(ctx context.Context) proxyInterfaceObserv
 		if s.proxyStore.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision) != nil {
 			return proxyInterfaceObservation{}
 		}
-		if proxyInterfaceAvailable(bound) {
+		if s.boundInterfaceAvailable(ctx, bound) {
 			s.mu.Lock()
 			pending := s.proxyNetworkLost && s.proxyInterfaceLost
 			s.mu.Unlock()
@@ -145,7 +157,7 @@ func (s *Server) observeProxyInterface(ctx context.Context) proxyInterfaceObserv
 	if s.proxyStore.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision) != nil {
 		return proxyInterfaceObservation{}
 	}
-	if container && observed.bindingErr == nil && observed.bound != "" && !proxyInterfaceAvailable(observed.bound) && !s.vmRunning() {
+	if container && observed.bindingErr == nil && observed.bound != "" && !s.boundInterfaceAvailable(ctx, observed.bound) && !s.vmRunning() {
 		if p, loadErr := s.proxyStore.Load(s.profile); loadErr == nil {
 			checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			running := proxyInterfaceCoreRunning(checkCtx, s.profile, p)
@@ -279,6 +291,10 @@ func (s *Server) invalidateProxyBindingCheck() {
 }
 
 func (s *Server) proxyBindingCheckKey() string {
+	// A different tunnel can take the same name during the cache TTL.
+	if managedproxy.TunnelSelection(s.egressSelection()) {
+		return ""
+	}
 	cfg, err := loadConfig(s.configPath)
 	if err != nil {
 		return ""

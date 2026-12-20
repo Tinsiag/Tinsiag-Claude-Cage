@@ -160,6 +160,12 @@ macos_vfs_overlay() {
 # An existing file is accepted only if it has identical content.
 macos_publish() { ln "$1" "$2" 2>/dev/null || cmp -s "$1" "$2"; }
 
+# SDK .swiftinterface builds need the Swift driver's overlay as well as
+# the Clang importer's. Use the same flags for the probe and the build.
+macos_add_swift_overlay() {
+  swift_flags+=(-Xcc -ivfsoverlay -Xcc "$1" -vfsoverlay "$1")
+}
+
 # An in-place Command Line Tools update can leave the old
 # usr/include/swift/module.modulemap next to the newer bridging.modulemap, both
 # defining SwiftBridging (#1095). Only when the diagnostic names exactly those
@@ -195,7 +201,7 @@ macos_swift_bridging_overlay() {
     macos_vfs_overlay "$include" "bridging.modulemap" > "$probe/bridging.yaml" || return 1
   local status=0
   local saved=(${swift_flags[@]+"${swift_flags[@]}"})
-  swift_flags+=(-Xcc -ivfsoverlay -Xcc "$probe/bridging.yaml")
+  macos_add_swift_overlay "$probe/bridging.yaml"
   mkdir -p "$probe/bridging"
   macos_swift_probe "$probe/bridging" || status=1
   swift_flags=(${saved[@]+"${saved[@]}"})
@@ -208,7 +214,7 @@ macos_swift_bridging_overlay() {
     macos_publish "$probe/bridging.modulemap" "$cache/$key.modulemap" &&
     macos_vfs_overlay "$include" "$key.modulemap" > "$probe/published.yaml" &&
     macos_publish "$probe/published.yaml" "$cache/$key.yaml" || return 1
-  swift_flags+=(-Xcc -ivfsoverlay -Xcc "$cache/$key.yaml")
+  macos_add_swift_overlay "$cache/$key.yaml"
   printf 'The Command Line Tools contain a leftover %s that duplicates SwiftBridging from bridging.modulemap; this build maps it to %s without that module. Reinstalling the Command Line Tools removes the leftover file.\n' "$old" "$cache/$key.modulemap" >&2
 }
 

@@ -1,27 +1,31 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Activity } from "lucide-react";
 import { api } from "./api";
 import { useTranslation } from "./interface-language.mjs";
+
+const interval = 30000;
 
 export function NetworkLatency({ enabled, revision, selected }) {
   const tr = useTranslation();
   const [sample, setSample] = useState(null),
     [retry, setRetry] = useState(0);
+  const nextCheck = useRef(0);
   useEffect(() => {
     if (!enabled) return;
-    let cancelled = false,
-      timer;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer;
     const measure = async () => {
       try {
-        const proxy = await api("/proxy");
-        if (cancelled) return;
+        const proxy = await api("/proxy", undefined, undefined, {}, { signal });
+        if (signal.aborted) return;
         if (!proxy.active || !proxy.running || !proxy.selected) {
           setSample({ label: "延迟 —", detail: "当前代理未连接" });
         } else {
-          const result = await api("/proxy/delay", { node_id: proxy.selected });
-          if (cancelled) return;
-          const current = await api("/proxy");
-          if (cancelled) return;
+          const result = await api("/proxy/delay", { node_id: proxy.selected }, undefined, {}, { signal });
+          if (signal.aborted) return;
+          const current = await api("/proxy", undefined, undefined, {}, { signal });
+          if (signal.aborted) return;
           if (
             !current.active ||
             !current.running ||
@@ -43,18 +47,24 @@ export function NetworkLatency({ enabled, revision, selected }) {
           }
         }
       } catch {
-        if (!cancelled)
+        if (!signal.aborted)
           setSample({
             label: "延迟不可用",
             detail: "无法测量当前节点延迟，点击重试",
           });
       } finally {
-        if (!cancelled) timer = setTimeout(measure, 30000);
+        if (!signal.aborted) {
+          nextCheck.current = Date.now() + interval;
+          timer = setTimeout(measure, interval);
+        }
       }
     };
-    measure();
+    // Briefly covering the window must not trigger another network probe.
+    const remaining = nextCheck.current - Date.now();
+    if (remaining > 0) timer = setTimeout(measure, remaining);
+    else measure();
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(timer);
     };
   }, [enabled, revision, selected, retry]);
@@ -69,6 +79,7 @@ export function NetworkLatency({ enabled, revision, selected }) {
       }
       disabled={!enabled}
       onClick={() => {
+        nextCheck.current = 0;
         setSample(null);
         setRetry((value) => value + 1);
       }}

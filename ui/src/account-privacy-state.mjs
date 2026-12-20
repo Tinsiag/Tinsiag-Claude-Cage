@@ -13,6 +13,7 @@ export function accountCaption(profile, hidden, tr) {
 // from the masked list never writes the placeholder name into pane state.
 export function anonymousDesktop(account, tr) {
   const original = originalDesktop(account);
+  if (original.browser_profile && !original.account_id && !original.number && original.label === "浏览器") return original;
   return { ...original, original, masked: true, browser_label: undefined, label: original.id === "default" ? tr("默认 Desktop") : tr("Claude 账号") };
 }
 

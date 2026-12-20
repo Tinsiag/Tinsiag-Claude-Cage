@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,12 +35,15 @@ type Server struct {
 	shellLoginWatch         shellLoginWatchState
 	desktopCatalogRevision  atomic.Uint64
 	desktopLoginWatch       desktopWatchState
+	browserDelivery         func(context.Context, claudeAccount, browserLink) error
 	desktopAction           func(context.Context, string, claudeAccount, string) error
 	claudeDesktopHooks      *claudeDesktopTestHooks
 	desktopViews            displayViewDemand
 	desktopDisplayUpdate    func(bool) error
 	mobileDesktopGuestFiles func(context.Context, string, string, io.Reader, string) (map[string]any, error)
 	browserViews            displayViewDemand
+	accountBrowserViews     sync.Map // desktop instance ID -> *accountBrowserView
+	accountBrowserUpdate    func(string, bool) error
 	desktopStatus           desktopStatusCache
 	clipboardSelections     clipboardSelections
 	clipboardCancel         context.CancelFunc
@@ -426,6 +430,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/vnc", s.vnc)
 	mux.HandleFunc("GET /api/desktop-instances", s.desktopCatalog)
 	mux.HandleFunc("POST /api/desktop-instances", s.newAccountDesktop)
+	mux.HandleFunc("POST /api/desktop-instances/reopen-imported", s.reopenImportedDesktop)
 	mux.HandleFunc("POST /api/desktop-instances/restore-default", s.restoreDefaultDesktop)
 	mux.HandleFunc("DELETE /api/desktop-instances/{id}", s.deleteAccountDesktop)
 	mux.HandleFunc("POST /api/desktop-instances/{id}/metadata", s.updateAccountDesktopMetadata)
@@ -552,21 +557,20 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, state)
 		return
 	}
-	projects, err := s.projectPaths()
+	projects, groups, err := s.projectList()
 	if err != nil {
 		requestError(w, errors.New("无法读取项目列表，请检查项目配置"))
 		return
 	}
-	groups, err := s.projectGroups()
-	if err != nil {
-		requestError(w, err)
-		return
-	}
-	running := s.vmRunning()
+	directory := s.environmentDir()
+	running := vmAlive(s.profile, directory)
 	untrackedBuild := untrackedBaseBuild(s.profile)
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	_, e := os.Stat(filepath.Join(s.profile, "previous-profile.json"))
+	localStorage := s.localVMStorage()
+	identity := cage.EnvironmentIdentityDir(s.profile)
+	// Only snapshot in-memory state under the server lock. Disk access and
+	// writes to a slow window must not hold up other clients.
+	s.mu.Lock()
 	projectError := ""
 	if len(s.projectErrors) > 0 {
 		projectError = "部分项目文件夹尚未连接，环境和浏览器可继续使用。"
@@ -577,19 +581,18 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	view := map[string]any{
 		"account_desktops_supported": s.accountDesktopsSupported(),
 		"account_networks_supported": s.accountNetworksSupported(),
-		"plugin_desktops_supported":  s.localVMStorage(),
+		"plugin_desktops_supported":  localStorage,
 		"desktop_catalog_revision":   s.desktopCatalogRevision.Load(),
 		"projects":                   projects, "project_groups": groups, "ready": s.ready, "vm_running": running,
-		"workspace": s.workspaceLocked(), "environment_directory": s.environmentDir(),
-		"environment_identity_directory": cage.EnvironmentIdentityDir(s.profile),
-		"local_vm_storage":               s.localVMStorage(), "project_error": projectError, "project_errors": s.projectErrors,
+		"workspace": s.workspaceLocked(), "environment_directory": directory,
+		"environment_identity_directory": identity,
+		"local_vm_storage":               localStorage, "project_error": projectError, "project_errors": slices.Clone(s.projectErrors),
 		"storage_recovery": s.storageRecoveryStatusLocked(),
 		"storage_missing":  s.missingStorageDirectory != "",
 		"keyboard":         s.preferences.Keyboard, "auto_timezone": s.preferences.AutoTimezone, "job": s.jobs.snapshot(),
 		"location": s.location, "network_error": s.currentNetworkErrorLocked(), "can_restore": e == nil,
 		"network_paused": s.networkPaused, "network_open": s.networkOpenLocked(time.Now()),
 		"safety": s.safety, "environment_update_required": s.guestUpdateRequired, "environment_update_error": s.guestUpdateError,
-		"abandoned_guests": s.abandonedGuestList(), "abandoned_environment": s.abandonedEnvironmentSystem(),
 	}
 	// environment_directory is the transfer folder used by existing layouts.
 	// The unlocked local agent needs the previous storage path for storage.set.
@@ -605,6 +608,9 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if time.Now().Before(s.hostCLIBrowser.until) {
 		view["host_cli_browser"] = s.hostCLIBrowser
 	}
+	s.mu.Unlock()
+	view["abandoned_guests"] = s.abandonedGuestList()
+	view["abandoned_environment"] = s.abandonedEnvironmentSystem()
 	if system, err := s.installedLinuxSystem(); err != nil {
 		view["guest_system_error"] = err.Error()
 	} else if system != guestos.Debian13 {
@@ -656,6 +662,7 @@ func (s *Server) proposedWithOptions(w http.ResponseWriter, r *http.Request) (sa
 	input.InstallTLS12Compat = s.preferences.InstallTLS12Compat
 	input.TLSClientHelloSplit = s.preferences.TLSClientHelloSplit
 	input.LocationIPInfoFallback = s.preferences.LocationIPInfoFallback
+	input.LocationIP2LocationFallback = s.preferences.LocationIP2LocationFallback
 	input.AutoDismissHostTerminals = s.preferences.AutoDismissHostTerminals
 	input.EgressInterface = s.preferences.EgressInterface
 	s.mu.Unlock()

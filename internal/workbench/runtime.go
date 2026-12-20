@@ -277,6 +277,7 @@ func (s *Server) monitor(ctx context.Context) {
 
 func (s *Server) runEnvironmentMonitorTick(skipped, healthFailures *int) {
 	timing := s.startMonitorTiming()
+	healthy := false
 	if s.op.TryLock() {
 		*skipped = 0
 		if !s.busy() {
@@ -289,6 +290,7 @@ func (s *Server) runEnvironmentMonitorTick(skipped, healthFailures *int) {
 				_ = s.attach()
 			} else {
 				s.monitorHealthTick(token, healthFailures)
+				healthy = *healthFailures == 0
 			}
 			timing.stage("environment_health")
 		} else {
@@ -301,6 +303,9 @@ func (s *Server) runEnvironmentMonitorTick(skipped, healthFailures *int) {
 	}
 	timing.stages = append(timing.stages, fmt.Sprintf("consecutive_lock_skips=%d", *skipped))
 	s.recordMonitorTiming("environment", timing)
+	if healthy {
+		s.trimIdleBrowser(s.lifetimeContext())
+	}
 }
 
 func (s *Server) runCage(args ...string) error {
@@ -831,12 +836,12 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 	oldEgress := oldPrefs.EgressInterface
 	newEgress := v.Preferences.EgressInterface
 	if newEgress != "" && newEgress != oldEgress {
-		canonical, egressErr := managedproxy.ChooseEgressInterface(s.operationContext(), newEgress, physicalProxyInterface)
+		nic, egressErr := managedproxy.ManualEgressNIC(s.operationContext(), newEgress)
 		if egressErr != nil {
 			return egressErr
 		}
-		newEgress = canonical
-		v.Preferences.EgressInterface = canonical
+		newEgress = nic.Selection
+		v.Preferences.EgressInterface = nic.Selection
 	}
 	egressChanged := oldEgress != newEgress
 	var pendingStaticDraftErr error

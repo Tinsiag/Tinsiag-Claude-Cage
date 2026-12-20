@@ -5,6 +5,10 @@ import "./password-vault.css";
 import { useTranslation } from "./interface-language.mjs";
 
 const emptyBrowser = { available: false, entries: [], candidates: [] };
+export function canUseBrowserVault(tab) {
+  return tab.kind === "web" && !tab.login && !tab.incognito;
+}
+
 export function usePasswordVault(ready, tab) {
   const [state, setState] = useState(emptyBrowser);
   const refresh = useRef(null), mutation = useRef(0);

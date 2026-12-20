@@ -22,6 +22,8 @@ import uuid
 from urllib.parse import parse_qs, unquote, urlsplit
 
 LIMIT = 2 * 1024 ** 3
+DEFAULT_DESKTOP = Path('/run/desktop-session')
+URL_OPENER = '/usr/local/bin/xdg-open'
 PORTAL = 'org.freedesktop.portal.FileChooser'
 ROOT = '/org/freedesktop/portal/desktop'
 SETTINGS_PORTAL = 'org.freedesktop.portal.Settings'
@@ -247,6 +249,27 @@ class Broker:
         return self.finish(key)
 
 
+def deliver_callback(socket_path, value):
+    address, browser = value.get('url', ''), value.get('browser', '')
+    if (Path(socket_path) != DEFAULT_DESKTOP / 'files.sock'
+            or not re.fullmatch(r'desktop-[0-9a-f]{24}', browser)
+            or len(address) > 8192 or not re.fullmatch(r'claude://[^\s\x00-\x1f]+', address)):
+        raise ValueError('Invalid desktop callback')
+    source = DEFAULT_DESKTOP.parent / browser
+    marker = source / 'login-desktop'
+    if not (source / 'browser-only').is_file() or not marker.is_file():
+        raise ValueError('No pending desktop login')
+    pid = marker.read_text()
+    marker.unlink()
+    if not pid.isdecimal() or pid != (DEFAULT_DESKTOP / 'app-pid').read_text().strip():
+        raise ValueError('Desktop session changed')
+    result = subprocess.run([URL_OPENER, '--stdin'], input=address.encode(),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    if result.returncode:
+        raise ValueError('Desktop handoff failed')
+    return {'ok': True}
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -319,6 +342,10 @@ class Handler(BaseHTTPRequestHandler):
                     result = broker.cancel(key)
                 elif route.path == '/directory':
                     result = broker.choose_directory(value.get('id', ''), value.get('path', ''))
+                elif route.path == '/desktop-callback':
+                    # Run inside the default Desktop's HOME, bus and mount
+                    # namespace, where Electron can reach its singleton.
+                    result = deliver_callback(self.server.server_address, value)
                 elif route.path == '/open':
                     result = broker.open_path(value.get('path', ''), value.get('action', 'open'))
                 elif route.path == '/open-claim':
@@ -719,23 +746,29 @@ def open_socket_path():
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == '--open':
+    if len(sys.argv) == 3 and sys.argv[1] in ('--open', '--desktop-callback'):
         import http.client
         import socket
-        socket_path = open_socket_path()
+        callback = sys.argv[1] == '--desktop-callback'
+        socket_path = str(DEFAULT_DESKTOP / 'files.sock') if callback else open_socket_path()
         class Connection(http.client.HTTPConnection):
             def connect(self):
                 self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 self.sock.settimeout(self.timeout)
                 self.sock.connect(socket_path)
-        client = Connection('localhost', timeout=5)
+        client = Connection('localhost', timeout=12 if callback else 5)
         try:
-            # Electron's folder fallback invokes `xdg-open .` with the target
-            # directory as its cwd. Preserve the caller's cwd across the socket.
-            path = sys.argv[2]
-            if not path.startswith('file:'):
-                path = str(Path(path).resolve(strict=True))
-            client.request('POST', '/open', json.dumps({'path': path}), {'Content-Type': 'application/json'})
+            if callback:
+                runtime = Path(os.environ['XDG_RUNTIME_DIR']).resolve()
+                route, payload = '/desktop-callback', {'url': sys.argv[2], 'browser': runtime.name}
+            else:
+                # Electron's folder fallback invokes `xdg-open .` with the target
+                # directory as its cwd. Preserve the caller's cwd across the socket.
+                path = sys.argv[2]
+                if not path.startswith('file:'):
+                    path = str(Path(path).resolve(strict=True))
+                route, payload = '/open', {'path': path}
+            client.request('POST', route, json.dumps(payload), {'Content-Type': 'application/json'})
             response = client.getresponse()
             data = response.read()
             if response.status != 200:

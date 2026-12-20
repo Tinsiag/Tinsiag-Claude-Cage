@@ -12,7 +12,15 @@ keywords: Clash Mihomo YAML VLESS REALITY ML-KEM SOCKS5 SSH 私钥 住宅 IP DNS
 
 ## 从本机代理软件导入
 
-首次安装的代理页，以及本机“设置 → 网络与代理”，会自动查找当前用户配置目录里的 Clash Verge Rev、Clash Neo、Clash Party（原 Mihomo Party）、Clash Nyanpasu、Clash Verge、Clash/ClashX、Mihomo、FlClash、SS/SSR 配置，Windows 上的 Clash Mi（`%APPDATA%\clashmi\clashmi`），以及 macOS 上的 ClashX Meta（`~/.config/clash.meta`）、飞鸟加速（`~/Library/Application Support/com.fnjs.clash/clash/config.yaml`）与 Surge 配置。找到后会显示软件名称、配置名称和可导入节点数。点击“导入此配置”，再在下方选出口、点击“应用代理”。无需启动原软件，也无需填写它的本地端口。
+**升级后看到“代理链需要迁移”时**，请保留原配置和环境，无需重装。旧的本机端口（例如 `127.0.0.1:1080`）只指向原客户端，Cage 无法从中确认实际出口。根据能拿到的资料选择下一步。
+
+| 手头的资料 | 下一步 |
+| --- | --- |
+| 本机列表已显示可导入节点 | 点击“导入此配置”，再[按原顺序设置代理链](#把原客户端的代理链迁到-cage)。 |
+| 只有专用客户端的私有配置 | 以灯塔等加速器为例，如果无法导出节点，请向服务商索取 Clash/Mihomo 订阅、明文 YAML、节点分享链接或远程代理地址、端口和认证信息，再通过“添加来源”导入。文件名以 `.json` 结尾也可能是私有格式。 |
+| 只能使用客户端或本机端口，服务商不提供节点参数 | 这条线路暂时无法迁移。旧端口会保持停用，请改用能提供兼容节点的服务。 |
+
+首次安装的代理页，以及本机“设置 → 网络与代理”，会自动查找当前用户配置目录里的 Clash Verge Rev、Clash Neo、Clash Party（原 Mihomo Party）、Clash Nyanpasu、Clash Verge、Clash/ClashX、Mihomo、FlClash、SS/SSR 配置，Windows 上的 Clash Mi（`%APPDATA%\clashmi\clashmi`），以及 macOS 上的 ClashX Meta（`~/.config/clash.meta`）、飞鸟加速（`~/Library/Application Support/com.fnjs.clash/clash/config.yaml`）、FlclashCClient（`~/Library/Application Support/com.cordc.client.cclient/profiles`）与 Surge 配置。找到后会显示软件名称、配置名称和可导入节点数。点击“导入此配置”，再在下方选出口、点击“应用代理”。无需启动原软件，也无需填写它的本地端口。
 
 Clash/ClashX 的自动查找只覆盖传统配置目录（`~/.config/clash`）。macOS 上从 App Store 安装的 Clash（应用标识 `com.hako.network`，在访达中同样显示为 Clash）不在查找范围内：请在它的“配置库”中打开要使用的配置，用“导出…”保存为 YAML，再在 Cage 中通过“添加来源 → 节点配置”选择这个文件。若导出的文件只引用远程 provider、不含具体节点，请改用包含节点的配置，例如服务商提供的订阅。导出方法见 [Clash Mac 使用指南](https://clash.md/zh/guide/macos#%E7%AE%A1%E7%90%86-profile)。
 
@@ -22,16 +30,22 @@ Cage 会复制节点及认证参数，由内置核心独立连接；原软件的
 
 Surge 配置读取 `[Proxy]` 和 `[Proxy Group]` 中的节点，跟随同目录下的本地 `#!include`，`underlying-proxy` 会转成代理链。VLESS（含 REALITY 与 `flow`）会转换为对应节点。远程 `#!include` 不会下载，相关节点需在 Surge 中导出完整配置后再导入；WireGuard、Snell v4 及以上、使用钥匙串私钥的 SSH、非 Shadowsocks 的 ShadowTLS、`encryption` 不是 `none` 的 VLESS，以及链到多成员分组的节点，会在预览中列为未导入。Clash/Mihomo YAML 里的 `type: wireguard`（含 `amnezia-wg-option`）可以导入，`private-key` 须是内联的 32 字节标准 Base64。
 
-自动查找限于软件常用的数据目录。如果检测到 `FlClash for oixCloud` 等使用 `age` 加密保存的配置文件，Cage 不会解密私有配置，会在列表中标出客户端名称及不可直接导入的原因；请先从原软件或服务商导出含节点的明文 Clash/Mihomo 配置，再通过“添加来源”导入或手动添加节点。Windows 上的 FlClash for oixCloud 也可能装在 `%APPDATA%\com.follow\FlClash for oixCloud`，配置以 `FLEN` 开头的私有加密格式保存，Cage 同样只标出不可直接导入的原因，请从服务商用户中心或客户端的导出入口取得兼容的 Clash/Mihomo 订阅或 YAML。macOS 上，蓝天云和 SakuraCat 可能共用 `~/.config/com.vortex.helper/config.yaml`。Cage 仅检查该文件是否存在，并显示共享目录提示。私有缓存不能直接导入；如服务商提供兼容的明文配置或订阅，请参见[把原客户端的代理链迁到 Cage](#把原客户端的代理链迁到-cage)。Windows 上的 SakuraCat（`%APPDATA%\SakuraCat\SakuraCat`）以私有格式保存配置，Cage 只会在列表中标出它并说明迁移方法：通过 SakuraCat 支持的导出入口或服务商用户中心取得个人 Clash/Mihomo 订阅、YAML 或节点分享链接，再通过“添加来源”导入；它的本机代理端口不能直接作为节点。便携版、自定义目录或其他格式同样可通过“添加来源”导入。远程连接不读取服务器上的代理软件配置；请手动上传要使用的配置。
+自动查找限于软件常用的数据目录。如果检测到 `FlClash for oixCloud` 等使用 `age` 加密保存的配置文件，Cage 不会解密私有配置，会在列表中标出客户端名称及不可直接导入的原因；请先从原软件或服务商导出含节点的明文 Clash/Mihomo 配置，再通过“添加来源”导入或手动添加节点。Windows 上的 FlClash for oixCloud 也可能装在 `%APPDATA%\com.follow\FlClash for oixCloud`，配置以 `FLEN` 开头的私有加密格式保存，Cage 同样只标出不可直接导入的原因，请从服务商用户中心或客户端的导出入口取得兼容的 Clash/Mihomo 订阅或 YAML。
+
+macOS 上，蓝天云和 SakuraCat 可能共用 `~/.config/com.vortex.helper/config.yaml`。打开代理页时，Cage 只检查文件是否存在。点击该行的“检查状态”或列表上方的“重新检测”后，Cage 才会在本机读取配置。能解析出标准节点时，列表会显示可导入数量。点击“导入此配置”时会重新核对内容。Cage 不会解密私有缓存，无法导入时可向服务商索取明文 YAML 或订阅链接。
+
+Windows 上的 SakuraCat（`%APPDATA%\SakuraCat\SakuraCat`）以私有格式保存配置，Cage 只会在列表中标出它并说明迁移方法：通过 SakuraCat 支持的导出入口或服务商用户中心取得个人 Clash/Mihomo 订阅、YAML 或节点分享链接，再通过“添加来源”导入；它的本机代理端口不能直接作为节点。便携版、自定义目录或其他格式同样可通过“添加来源”导入。远程连接不读取服务器上的代理软件配置；请手动上传要使用的配置。
 
 ## 导入自己的代理
+
+从 Quantumult X 迁移时，在“节点配置”里粘贴 VLESS 节点行，或选择含 `[server_local]` 的明文 `.conf` 文件。支持 `method=none` 且传输为 WS 或 WSS 的节点。WSS 使用 `obfs-host` 作为 WebSocket Host 和 TLS 服务器名，默认校验证书。Cage 保留路径和标签，跳过参数不兼容的节点，不执行脚本、不读取远程列表或分流规则。
 
 入口是首页“配置网络与代理”，或“设置 → 网络与代理”。点击“添加来源”，选择导入方式：
 
 | 来源 | 怎么填 |
 | --- | --- |
 | 订阅链接 | 输入名称和 HTTPS 节点订阅地址。首次没有可用节点时，可明确勾选“通过主机网络下载这份订阅”。 |
-| 节点配置 | 拖入或点击选择导出的 YAML、YML、JSON 文件（单个不超过 8 MiB），也可粘贴 Clash/Mihomo YAML 或每行一个的节点分享链接。读取后可编辑，点击“导入并验证”完成导入。 |
+| 节点配置 | 拖入或点击选择导出的 YAML、YML、JSON 或 Quantumult X 的 CONF 文件（单个不超过 8 MiB），也可粘贴 Clash/Mihomo YAML 或每行一个的节点分享链接。读取后可编辑，点击“导入并验证”完成导入。 |
 | 手动节点 | 选择 HTTP、SOCKS5 或 SSH，填写服务器、端口和认证信息。SSH 默认端口为 22，用户名必填；可选择密码或私钥认证。私钥认证须粘贴完整私钥内容，加密私钥还需填写私钥口令。 |
 
 点击“导入并验证”，进入“节点”，选最终出口，再点“应用代理”。本地导入的来源（本地 YAML、粘贴内容、手动节点）可在“订阅”页点编辑：粘贴或选择新的 YAML 后保存会原地更新这个来源，名称不变的节点保留节点选择、代理链与逐节点出口规则；更新会移除当前出口或中转时拒绝更新并保留原配置。同一编辑页可修改某个节点的服务器和端口，认证信息与协议参数不变，修改后仍需重新通过出口检查。订阅链接来源的节点由服务商决定，不能在 Cage 中改地址，请更新订阅。“节点”页的“测速”会对当前列表每次并发 4 个节点测量延迟，失败的节点悬停可查看原因（未载入核心、测速超时或上游失败）。测速默认请求 `https://www.gstatic.com/generate_204`，超时后再经同一节点请求一次 `https://cp.cloudflare.com/generate_204`；两个地址都超时才显示“测速超时”，未载入核心或上游失败时不再重试；测完后出现“选用最快”，它只把最快节点设为待应用的出口，仍需点“应用代理”才会切换并重新检查网络。“保存设置”用于其他设置，不能替代应用代理。未应用的选择只是草稿。
@@ -45,6 +59,7 @@ Surge 配置读取 `[Proxy]` 和 `[Proxy Group]` 中的节点，跟随同目录�
 
 | 协议 | 链接格式 | 说明 |
 | --- | --- | --- |
+| SOCKS5 | Shadowrocket 的 `socks://Base64(用户名:密码@服务器:端口)?remarks=名称&udp=1` | 仅支持整段编码的远程节点。可省略 `remarks` 和 `udp`。即使链接指定 `udp=1`，导入后仍只转发 TCP。 |
 | Trojan | `trojan://密码@服务器:端口?sni=…#名称` | 支持 `sni`/`peer`、`allowInsecure`、`alpn`、`fp`，传输 `tcp`、`ws`、`grpc`、`h2` |
 | VLESS | `vless://UUID@服务器:端口?security=tls\|reality…#名称`，或 Shadowrocket 的 `vless://Base64(auto:UUID@服务器:端口)?remarks=…` | 支持 `flow`、`sni`、`fp`、`pbk`/`sid`（Reality）及同上传输；`encryption` 非 `none`、`xhttp`、`kcp`、`quic` 暂不支持 |
 | VMess | `vmess://Base64(v2rayN JSON)`，或 Shadowrocket 的 `vmess://Base64(加密方式:UUID@服务器:端口)?remarks=…` | 支持 `tcp`、`ws`、`grpc`、`h2` 与 TLS；Shadowrocket 链接另支持 `obfs=http` |
@@ -57,7 +72,7 @@ Shadowrocket 导出的 VLESS 与 VMess 链接以 `remarks` 作为节点名称，
 
 有些订阅把剩余流量、重置时间、套餐到期、客户端推荐或官网链接写成代理节点。名称符合这些提示格式、且地址为 `8.8.8.8:8` 时，Cage 会在导入和刷新时跳过该条目，并在来源的“查看原因”中标为“订阅信息占位节点”。
 
-无法无歧义转换的链接（其他协议、未支持的传输方式或伪装头、缺少端口或凭据等）不会被静默丢弃，会和名称一起列在来源的跳过原因中；跳过原因不包含链接内容或凭据。Xray/v2rayN 原生 JSON 与只引用远程 provider 的配置仍不支持。导入采用支持的节点、代理链及节点域名解析设置，不采用订阅中的主机系统代理、TUN、监听端口或直连规则。配置中的 `type: inline` 节点会一并导入。若 `override` 只指定了名称前缀 `additional-prefix` 或后缀 `additional-suffix`，导入时会保留前后缀。含其他覆盖项或过滤规则的 inline provider 会列在跳过原因中。
+无法无歧义转换的链接（其他协议、未支持的传输方式或伪装头、缺少端口或凭据等）不会被静默丢弃，会和名称一起列在来源的跳过原因中；跳过原因不包含链接内容或凭据。JSON 文件也需使用 Clash/Mihomo 的节点格式。若导入时提示含有 `outbounds`，请在 v2rayN 中选中节点，导出分享链接并逐行粘贴。只引用远程 provider 的配置仍不支持。导入采用支持的节点、代理链及节点域名解析设置，不采用订阅中的主机系统代理、TUN、监听端口或直连规则。配置中的 `type: inline` 节点会一并导入。若 `override` 只指定了名称前缀 `additional-prefix` 或后缀 `additional-suffix`，导入时会保留前后缀。含其他覆盖项或过滤规则的 inline provider 会列在跳过原因中。
 
 Clash/Mihomo 节点通过 `dialer-proxy` 指定中转。分组只有一个本来源节点时，Cage 使用该节点中转。如果 `url-test` 或 `fallback` 明确列出多个可直接连接的本来源节点，选择出口即可使用整组中转。Cage 使用内置探测设置，按最低延迟选择节点或按原顺序故障转移。
 
@@ -163,13 +178,15 @@ proxies:
 
 代理核心就绪和工作环境获准联网是两个步骤。环境启动后先保持业务外网关闭，执行出口、DNS、系统与浏览器配置、共享目录、宿主管理接口和网络阻断等关键检查。DNS 项同时要求解析器只指向环境内地址，且到公共 DNS 的 UDP/53、TCP/53 与 DoT/853 直连未绕过网关；宿主管理接口项还探测链路本地元数据地址和已配置的用户代理端口。IPv6 项要求环境的全局 IPv6 地址为零，并核对路由或拒绝记录。缺少探针结果时显示未知；任一关键项失败或证据缺失都会继续关闭外网。
 
-macOS 主机只从 `networksetup` 报告的硬件端口中选择具有可用 IPv4 地址的物理出口；`utun`、`bridge`、`vmen`、`vmenet`、`vmnet`、`tap`、`lima`、`awdl`、`llw`、`p2p`、`gif`、`stf`、`anpi`、`ap` 等隧道、桥接和虚拟机接口即使带有地址或默认路由，也不会被绑定为代理出口。
+自动选择出口网卡时，macOS 主机只从 `networksetup` 报告的硬件端口中选择具有可用 IPv4 地址的物理出口；`utun`、`bridge`、`vmen`、`vmenet`、`vmnet`、`tap`、`lima`、`awdl`、`llw`、`p2p`、`gif`、`stf`、`anpi`、`ap` 等隧道、桥接和虚拟机接口即使带有地址或默认路由，也不会被绑定为代理出口。
 
-Windows 主机只选择带可用 IPv4 和默认路由的硬件网卡；VPN、TUN、虚拟机 NAT 等虚拟网卡不会被选中。物理网卡桥接到 Hyper-V 外部虚拟交换机时，物理网卡本身没有 IPv4，Cage 改用与它 MAC 地址相同、带 IPv4 默认路由的管理用 `vEthernet` 网卡。若主机没有可用的硬件 IPv4 网卡或同 MAC 孪生网卡（例如物理口直通或独享给 Hyper-V 软路由虚拟机），Cage 会回退接受带有效单播 MAC、首选 IPv4 与默认路由的宿主 Hyper-V 虚拟以太网适配器（`Hyper-V Virtual Ethernet Adapter`）；未配置默认路由的 `Default Switch` 以及 TUN、VPN、TAP 等其他虚拟网卡仍会被排除。
+Windows 自动选择带可用 IPv4 和默认路由的硬件网卡，跳过 VPN、TUN 和虚拟机 NAT。物理网卡桥接到 Hyper-V 外部虚拟交换机时，物理网卡本身没有 IPv4，Cage 改用与它 MAC 地址相同、带 IPv4 默认路由的管理用 `vEthernet` 网卡。若主机没有可用的硬件 IPv4 网卡或同 MAC 孪生网卡（例如物理口直通或独享给 Hyper-V 软路由虚拟机），Cage 会回退接受带有效单播 MAC、首选 IPv4 与默认路由的宿主 Hyper-V 虚拟以太网适配器（`Hyper-V Virtual Ethernet Adapter`）；未配置默认路由的 `Default Switch` 以及 TUN、VPN、TAP 等其他虚拟网卡仍会被排除。
 
 如果直连节点使用 Tailscale 私网地址（`100.64.0.0/10`、`fd7a:115c:a1e0::/48`）或主机另一张网卡直连私网网段中的地址，Cage 会仅将该节点绑定到主机路由所指向的对应网卡（例如 Windows 的 `Tailscale`、macOS 的 `utun*`、Linux 的 `tailscale0`），同时保持 DNS 和公网代理节点继续绑定在出口网卡上。通过 `dialer-proxy` 中转的后跳节点不会改绑本机网卡。
 
-首次安装的代理配置页和「设置 → 网络与代理」都可以选择出口网卡。默认的「自动」沿用上述各平台的路由规则。多张网卡同时联网时，可以手动指定一张有可用 IPv4 地址的物理网卡。保存后代理核心重新绑定，单独切换网卡无需重启环境。若所选网卡消失、停用或失去 IPv4 地址，外网保持关闭，直到该网卡恢复、改选其他网卡或改回「自动」，并通过联网检查。
+首次安装时，或在「设置 → 网络与代理 → 出口网卡」中，可以保留「自动」，也可以手动指定网卡。如果公司 VPN 阻止物理网卡直接连接代理节点，请先连接 VPN，再展开列表，按名称和本地 IPv4 地址选择隧道。列表支持 macOS 的 `utun`、Windows 的 sing-tun 和 Wintun，以及 Linux 的 TUN。只有启用且有可用 IPv4 的隧道才会出现。「自动」不会选择这些隧道。
+
+保存后，代理核心通过所选网卡连接节点，重新检查出口，无需重启环境。网卡断开或失去 IPv4 时，Cage 会关闭环境外网，不会改走其他网卡。VPN 重连后，若隧道被重建或本地 IPv4 改变，即使名称相同也可能需要重新选择。要停止使用 VPN，请改选其他网卡或切回「自动」并保存。此设置只管理 Cage 的代理连接，不会改变其他应用的路由。
 
 出口检测通过所选代理读取公网 IPv4 地址，按顺序覆盖多家独立网络与运营商服务：`https://ipv4.icanhazip.com/`、`https://checkip.amazonaws.com/`、`https://whatismyip.akamai.com/`、`https://1.1.1.1/cdn-cgi/trace`（只读取响应中的 `ip=` 行）、`https://api.ipify.org/` 和 `https://ipv4.geojs.io/v1/ip`。前一个服务失败时立即改用下一个；前一个服务 1 秒内没有结果时，下一个服务同时开始，取第一个有效的公网 IPv4。所有请求都只经所选代理发出，只带 Go 默认的 User-Agent，不附加 Cookie、凭据或其他自定义头。双栈节点使用其 IPv4 出口完成检查；当前所选链路（含前置节点）中有节点的服务器为纯 IPv6 字面量地址时，内置代理核心才在顶层开启 IPv6，以便经主机 IPv6 连接该代理服务器；这一开关作用于整个核心，开启期间域名形式的节点服务器也可能解析到 IPv6 地址并经主机 IPv6 连接。未选用的节点（包括仅供账号专用节点使用的节点）不会开启它，因此纯 IPv6 字面量节点只能在被选为环境出口或位于所选链路上时连接。核心 `dns.ipv6` 始终为 `false`，客机 IPv6 阻断与 IPv4 出口规则不变。宿主、环境终端和浏览器使用相同的检测方式。启动检查无法取得有效地址时，业务外网保持关闭，可稍后重试或检查节点。所有检测服务都超时时，Cage 会再经同一代理请求一次节点延迟测试所用的 `https://www.gstatic.com/generate_204`，只用于区分原因：返回 204 时提示节点出口可能按域名屏蔽了检测服务，可更换节点或请代理服务商放行上述任一检测地址；同样超时时提示节点可能无法连通，需检查节点地址、端口、账号密码和本机到节点的网络。这次请求的结果不会当作出口地址，也不会放开外网。
 
@@ -241,7 +258,16 @@ Windows 主机只选择带可用 IPv4 和默认路由的硬件网卡；VPN、TUN
 
 如果所选代理出口会在安装或工具下载阶段中断 `curl` 的 TLS 1.3 握手，可在“设置 → 网络与代理”中显式开启“安装与工具下载兼容模式（限制 curl 最高使用 TLS 1.2）”。该开关默认关闭，仅作用于环境安装、工具更新和组件下载时的临时 `curl` 调用，不影响 APT 下载以及正常浏览、对话和 API 连接。
 
-出口位置默认只查询 ipwho.is、IP.SB、ipwhois.app、GeoJS 和 ipapi.co 五家服务。若它们经你的节点都不可用，可在“设置 → 网络与代理”中显式开启“出口位置查询备用服务 ipinfo.io”。该开关默认关闭，与安装兼容模式互相独立；开启后，仅在五家都失败时，经所选节点向第三方 ipinfo.io 发送已测得的出口 IP（请求 `https://ipinfo.io/<出口IP>/json`，不带账户、Cookie 或项目标识），换取国家或地区与时区。它的结果只用于国家级判断：州、省和城市留空，不会据此绑定或判定州、省、城市范围，这类规则在只有 ipinfo.io 结果时仍保持外网关闭。账号专用节点的出口核对也遵循同一开关。
+出口位置默认依次查询 ipwho.is、IP.SB、ipwhois.app、GeoJS 和 ipapi.co。如果已测得出口 IP，但这些服务经常查不到位置，可在「设置 → 网络与代理 → 加密 DNS」里分别开启备用服务。两个开关默认都关闭。已开启 ipinfo.io 的用户也需要单独开启 IP2Location.io。
+
+五家默认服务都失败后，Cage 仅通过所选代理向已开启的备用服务发送测得的出口 IP。两家都开启时先查 ipinfo.io，成功后就停止。请求不附带账号、Cookie 或项目标识，也不会改用本机直连。
+
+- ipinfo.io 通过 `https://ipinfo.io/<出口IP>/json` 查询国家或地区及时区。
+- IP2Location.io 通过 `https://api.ip2location.io/?ip=<出口IP>` 查询国家或地区。服务返回的时差无法确定具体时区，即使开启了跟随出口时区，也会保留当前设置。
+
+备用结果只用于国家或地区判断。若出口规则限定了州、省或城市，只有备用结果时仍会保持外网关闭。
+
+Cage uses IP2Location.io [IP geolocation](https://www.ip2location.io) web service.
 
 节点域名的启动解析属于准备通信，与环境业务 DNS 分开。Cage 不修改主机系统代理或 TUN，也不改变本机其他代理软件的节点。
 

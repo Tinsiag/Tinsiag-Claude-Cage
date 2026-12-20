@@ -215,7 +215,7 @@ func (s *Server) hostCLIHistoryAccount(ctx context.Context, args []string, proje
 	var latest *terminalConversation
 	for i := range history {
 		h := &history[i]
-		if !explicit && h.Workspace != cwd || explicit && h.CLIID != value && h.Title != value {
+		if !explicit && cliWorkspacePath(h.Workspace) != cliWorkspacePath(cwd) || explicit && h.CLIID != value && h.Title != value {
 			continue
 		}
 		if explicit {
@@ -254,6 +254,49 @@ type hostCLIProcess struct {
 	use     *hostCLIUse
 }
 
+func (s *Server) explicitCLIAccount(in hostCLIRequest) (claudeSelection, error) {
+	var account claudeSelection
+	list, err := s.cliAccountRoster()
+	if err != nil {
+		return claudeSelection{}, err
+	}
+	if in.Action == "run-by-name" {
+		account, err = namedCLIAccount(list, in.Name, in.Account)
+	} else {
+		var id string
+		id, err = resolveCLIAccount(list, in.Account)
+		if err == nil {
+			account, err = list.explicitCodeAccount(id)
+		}
+	}
+	return account, err
+}
+
+// Both launchers reserve the physical profile until the command exits.
+func (s *Server) checkCLILaunch(account claudeSelection, args []string, origin *terminalSession) (*hostCLIUse, error) {
+	command, verb := cliWords(args)
+	changeAuth := command == "auth" && (verb == "login" || verb == "logout")
+	use := &hostCLIUse{account: account.ID, changesAuth: changeAuth}
+	if !cliInfo(args) {
+		use.profile = nativeCLIProfile(account)
+		if err := s.checkCLIAccountUse(account, changeAuth); err != nil {
+			return nil, err
+		}
+	}
+	if account.ID != "" || changeAuth {
+		if other, err := s.terminals.profileLoginExcept(account, changeAuth, origin); err != nil || other != nil {
+			if err != nil {
+				return nil, err
+			}
+			return nil, errors.New("该账号正在登录，请等待已有登录完成")
+		}
+		if changeAuth && s.activeAccountRuns()[account.ID] > 0 {
+			return nil, errors.New("该账号仍有运行中的任务，请在任务结束后更改授权")
+		}
+	}
+	return use, nil
+}
+
 func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIRequest) (*hostCLIProcess, error) {
 	// A second terminal can wait for the first to finish granting the same
 	// project. All following decisions are made against the latest grants.
@@ -271,19 +314,7 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 	var err error
 	explicit := in.Action == "run-by-name" || in.Account != ""
 	if explicit {
-		list, err := s.cliAccountRoster()
-		if err != nil {
-			return nil, err
-		}
-		if in.Action == "run-by-name" {
-			account, err = namedCLIAccount(list, in.Name, in.Account)
-		} else {
-			var id string
-			id, err = resolveCLIAccount(list, in.Account)
-			if err == nil {
-				account, err = list.explicitCodeAccount(id)
-			}
-		}
+		account, err = s.explicitCLIAccount(in)
 		if err != nil {
 			return nil, err
 		}
@@ -323,25 +354,9 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 			return nil, err
 		}
 	}
-	command, verb := cliWords(in.Args)
-	changeAuth := command == "auth" && (verb == "login" || verb == "logout")
-	use := &hostCLIUse{account: account.ID, changesAuth: changeAuth}
-	if !cliInfo(in.Args) {
-		use.profile = nativeCLIProfile(account)
-		if err := s.checkCLIAccountUse(account, changeAuth); err != nil {
-			return nil, err
-		}
-	}
-	if account.ID != "" || changeAuth {
-		if other, err := s.terminals.existingProfileLogin(account, changeAuth); err != nil || other != nil {
-			if err != nil {
-				return nil, err
-			}
-			return nil, errors.New("该账号正在登录，请等待已有登录完成")
-		}
-		if changeAuth && s.activeAccountRuns()[account.ID] > 0 {
-			return nil, errors.New("该账号仍有运行中的任务，请在任务结束后更改授权")
-		}
+	use, err := s.checkCLILaunch(account, in.Args, nil)
+	if err != nil {
+		return nil, err
 	}
 	if account.ID != "" && update {
 		return nil, errGuestUpdateRequired

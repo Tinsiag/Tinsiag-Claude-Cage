@@ -14,8 +14,10 @@ cage_apt_get() {
       options+=(-o 'APT::Update::Pre-Invoke::=find /var/lib/apt/lists -maxdepth 1 -type f -name "*_Packages*" -empty -delete'
                 -o APT::Update::Error-Mode=any)
     fi
-    if errors=$(sudo env LC_ALL=C DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" \
-        apt-get "${options[@]}" "$@" </dev/null 2>&1 >&3); then
+    # Keep the maintenance config local to apt-get. Chrome's postinst uses
+    # APT_CONFIG for the apt-config executable and must not export it.
+    if errors=$(sudo env -u APT_CONFIG LC_ALL=C DEBIAN_FRONTEND=noninteractive \
+        apt-get -c "${CAGE_APT_CONFIG:-/dev/null}" "${options[@]}" "$@" </dev/null 2>&1 >&3); then
       status=0
     else
       status=$?

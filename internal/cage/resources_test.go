@@ -30,6 +30,62 @@ func TestResourceLimitsUseExistingHostShare(t *testing.T) {
 	}
 }
 
+func TestManualHeadroomDoesNotChangeAutomaticSizing(t *testing.T) {
+	oldMem, oldCPU := host.MemGiB, host.CPUs
+	t.Cleanup(func() { host.MemGiB, host.CPUs = oldMem, oldCPU })
+	t.Setenv("AGENT_VM_HOST_SHARE", "")
+	if err := os.Unsetenv("AGENT_VM_HOST_SHARE"); err != nil {
+		t.Fatal(err)
+	}
+	setHostMemory(t)
+	for _, tc := range []struct{ ram, cores, manualRAM, manualCPU, autoRAM, autoCPU int }{
+		{36, 14, 27, 10, 8, 7},
+		{24, 12, 18, 9, 8, 6},
+		{15, 7, 11, 5, 7, 3},
+		{12, 6, 8, 4, 6, 3},
+		{8, 4, 4, 2, 4, 2},
+		{4, 2, 2, 1, 2, 1},
+		{2, 1, 2, 1, 2, 1},
+		{0, 0, 4, 2, 4, 2},
+		{64, 64, 48, 48, 8, 32},
+	} {
+		host.MemGiB = func() int { return tc.ram }
+		host.CPUs = func() int { return tc.cores }
+		manual := ResourceAllocation{MemoryGiB: tc.manualRAM, CPUs: tc.manualCPU}
+		if m, c, err := manual.StartLimits(io.Discard); err != nil || m != tc.manualRAM || c != vmCPULimit(runtime.GOOS, tc.manualCPU) {
+			t.Errorf("%+v manual start: %d GiB / %d CPUs, %v", tc, m, c, err)
+		}
+		manual.MemoryGiB++
+		if _, _, err := manual.StartLimits(io.Discard); err == nil {
+			t.Errorf("%+v accepted memory over the limit", tc)
+		}
+		if m, c, err := (ResourceAllocation{Automatic: true}).StartLimits(io.Discard); err != nil || m != tc.autoRAM || c != vmCPULimit(runtime.GOOS, tc.autoCPU) {
+			t.Errorf("%+v automatic start: %d GiB / %d CPUs, %v", tc, m, c, err)
+		}
+	}
+}
+
+func TestManualLimitsRespectExplicitHostShare(t *testing.T) {
+	oldMem, oldCPU := host.MemGiB, host.CPUs
+	t.Cleanup(func() { host.MemGiB, host.CPUs = oldMem, oldCPU })
+	host.MemGiB = func() int { return 36 }
+	host.CPUs = func() int { return 14 }
+	for _, tc := range []struct {
+		share      string
+		ram, cores int
+	}{{"1", 36, 14}, {"2", 18, 7}, {"3", 12, 4}, {"invalid", 18, 7}} {
+		t.Setenv("AGENT_VM_HOST_SHARE", tc.share)
+		a := ResourceAllocation{MemoryGiB: tc.ram, CPUs: 14}
+		if m, c, err := a.Limits(HostMemory{}); err != nil || m != tc.ram || c != tc.cores {
+			t.Fatalf("share %q: %d GiB / %d CPUs, %v", tc.share, m, c, err)
+		}
+		a.MemoryGiB++
+		if _, _, err := a.Limits(HostMemory{}); err == nil {
+			t.Fatalf("share %q: allowed %d GiB", tc.share, a.MemoryGiB)
+		}
+	}
+}
+
 func TestWindowsVMCPUsStayBelowQEMUEventLimit(t *testing.T) {
 	for _, tc := range []struct {
 		goos       string

@@ -342,7 +342,8 @@ func InterfaceAvailable(name string) bool {
 	}
 	for _, iface := range interfaces {
 		if iface.Name == name {
-			return classifyHostNIC(iface) == egressNICOK
+			kind, _ := classifyHostNIC(iface)
+			return kind == egressNICOK
 		}
 	}
 	return false

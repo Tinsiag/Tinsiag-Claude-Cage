@@ -31,32 +31,75 @@ internal static class SharedClipboard
     internal static void WithRetry(Action operation) =>
         WithRetry(() => { operation(); return true; });
 
-    internal static byte[]? ReadPngBytes()
+    // WinForms waits for OLE when another application holds the clipboard.
+    // Only start a reader for a changed selection or an explicit read. Materialize
+    // the contents on that STA so no clipboard or image object crosses threads.
+    internal static Task<T> ReadOnSta<T>(Func<T> read, CancellationToken token)
     {
-        return WithRetry(() =>
+        token.ThrowIfCancellationRequested();
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
         {
-            var data = Clipboard.GetDataObject();
-            if (data != null && data.GetDataPresent("PNG", autoConvert: false))
-            {
-                var raw = data.GetData("PNG", autoConvert: false);
-                if (raw is MemoryStream stream)
-                {
-                    var bytes = stream.ToArray();
-                    if (bytes.Length > 0) return bytes;
-                }
-                else if (raw is byte[] buffer && buffer.Length > 0)
-                {
-                    return buffer;
-                }
-            }
-            if (!Clipboard.ContainsImage()) return null;
-            using var image = Clipboard.GetImage();
-            if (image == null) return null;
+            try { completion.SetResult(read()); }
+            catch (Exception error) { completion.SetException(error); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return completion.Task.WaitAsync(token);
+    }
+
+    internal sealed record Selection(string? Text = null, string[]? Files = null, string? Png = null, string? Digest = null);
+
+    private static string[]? FileList(IDataObject? data)
+    {
+        if (data == null || !data.GetDataPresent(DataFormats.FileDrop)) return null;
+        if (data.TryGetData<string[]>(DataFormats.FileDrop, autoConvert: true, out var paths) && paths.Length != 0)
+            return paths;
+        throw new IOException("剪贴板尚未同步，请重新复制后重试");
+    }
+
+    private static Selection Capture(IDataObject? data, bool digest)
+    {
+        if (FileList(data) is { } files) return new(Files: files);
+        if (RichText(data) is { } rich) return new(Text: rich);
+        if (data != null && PngBytes(data) is { } bytes)
+        {
+            if (bytes.Length > 20 * 1024 * 1024) throw new IOException("图片不能超过 20 MB");
+            using var input = new MemoryStream(bytes, writable: false);
+            using var image = Image.FromStream(input);
+            if ((long)image.Width * image.Height > 40_000_000) throw new IOException("图片不能超过 4000 万像素");
+            return new(Png: Convert.ToBase64String(bytes), Digest: digest ? ComputeImageDigest(image) : null);
+        }
+        return new(Text: data != null && data.TryGetData<string>(DataFormats.UnicodeText, autoConvert: true, out var text) ? text : "");
+    }
+
+    // A real clear is a selection containing empty text. Only a locked
+    // clipboard has no selection and must be retried without sending a clear.
+    internal static async Task<Selection?> ReadContent(Func<IDataObject?> source, CancellationToken token, bool digest = false)
+    {
+        try { return await ReadOnSta(() => Capture(source(), digest), token); }
+        catch (ExternalException error) when (error.ErrorCode == unchecked((int)0x800401D0)) // CLIPBRD_E_CANT_OPEN
+        {
+            return null;
+        }
+    }
+
+    private static byte[]? PngBytes(IDataObject data)
+    {
+        if (data.GetDataPresent("PNG", autoConvert: false))
+        {
+            var raw = data.GetData("PNG", autoConvert: false);
+            if (raw is MemoryStream stream && stream.Length > 0) return stream.ToArray();
+            if (raw is byte[] buffer && buffer.Length > 0) return buffer;
+        }
+        if (!data.TryGetData<Image>(DataFormats.Bitmap, autoConvert: true, out var image)) return null;
+        using (image)
+        {
             if ((long)image.Width * image.Height > 40_000_000) throw new IOException("图片不能超过 4000 万像素");
             using var output = new MemoryStream();
             image.Save(output, ImageFormat.Png);
             return output.ToArray();
-        });
+        }
     }
 
     // Hash dimensions and RGB pixels so an external clipboard manager (e.g.
@@ -151,9 +194,14 @@ internal static class SharedClipboard
                     copies.TryAdd(item.Text("cache_id"), item.GetProperty("paths").EnumerateArray().Select(path => path.GetString()!).ToArray());
                 loaded = true;
             }
+            if (copies.Count == 0) return;
+            var revision = Revision;
+            var selected = await ReadOnSta(() => FileList(Clipboard.GetDataObject()), CancellationToken.None) ?? [];
             foreach (var copy in copies.ToArray())
             {
-                var selected = WithRetry(() => Clipboard.ContainsFileDropList() ? Clipboard.GetFileDropList().Cast<string>().ToArray() : []);
+                // Releasing a cache awaits the backend. The next selection
+                // may now refer to one of the remaining caches.
+                if (revision != Revision) return;
                 if (pending.Contains(copy.Key) || References(selected, copy.Value) || readers.Any(paths => References(paths, copy.Value))) continue;
                 await ReleaseLocal(copy.Key);
             }
@@ -215,10 +263,12 @@ internal static class SharedClipboard
     {
         var revision = Revision;
         var capturedGeneration = generation;
-        if (WithRetry(Clipboard.ContainsFileDropList))
+        var selection = await ReadContent(Clipboard.GetDataObject, token, digest: true);
+        if (selection == null || capturedGeneration != generation || revision != Revision)
+            return new { revision, busy = true };
+        if (selection.Files is { } selected)
         {
             lastImageDigest = null;
-            var selected = WithRetry(() => Clipboard.GetFileDropList().Cast<string>().ToArray());
             if (request.TryGetProperty("defer_files", out var defer) && defer.ValueKind == JsonValueKind.True)
                 return new { revision, files_pending = true, count = selected.Length };
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, sends.Token);
@@ -240,28 +290,15 @@ internal static class SharedClipboard
             catch (OperationCanceledException) { throw new IOException("剪贴板文件传递已取消"); }
             finally { readers.Remove(selected); await Collect(); }
         }
-        if (RichText(WithRetry(Clipboard.GetDataObject)) is { } copied)
+        if (selection.Png is { } png)
         {
-            lastImageDigest = null;
-            return new { revision, text = copied };
-        }
-        if (ReadPngBytes() is { } pngBytes)
-        {
-            if (pngBytes.Length > 20 * 1024 * 1024) throw new IOException("图片不能超过 20 MB");
-            using var pngStream = new MemoryStream(pngBytes);
-            using var image = Image.FromStream(pngStream);
-            if ((long)image.Width * image.Height > 40_000_000) throw new IOException("图片不能超过 4000 万像素");
             var initial = request.TryGetProperty("initial", out var initProp) && initProp.ValueKind == JsonValueKind.True;
-            var digest = ComputeImageDigest(image);
-            if (!initial && digest == lastImageDigest)
-            {
-                return new { revision, unchanged = true };
-            }
-            lastImageDigest = digest;
-            return new { revision, png = Convert.ToBase64String(pngBytes) };
+            if (!initial && selection.Digest == lastImageDigest) return new { revision, unchanged = true };
+            lastImageDigest = selection.Digest;
+            return new { revision, png };
         }
         lastImageDigest = null;
-        return new { revision, text = WithRetry(() => Clipboard.ContainsText() ? Clipboard.GetText() : "") };
+        return new { revision, text = selection.Text };
     }
 
     public static async Task<object> Write(JsonElement request, CancellationToken token)

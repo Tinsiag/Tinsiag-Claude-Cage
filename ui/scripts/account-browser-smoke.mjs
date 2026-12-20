@@ -9,11 +9,18 @@ const browserInstance = {
 const second = { ...browserInstance, browser_standalone: false, browser_only: true, number: 2, id: "c".repeat(24), account_id: "d".repeat(24), label: "个人" };
 const actions = [];
 const created = [];
+let initial;
+const publicLinks = [];
 let verificationStatus = 400;
 const { page, browser, errors, state } = await createWorkbench({
   beforeNavigate: async (page, state) => {
     await page.addInitScript(id => localStorage.setItem("cage.desktop-toolbar-collapsed:" + id, "1"), second.id);
     state.status.account_desktops_supported = true;
+    state.status.safety = { gate: { mode: "open", until: new Date(Date.now() + 3600000).toISOString() } };
+    await page.route("**/api/browser/new", route => {
+      publicLinks.push(route.request().postDataJSON().url);
+      return route.fulfill({ json: { desktop_instance_id: id } });
+    });
     state.tabs = [{ id: "mail", title: "账号授权", kind: "web", emailVerification: true, url: "https://claude.ai/magic-link" }];
     state.active = "mail";
     await page.route("**/api/browser/login-status", route => {
@@ -26,6 +33,11 @@ const { page, browser, errors, state } = await createWorkbench({
       detection_status: "signed_out",
     }}));
     await page.route("**/api/claude-account-browsers", route => {
+      if (!route.request().postDataJSON().label) {
+        assert.deepEqual(route.request().postDataJSON(), {});
+        initial = { ...browserInstance, account_id: "", label: "浏览器", number: 0, browser_standalone: true };
+        return route.fulfill({ json: { ...initial, running: false } });
+      }
       const item = [browserInstance, second][created.length];
       assert.deepEqual(route.request().postDataJSON(), { label: item.label });
       created.push(item);
@@ -44,7 +56,7 @@ const { page, browser, errors, state } = await createWorkbench({
       return route.fulfill({ json: {
         supported: true, redirects: {},
         accounts: created.map(item => ({ id: item.account_id, label: item.label, number: item.number })),
-        instances: [{ id: "default", label: "默认 Desktop" }, ...created.map(item => ({
+        instances: [{ id: "default", label: "默认 Desktop" }, ...(initial && !created.length ? [initial] : []), ...created.map(item => ({
           ...item, label: "旧桌面别名", browser_label: "旧浏览器别名",
         }))],
       }});
@@ -113,19 +125,16 @@ try {
     if (process.env.CAGE_TEST_CAPTURE) await accountPage.screenshot({ path: process.env.CAGE_TEST_CAPTURE });
     await accountPage.getByRole("button", { name: "登录 Claude", exact: true }).click();
   }
-  // An upgrade must not require creating or selecting an account to read old history.
-  state.history = [{ id: "old", title: "升级前访问的网页", url: "https://example.org/old", lastVisitTime: Date.now(), visitCount: 1 }];
-  await navigation.getByRole("button", { name: "打开浏览器", exact: true }).press("Shift+F10");
-  await page.getByRole("menuitem", { name: "默认浏览器", exact: true }).click({ timeout: 4000 });
-  await page.getByRole("button", { name: "浏览器菜单" }).click({ timeout: 4000 });
-  await page.getByRole("menuitem", { name: "浏览历史" }).click({ timeout: 4000 });
-  const history = page.getByRole("dialog", { name: "浏览历史" });
-  await history.getByText("升级前访问的网页").waitFor({ timeout: 4000 });
-  await history.getByRole("button", { name: "关闭浏览历史" }).click();
-  assert.deepEqual(created, []);
-  await navigation.getByRole("button", { name: "打开浏览器", exact: true }).click();
-  await accountPage.waitFor({timeout: 4000});
-  assert.deepEqual(created, []);
+  const firstOpen = navigation.getByRole("button", { name: "打开浏览器", exact: true });
+  await firstOpen.click();
+  await page.locator(".account-desktop-screen").first().waitFor({ timeout: 6000 });
+  assert.deepEqual(created, [], "browsing before login does not create a Claude account");
+  assert.deepEqual(actions.splice(0), ["browser"]);
+  await accounts.click();
+  await accountPage.waitFor({ timeout: 4000 });
+  await firstOpen.click();
+  await page.locator(".account-desktop-screen").first().waitFor();
+  assert.deepEqual(actions, [], "an open browser should be focused without another launch");
   await addAccount(browserInstance.label);
 
   const pane = page.getByRole("region", { name: "#01 研发" });
@@ -150,6 +159,10 @@ try {
   await page.getByRole("region", { name: "#02 个人" }).waitFor();
   await dropdown.waitFor();
   assert.deepEqual(actions, ["browser-claude", "second-login"]);
+  await page.getByTitle("网络与隔离检查", { exact: true }).click({ timeout: 5000 });
+  await page.getByRole("button", { name: "在 Cage 中打开" }).first().click({ timeout: 5000 });
+  await checkBrowserArea(pane);
+  assert.deepEqual(publicLinks, ["https://ip.net.coffee/claude/"]);
   assert.equal(await createButtons.count(), 0);
   const centerX = async locator => {
     const box = await locator.boundingBox();
@@ -203,7 +216,7 @@ try {
   const bounds = await menu.boundingBox();
   assert(Math.abs(navBox.x - bounds.x) < 1 && Math.abs(navBox.width - bounds.width) < 1);
   assert.equal(await menu.getByRole("menuitem", { name: /重命名|删除实例|打开 claude/ }).count(), 0);
-  assert.equal(await menu.getByRole("menuitem", { name: "默认浏览器" }).count(), 1);
+  assert.equal(await menu.getByRole("menuitem", { name: "默认浏览器" }).count(), 0);
   if (process.env.BROWSER_MENU_CAPTURE) await page.screenshot({ animations: "disabled", path: process.env.BROWSER_MENU_CAPTURE, clip: { x: 0, y: 0, width: Math.ceil(navBox.x + navBox.width + 14), height: Math.ceil(bounds.y + bounds.height + 44) } });
 
   assert.deepEqual(await row.boundingBox(), rowBox);
@@ -264,7 +277,9 @@ try {
   assert.equal(await help.getByRole("button", { name: "取消授权" }).count(), 0);
   await help.getByRole("button", { name: "#02 个人" }).click({ timeout: 8000 });
   await checkBrowserArea(otherPane);
-  await trigger("#02 个人").press("Shift+F10");
+  // The pane can render while the catalog is still refreshing. A disabled
+  // button cannot take focus, so pressing Shift+F10 then targets the page.
+  await trigger("#02 个人").and(page.locator(":enabled")).press("Shift+F10");
   const secondMenu = page.getByRole("menu", { name: "#02 个人 的操作" });
   await secondMenu.waitFor();
   assert.equal(await secondMenu.getByRole("menuitem", { name: "取消授权" }).count(), 0,

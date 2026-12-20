@@ -75,24 +75,15 @@ func windowsUplinkAdapters(list []windowsAdapterInfo) map[uint32]windowsPhysical
 }
 
 func isHyperVVirtualEthernet(description string) bool {
-	const prefix = "Hyper-V Virtual Ethernet Adapter"
-	d := strings.TrimSpace(description)
-	if !strings.HasPrefix(d, prefix) {
-		return false
+	return windowsAdapterBase(strings.TrimSpace(description)) == "Hyper-V Virtual Ethernet Adapter"
+}
+
+func windowsAdapterBase(description string) string {
+	base, suffix, numbered := strings.Cut(description, " #")
+	if numbered && (suffix == "" || strings.Trim(suffix, "0123456789") != "") {
+		return ""
 	}
-	rest := d[len(prefix):]
-	if rest == "" {
-		return true
-	}
-	if !strings.HasPrefix(rest, " #") || len(rest) == 2 {
-		return false
-	}
-	for i := 2; i < len(rest); i++ {
-		if rest[i] < '0' || rest[i] > '9' {
-			return false
-		}
-	}
-	return true
+	return base
 }
 
 func validMAC(mac []byte) bool {

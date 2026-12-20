@@ -2,12 +2,14 @@ package reversesshfs
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/pkg/sftp"
@@ -54,6 +56,7 @@ const (
 // So every handle that a write goes through is checked by its normalized
 // name, in which the file system has replaced short names by long ones.
 type rootedSys struct {
+	stopWatch  func()
 	localPath  string
 	rootHandle windows.Handle
 	rootName   string // normalized path of the root, without the volume and a trailing separator
@@ -78,7 +81,62 @@ func openRootedSys(localPath string) (rootedSys, error) {
 }
 
 func (s rootedSys) close() error {
+	if s.stopWatch != nil {
+		s.stopWatch()
+	}
 	return windows.CloseHandle(s.rootHandle)
+}
+
+// os.OpenRoot on Windows denies FILE_SHARE_DELETE. Root.OpenRoot opens
+// relative to the existing handle with delete sharing. Both the read root
+// and the write handle are pinned before we release the initial handle.
+func (h *rootedHandlers) allowHostMoves(transport io.Closer) error {
+	root, err := h.root.OpenRoot(".")
+	if err != nil {
+		return err
+	}
+	h.root.Close()
+	h.root = root
+
+	// RemoveDirectory can leave an idle share pending deletion until the
+	// last handle closes. End only this transport and let Serve drain its
+	// requests and close both roots in the usual order.
+	stop, done := make(chan struct{}), make(chan struct{})
+	h.stopWatch = func() { close(stop); <-done }
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if h.deletePending() || !h.rootAtOriginalPath() {
+					_ = transport.Close()
+					return
+				}
+			}
+		}
+	}()
+	return nil
+}
+
+func (s rootedSys) rootAtOriginalPath() bool {
+	name, err := normalizedName(s.rootHandle)
+	return err == nil && strings.TrimSuffix(name, `\`) == s.rootName
+}
+
+func (s rootedSys) deletePending() bool {
+	// FILE_STANDARD_INFO uses one-byte BOOLEAN fields.
+	var info struct {
+		AllocationSize, EndOfFile int64
+		NumberOfLinks             uint32
+		DeletePending, Directory  byte
+		_                         [2]byte
+	}
+	err := windows.GetFileInformationByHandleEx(s.rootHandle, windows.FileStandardInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
+	return err == nil && info.DeletePending != 0
 }
 
 // slashPath returns the request path of the host path p.

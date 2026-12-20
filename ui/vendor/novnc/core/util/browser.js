@@ -74,7 +74,9 @@ export const hasScrollbarGutter = _hasScrollbarGutter;
 export let supportsWebCodecsH264Decode = false;
 
 async function _checkWebCodecsH264DecodeSupport() {
-    if (!('VideoDecoder' in window)) {
+    // A software-rendered WebKitGTK process may abort inside isConfigSupported.
+    // Skip negotiation before making the call. Other viewers keep normal detection.
+    if (window.cageNativeBridge?.allowVideoDecoderProbe === false || !('VideoDecoder' in window)) {
         return false;
     }
 

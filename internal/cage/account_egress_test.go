@@ -118,18 +118,20 @@ func TestLocationLookupOptionsFollowWorkbenchPreference(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		body string
-		want bool
+		want exitpolicy.LookupOptions
 	}{
-		{`{"reuse_claude_login":true}`, false},
-		{`{"location_ipinfo_fallback":false}`, false},
-		{`not json`, false},
-		{`{"location_ipinfo_fallback":true}`, true},
+		{`{"reuse_claude_login":true}`, exitpolicy.LookupOptions{}},
+		{`{"location_ipinfo_fallback":false}`, exitpolicy.LookupOptions{}},
+		{`not json`, exitpolicy.LookupOptions{}},
+		{`{"location_ipinfo_fallback":true}`, exitpolicy.LookupOptions{IPInfoFallback: true}},
+		{`{"location_ip2location_fallback":true}`, exitpolicy.LookupOptions{IP2LocationFallback: true}},
+		{`{"location_ipinfo_fallback":true,"location_ip2location_fallback":true}`, exitpolicy.LookupOptions{IPInfoFallback: true, IP2LocationFallback: true}},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, "workbench.json"), []byte(tc.body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := LocationLookupOptions(configPath).IPInfoFallback; got != tc.want {
-			t.Fatalf("%s: IPInfoFallback = %v, want %v", tc.body, got, tc.want)
+		if got := LocationLookupOptions(configPath); got != tc.want {
+			t.Fatalf("%s: providers = %v, want %v", tc.body, got, tc.want)
 		}
 	}
 }

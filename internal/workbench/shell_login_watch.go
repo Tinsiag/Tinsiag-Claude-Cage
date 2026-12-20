@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -55,7 +56,7 @@ func (s *Server) refreshShellLoginWatch() {
 	if !wanted {
 		return
 	}
-	ctx, finish, err := s.beginActivity(epoch)
+	ctx, finish, err := s.beginActivity(context.WithValue(epoch, accountEpochKey{}, epoch))
 	if err != nil {
 		return
 	}
@@ -92,14 +93,47 @@ func (s *Server) observeShellLogins(ctx, shells context.Context) {
 	}
 	stopInput := context.AfterFunc(shells, func() { _ = in.Close() })
 	defer stopInput()
-	defer cmd.Wait()
+	defer func() { _ = in.Close(); _ = cmd.Wait() }()
+	runs := make(map[int]*hostCLIUse)
+	defer func() {
+		for _, use := range runs {
+			s.releaseCLIProcess(use)
+		}
+	}()
+	encoder := json.NewEncoder(in)
 	scanner := bufio.NewScanner(out)
+	scanner.Buffer(nil, 2<<20)
 	for scanner.Scan() {
 		if ctx.Err() != nil {
 			return
 		}
 		if scanner.Text() == "changed" {
 			_, _, _ = s.inspectClaudeDefault(ctx, true)
+			continue
+		}
+		var req guestCLIRequest
+		if json.Unmarshal(scanner.Bytes(), &req) != nil || req.ID <= 0 {
+			continue
+		}
+		if req.Done {
+			if use := runs[req.ID]; use != nil {
+				delete(runs, req.ID)
+				s.finishGuestCLI(shells, use)
+			}
+			continue
+		}
+		reply := guestCLIReply{ID: req.ID}
+		call, cancel := context.WithTimeout(shells, 50*time.Second)
+		use, err := s.guestCLI(call, req, &reply)
+		cancel()
+		if err != nil {
+			reply = guestCLIReply{ID: req.ID, Error: err.Error()}
+		}
+		if use != nil {
+			runs[req.ID] = use
+		}
+		if encoder.Encode(reply) != nil {
+			return
 		}
 	}
 }

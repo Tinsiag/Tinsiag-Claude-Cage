@@ -87,11 +87,15 @@ type LookupOptions struct {
 	// exit IP after the five built-in providers have all failed. Its answer is
 	// used only at country level: region and city are left empty, so it can
 	// never bind or fail a state, province or city rule.
-	IPInfoFallback bool
+	IPInfoFallback bool `json:"location_ipinfo_fallback,omitempty"`
+	// IP2LocationFallback permits a separate, country-only lookup. The
+	// keyless response supplies a UTC offset rather than an IANA time zone.
+	IP2LocationFallback bool `json:"location_ip2location_fallback,omitempty"`
 }
 
 // IPInfoFallbackHost is the third party contacted when the opt-in fallback is on.
 const IPInfoFallbackHost = "ipinfo.io"
+const ip2LocationHost = "api.ip2location.io"
 
 // Lookup queries the default providers as needed for the measured address.
 // The caller supplies the shared proxy-only client, including for fallback.
@@ -112,24 +116,25 @@ const (
 	LocationUnavailable = "location_unavailable"
 )
 
+type locationProvider struct {
+	name, url      string
+	requireSuccess bool
+}
+
 // LookupWithOptions is Lookup with the user's opt-in fallbacks.
 func LookupWithOptions(ctx context.Context, client *http.Client, address net.IP, options LookupOptions) (Location, error) {
-	type provider struct {
-		name             string
-		url              string
-		requireSuccess   bool
-		countryFieldCode bool
-		countryOnly      bool
-	}
-	providers := []provider{
-		{"ipwho.is", "https://ipwho.is/" + address.String() + "?fields=success,ip,country,country_code,region,region_code,city,timezone.id,connection.asn,connection.org,connection.isp", true, false, false},
-		{"IP.SB", "https://api.ip.sb/geoip/" + address.String(), false, false, false},
-		{"ipwhois.app", "https://ipwhois.app/json/" + address.String(), true, false, false},
-		{"GeoJS", "https://get.geojs.io/v1/ip/geo/" + address.String() + ".json", false, false, false},
-		{"ipapi.co", "https://ipapi.co/" + address.String() + "/json/", false, false, false},
+	providers := []locationProvider{
+		{"ipwho.is", "https://ipwho.is/" + address.String() + "?fields=success,ip,country,country_code,region,region_code,city,timezone.id,connection.asn,connection.org,connection.isp", true},
+		{"IP.SB", "https://api.ip.sb/geoip/" + address.String(), false},
+		{"ipwhois.app", "https://ipwhois.app/json/" + address.String(), true},
+		{"GeoJS", "https://get.geojs.io/v1/ip/geo/" + address.String() + ".json", false},
+		{"ipapi.co", "https://ipapi.co/" + address.String() + "/json/", false},
 	}
 	if options.IPInfoFallback {
-		providers = append(providers, provider{IPInfoFallbackHost, "https://" + IPInfoFallbackHost + "/" + address.String() + "/json", false, true, true})
+		providers = append(providers, locationProvider{IPInfoFallbackHost, "https://" + IPInfoFallbackHost + "/" + address.String() + "/json", false})
+	}
+	if options.IP2LocationFallback {
+		providers = append(providers, locationProvider{ip2LocationHost, "https://" + ip2LocationHost + "/?ip=" + address.String(), false})
 	}
 	failures := make([]string, 0, len(providers))
 	var code string
@@ -137,17 +142,8 @@ func LookupWithOptions(ctx context.Context, client *http.Client, address net.IP,
 		if err := ctx.Err(); err != nil {
 			return Location{}, err
 		}
-		loc, err := queryLocation(ctx, client, provider.url, provider.requireSuccess, provider.countryFieldCode, address)
+		loc, err := queryLocation(ctx, client, provider, address)
 		if err == nil {
-			if loc.Network != nil {
-				loc.Network.Source = provider.name
-			}
-			if provider.countryOnly {
-				// Region and city spellings differ between providers; a
-				// country-level fallback must not bind or fail finer rules.
-				loc.Region, loc.RegionCode, loc.City = "", "", ""
-				loc.Network = nil
-			}
 			return loc, nil
 		}
 		// Do not blame a single cause when providers failed in different ways.
@@ -167,7 +163,7 @@ func LookupWithOptions(ctx context.Context, client *http.Client, address net.IP,
 	return Location{}, &LocationLookupError{Code: code, error: fmt.Errorf("已测得出口 IP，但位置查询均失败（%s）；请重试或切换节点。未使用直连回退", strings.Join(failures, "；"))}
 }
 
-func queryLocation(ctx context.Context, client *http.Client, endpoint string, requireSuccess, countryFieldCode bool, address net.IP) (Location, error) {
+func queryLocation(ctx context.Context, client *http.Client, provider locationProvider, address net.IP) (Location, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	var (
@@ -188,7 +184,7 @@ func queryLocation(ctx context.Context, client *http.Client, endpoint string, re
 			}
 		},
 	}
-	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodGet, provider.url, nil)
 	if err != nil {
 		return Location{}, errors.New("查询地址无效")
 	}
@@ -235,17 +231,29 @@ func queryLocation(ctx context.Context, client *http.Client, endpoint string, re
 	if json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&v) != nil ||
 		(v.Error != nil && *v.Error) ||
 		(v.Bogon != nil && *v.Bogon) ||
-		(requireSuccess && (v.Success == nil || !*v.Success)) ||
+		(provider.requireSuccess && (v.Success == nil || !*v.Success)) ||
 		net.ParseIP(v.IP) == nil || !net.ParseIP(v.IP).Equal(address) {
 		return Location{}, errors.New("响应无效或 IP 不匹配")
 	}
 	countryCode := v.CountryCode
-	if countryFieldCode {
+	if provider.name == IPInfoFallbackHost {
 		countryCode = v.Country
 	}
 	country := strings.ToUpper(strings.TrimSpace(countryCode))
 	if len(country) != 2 || country[0] < 'A' || country[0] > 'Z' || country[1] < 'A' || country[1] > 'Z' {
 		return Location{}, errors.New("缺少有效国家或地区")
+	}
+	loc := Location{IP: address.String(), Country: v.CountryName, CountryCode: country, CheckedAt: time.Now()}
+	if loc.Country == "" {
+		loc.Country = v.Country
+	}
+	if provider.name == ip2LocationHost {
+		// time_zone is an offset. Keep the configured time zone and
+		// leave state, city and network evidence unavailable.
+		if loc.Country == "" {
+			loc.Country = country
+		}
+		return loc, nil
 	}
 	// 同时兼容字符串时区（如 IP.SB/ipwhois.app/GeoJS/ipapi.co/ipinfo.io）与对象格式（ipwho.is 的 timezone.id）
 	var timezone string
@@ -263,15 +271,14 @@ func queryLocation(ctx context.Context, client *http.Client, endpoint string, re
 	if _, err = time.LoadLocation(timezone); err != nil {
 		return Location{}, errors.New("缺少有效时区")
 	}
-	// ipapi.co 的 country 字段为两位代码，完整国家名位于 country_name；
-	// ipinfo.io 仅返回两位国家代码，显示时回退为代码。
-	countryName := v.CountryName
-	if countryName == "" {
-		countryName = v.Country
+	loc.Timezone = timezone
+	if provider.name == IPInfoFallbackHost {
+		return loc, nil
 	}
-	return Location{
-		IP: address.String(), Country: countryName, CountryCode: country,
-		Region: v.Region, RegionCode: v.RegionCode, City: v.City, Timezone: timezone,
-		CheckedAt: time.Now(), Network: decodeNetwork(v.networkResponse, v.Connection),
-	}, nil
+	loc.Region, loc.RegionCode, loc.City = v.Region, v.RegionCode, v.City
+	loc.Network = decodeNetwork(v.networkResponse, v.Connection)
+	if loc.Network != nil {
+		loc.Network.Source = provider.name
+	}
+	return loc, nil
 }

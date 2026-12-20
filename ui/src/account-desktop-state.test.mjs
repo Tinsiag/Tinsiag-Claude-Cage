@@ -431,3 +431,17 @@ test("an account browser alone does not mark its reserved Desktop as running", (
   assert.deepEqual(items.map(item => [item.id, item.running]), [["one", false], ["two", true]]);
   assert.equal(browser.running, true);
 });
+
+test("interactive authorization needs the current request and the original live terminal", () => {
+  const pending = { id: "browser", session: "work", origin: "terminal", request: "new", generation: 4 };
+  const view = { desktopOpen: true, activeDesktopID: "browser" };
+  for (const kind of ["shell", "claude"]) {
+    const current = { id: "work", generation: 4, kind, login_return: "new" };
+    assert.equal(loginDestination(pending, [{ ...current, login_return: "previous" }], view), null);
+    assert.equal(loginDestination(pending, [current], view), "terminal:work");
+    for (const change of [{ closed: true }, { generation: 5 }, { paused: true }, { id: "other" }])
+      assert.equal(loginDestination(pending, [{ ...current, ...change }], view), "");
+    for (const change of [{ desktopOpen: false }, { activeDesktopID: "other" }, { settingsOpen: true }, { dialog: {} }])
+      assert.equal(loginDestination(pending, [current], { ...view, ...change }), "");
+  }
+});

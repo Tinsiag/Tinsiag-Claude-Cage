@@ -19,12 +19,15 @@ let archiveRequests = 0;
 let archived = 0;
 const dialog = page.getByRole("dialog", { name: "归档这段会话？", exact: true });
 const actions = title => page.getByRole("group", { name: `${title} 的操作`, exact: true, includeHidden: true });
+const archiveItem = page.getByRole("menuitem", { name: "归档", exact: true });
 const open = async title => {
   const row = page.locator(".sidebar-tab").filter({ has: actions(title) });
   await row.hover();
-  const trigger = actions(title).getByRole("button", { name: "归档", exact: true });
+  const trigger = actions(title).locator('[aria-haspopup="menu"]');
   await trigger.click();
+  await archiveItem.click();
   await dialog.waitFor();
+  await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
   return trigger;
 };
 try {
@@ -43,15 +46,17 @@ try {
   state.terminals = [{ id: "archive-live", kind: "claude", workspace,
     title: sessions[0].title, cli_session_id: sessions[0].id }];
   await page.getByRole("tab", { name: sessions[0].title, exact: true }).waitFor();
+  await page.getByRole("button", { name: "展开显示", exact: true }).click();
   await page.getByRole("button", { name: sessions.at(-1).title, exact: true }).waitFor();
   await mkdir(output, { recursive: true });
   // A user can click the visible action text as well as its icon. Locator
   // clicks on the icon alone hid the inert text beside the old buttons.
   const firstActions = actions(sessions[0].title);
   await page.locator(".sidebar-tab").filter({ has: firstActions }).hover();
-  await firstActions.getByRole("button", { name: "归档", exact: true }).hover();
+  await firstActions.locator('[aria-haspopup="menu"]').click();
+  await archiveItem.hover();
   await page.screenshot({ path: `${output}/${engine}-archive-label.png` });
-  await firstActions.getByRole("button", { name: "归档", exact: true }).click();
+  await archiveItem.click();
   await dialog.waitFor({ timeout: 2000 });
   await dialog.getByRole("button", { name: "取消", exact: true }).click();
   assert.equal(archived, 0, "action text bypassed archive confirmation");
@@ -69,7 +74,9 @@ try {
     assert.equal(archived, 0, "cancel archived a session");
     assert.equal(await trigger.evaluate(node => node === document.activeElement), true, "cancel did not restore trigger focus");
     await trigger.press("Enter");
+    await archiveItem.press("Enter");
     await dialog.waitFor();
+    await dialog.getByRole("button", { name: "关闭面板", exact: true }).focus();
     await page.keyboard.press("Shift+Tab");
     assert.equal(await dialog.getByRole("button", { name: "归档会话", exact: true }).evaluate(node => node === document.activeElement), true);
     await page.keyboard.press("Tab");
@@ -78,6 +85,7 @@ try {
     await dialog.waitFor({ state: "hidden" });
     assert.equal(await trigger.evaluate(node => node === document.activeElement), true);
     await trigger.press("Enter");
+    await archiveItem.press("Enter");
     await dialog.waitFor();
     await page.mouse.click(width - 20, 20);
     await dialog.waitFor({ state: "hidden" });
@@ -86,6 +94,7 @@ try {
   }
   // The last history row is at the bottom of a scrollable sidebar.
   const last = sessions.at(-1).title;
+  await page.locator(".sidebar-tab").filter({ has: actions(last) }).evaluate(row => row.scrollIntoView({ block: "end" }));
   const bottomTrigger = await open(last);
   const bottomAnchor = await bottomTrigger.boundingBox();
   const bottomBox = await dialog.boundingBox();

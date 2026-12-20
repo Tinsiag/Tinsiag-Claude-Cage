@@ -32,6 +32,12 @@ func TestNativeCatalogMatchesSourceKeys(t *testing.T) {
 		if len(messages) != len(reference) {
 			t.Errorf("%s has %d native messages, want %d", language, len(messages), len(reference))
 		}
+		// The About panel must name the browser used for account sessions.
+		// A translated value can still name the old browser after its key changes.
+		const credits = "基于 agent-vm、Lima、Firefox ESR、noVNC 与 xterm.js"
+		if line := messages[credits]; !strings.Contains(line, "Firefox ESR") {
+			t.Errorf("%s About credits do not identify Firefox ESR: %q", language, line)
+		}
 		for source, text := range messages {
 			if _, ok := reference[source]; !ok {
 				t.Errorf("%s has an unexpected native message %q", language, source)

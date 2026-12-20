@@ -28,6 +28,12 @@ func validDesktopInstance(id string) bool { return id == "default" || validClaud
 
 func (list claudeAccountList) validateDesktopBindings() error {
 	used := map[string]bool{}
+	if id := list.UnboundBrowser; id != "" {
+		if !validClaudeID(id) || list.find(id) != nil || id == list.PendingDesktop || id == list.PendingLogin {
+			return errors.New("未绑定的浏览器记录无效")
+		}
+		used[id] = true
+	}
 	if list.PendingDesktop != "" {
 		if !validClaudeID(list.PendingDesktop) {
 			return errors.New("待登录 Desktop 记录无效")
@@ -117,6 +123,10 @@ func (list *claudeAccountList) desktopOwner(id string) *claudeAccount {
 
 // Browser and Desktop may use the same display, but have independent registrations.
 func (list *claudeAccountList) displayOwner(id string) *claudeAccount {
+	// There is no Claude identity to schedule or show in account management.
+	if id != "" && id == list.UnboundBrowser {
+		return &claudeAccount{BrowserProfile: true, BrowserInstanceID: id, Label: "浏览器"}
+	}
 	if owner := list.desktopOwner(id); owner != nil {
 		return owner
 	}
@@ -175,6 +185,9 @@ func (list *claudeAccountList) renameDesktop(id, raw string) (desktopEntry, erro
 func (list *claudeAccountList) deleteDesktop(id string) bool {
 	if !list.hasDesktop(id) || list.desktopCount() <= 1 {
 		return false
+	}
+	if a := list.desktopOwner(id); a != nil && a.Rebind != nil {
+		a.Rebind.clearDesktop()
 	}
 	if id == "default" {
 		list.DefaultDesktopRemoved = true
@@ -362,13 +375,13 @@ func (s *Server) updateAccountDesktopMetadata(w http.ResponseWriter, r *http.Req
 	var entry desktopEntry
 	if input.Browser {
 		owner := list.displayOwner(id)
-		if owner == nil || owner.BrowserInstanceID != id || owner.BrowserRemoved {
+		if owner == nil || owner.ID == "" || owner.BrowserInstanceID != id || owner.BrowserRemoved {
 			http.NotFound(w, r)
 			return
 		}
 		label := strings.TrimSpace(*input.Label)
 		if !validClaudeLabel(label) {
-			http.Error(w, "请填写账号浏览器名称，最多 64 个字符，不能含控制字符", http.StatusBadRequest)
+			http.Error(w, "请填写浏览器名称，最多 64 个字符，不能含控制字符", http.StatusBadRequest)
 			return
 		}
 		owner.BrowserLabel = label
@@ -505,7 +518,12 @@ func (list *claudeAccountList) bindDesktop(id string, observation claudeGuestSna
 	if subject == "" || observation.Organization == "" {
 		return false, id, false
 	}
+	// A confirmed Code replacement pins even legacy/default displays. A
+	// delayed Desktop observation must not move the display to the old login.
 	if id == "default" && list.RestoredDefault != nil {
+		if a := list.find(list.RestoredDefault.AccountID); a != nil && a.Rebind != nil && a.subject() != subject {
+			return false, id, false
+		}
 		target := list.accountForDesktopLogin(list.bySubject(subject), observation)
 		if list.RestoredDefault.AccountID == target.ID {
 			return false, id, false
@@ -522,7 +540,7 @@ func (list *claudeAccountList) bindDesktop(id string, observation claudeGuestSna
 		}
 		return false, id, false
 	}
-	if owner != nil && owner.BrowserProfile && id != "default" {
+	if owner != nil && (owner.BrowserProfile && id != "default" || owner.Rebind != nil) {
 		if owner.Email == "" && list.bySubject(subject) == nil {
 			owner.Email, owner.Organization = observation.email(), strings.TrimSpace(observation.Organization)
 			owner.DesktopStatus, owner.CodeUnlinked = "ready", true
@@ -578,8 +596,7 @@ func (list *claudeAccountList) bindDesktop(id string, observation claudeGuestSna
 
 func (list *claudeAccountList) accountForDesktopLogin(target *claudeAccount, observation claudeGuestSnapshot) *claudeAccount {
 	if target == nil {
-		list.Accounts = append(list.Accounts, claudeAccount{ID: randomToken()[:24], Source: "managed", Status: "signed_out", CodeUnlinked: true, Label: observation.email(), Email: observation.email(), Organization: observation.Organization})
-		target = &list.Accounts[len(list.Accounts)-1]
+		target = list.addAccount(claudeAccount{ID: randomToken()[:24], Source: "managed", Status: "signed_out", CodeUnlinked: true, Label: observation.email(), Email: observation.email(), Organization: observation.Organization})
 	}
 	list.undismissDefault(observation.subject())
 	return target
@@ -670,6 +687,9 @@ func (s *Server) reconcileDesktops(ctx context.Context, observed map[string]desk
 			continue
 		}
 		changed, dest, restart := list.bindDesktop(id, *v.Identity)
+		if !restart && dest == id && s.importDesktopHistory(ctx, list.desktopOwner(id), id, v, changed) {
+			changed = true
+		}
 		if owner := list.desktopOwner(dest); owner != nil && validClaudeID(dest) && !owner.BrowserProfile {
 			owner.BrowserProfile, owner.BrowserInstanceID = true, dest
 			changed = true
@@ -695,13 +715,8 @@ func (s *Server) reconcileDesktops(ctx context.Context, observed map[string]desk
 		if err != nil {
 			return err
 		}
-		if restart && !observed[dest].Running && dest != "default" {
-			if err := s.changeAccountDesktop(ctx, dest, target, "start"); err != nil {
-				return err
-			}
-			observed[dest] = desktopObservation{Running: true}
-		} else if restart && dest == "default" && !observed[dest].Running {
-			if err := s.startClaudeDesktop(); err != nil {
+		if restart && !observed[dest].Running {
+			if err := s.startBoundDesktop(ctx, dest, target); err != nil {
 				return err
 			}
 			observed[dest] = desktopObservation{Running: true}
@@ -710,12 +725,66 @@ func (s *Server) reconcileDesktops(ctx context.Context, observed map[string]desk
 	return nil
 }
 
+func (s *Server) startBoundDesktop(ctx context.Context, id string, a claudeAccount) error {
+	if id == "default" {
+		return s.startClaudeDesktop()
+	}
+	return s.changeAccountDesktop(ctx, id, a, "start")
+}
+
 func (s *Server) stopDesktopInstance(ctx context.Context, id string) error {
 	if id == "default" {
 		_, err := s.guest(ctx, stopDefaultDesktop)
 		return err
 	}
 	return s.changeAccountDesktop(ctx, id, claudeAccount{}, "stop")
+}
+
+func (a *claudeAccount) needsHistoryReload(v desktopObservation) bool {
+	return a.Rebind != nil && a.Rebind.Imported > 0 && a.Rebind.ImportedGeneration == v.Generation &&
+		v.Running && !v.BrowserOnly && v.Identity != nil && v.Identity.LoggedIn && v.Identity.subject() == a.subject()
+}
+
+// Restart only the window which cached the old list. A delayed click after a
+// manual restart, sign-out or another replacement must leave the new one alone.
+func (s *Server) reopenImportedDesktop(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		ID         string `json:"id"`
+		AccountID  string `json:"account_id"`
+		Generation int    `json:"generation"`
+	}
+	if !readJSON(w, r, &input) {
+		return
+	}
+	if !validDesktopInstance(input.ID) || !validClaudeID(input.AccountID) || input.Generation <= 0 {
+		http.Error(w, errRebindChanged.Error(), http.StatusConflict)
+		return
+	}
+	s.launchRequest(w, r, "desktop-instance-reopen", func() error {
+		ctx := s.operationContext()
+		s.claudeAccounts.mu.Lock()
+		list, err := s.loadClaudeAccounts()
+		s.claudeAccounts.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		a := list.desktopOwner(input.ID)
+		if a == nil || a.ID != input.AccountID {
+			return errRebindChanged
+		}
+		observed, err := s.inspectDesktops(ctx)
+		if err != nil {
+			return err
+		}
+		v := observed[input.ID]
+		if input.Generation != v.Generation || !a.needsHistoryReload(v) {
+			return errRebindChanged
+		}
+		if err := s.stopDesktopInstance(ctx, input.ID); err != nil {
+			return err
+		}
+		return s.startBoundDesktop(ctx, input.ID, *a)
+	})
 }
 
 func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
@@ -750,14 +819,20 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 		e := list.desktopEntry(id)
 		e.Running = observed[id].Running
 		e.Generation = observed[id].Generation
+		if owner := list.desktopOwner(id); owner != nil && owner.needsHistoryReload(observed[id]) {
+			e.ImportedSessions = owner.Rebind.Imported
+		}
 		e.BrowserOnly = observed[id].BrowserOnly
+		if e.Running && e.BrowserOnly && validClaudeID(id) {
+			s.observeAccountBrowser(id, e.Generation)
+		}
 		instances = append(instances, e)
 	}
 	if list.hasDefaultDesktop() {
 		add("default")
 	}
 	for _, a := range list.Accounts {
-		e := desktopEntry{ID: a.ID, AccountID: a.ID, Number: a.Number, Label: a.Label, Running: observed[a.DesktopInstanceID].Running}
+		e := desktopEntry{ID: a.ID, AccountID: a.ID, Number: a.Number, Label: a.Label, Running: observed[a.DesktopInstanceID].Running, BrowserRemoved: a.BrowserRemoved}
 		accounts = append(accounts, e)
 		if a.hasBrowser() && a.BrowserInstanceID != a.DesktopInstanceID {
 			add(a.BrowserInstanceID)
@@ -765,6 +840,9 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 		if a.DesktopInstanceID != "" && a.DesktopInstanceID != "default" {
 			add(a.DesktopInstanceID)
 		}
+	}
+	if list.UnboundBrowser != "" {
+		add(list.UnboundBrowser)
 	}
 	if list.PendingDesktop != "" {
 		add(list.PendingDesktop)

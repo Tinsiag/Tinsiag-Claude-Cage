@@ -40,6 +40,15 @@ try {
       // Open file/editor from ... menu.
       await alphaRegion.getByRole("button", { name: "alpha 的操作", exact: true }).click();
       const actionMenu = page.getByRole("menu", { name: "alpha 的操作", exact: true });
+      const more = alphaRegion.locator(".project-more-button");
+      const checkMenu = async (menu, trigger) => {
+        await menu.waitFor();
+        const box = await menu.boundingBox();
+        const anchor = await trigger.boundingBox();
+        assert.ok(box.width <= 168 && Math.abs(box.x - anchor.x - anchor.width / 2) < 3 && box.y >= anchor.y + anchor.height - 1,
+          "compact menu must open below and to the right of the click");
+      };
+      await checkMenu(actionMenu, more);
       await actionMenu.getByRole("menuitem", { name: "打开文件", exact: true }).click();
       await page.getByRole("tab", { name: "文件 · alpha" }).waitFor();
       assert.equal(state.tabs.find(tab => tab.kind === "editor").workspace, projectA);
@@ -138,7 +147,8 @@ try {
       await removeDialog.getByRole("button", { name: "确认移除项目", exact: true }).click();
       await removeDialog.getByRole("alert").waitFor();
       await removeDialog.getByRole("button", { name: "取消", exact: true }).click();
-      await page.getByRole("button", { name: "打开浏览器", exact: true }).click();
+      await more.click();
+      await actionMenu.getByRole("menuitem", { name: "打开文件", exact: true }).click();
       await page.getByRole("button", { name: "关闭 文件 · alpha", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "关闭编辑器", exact: true }).click();
       // Window 1 sets alpha's colour, then Window 2 removes alpha: alpha's stored marker is cleared while beta's green survives.
@@ -168,6 +178,17 @@ try {
       await page.getByRole("tab", { name: "终端 1" }).waitFor();
       assert.equal(state.terminals[0].workspace, projectB);
       await checkHeader();
+      const newTerminal = betaRegion.getByRole("button", { name: "在 beta 新建终端" });
+      const firstTab = betaRegion.getByRole("tab", { name: "终端 1" });
+      const rowY = (await firstTab.boundingBox()).y;
+      await newTerminal.click();
+      await checkMenu(page.getByRole("menu", { name: "新建终端" }), newTerminal);
+      assert.equal((await firstTab.boundingBox()).y, rowY);
+      await page.getByRole("menuitem", { name: "Claude 终端" }).click();
+      await page.getByRole("combobox", { name: "启动账号" }).waitFor();
+      assert.equal((await firstTab.boundingBox()).y, rowY);
+      await page.keyboard.press("Escape");
+      assert.equal((await firstTab.boundingBox()).y, rowY);
       await page.getByRole("button", { name: "收起侧栏" }).click();
       await page.keyboard.press(`${modifier}+Shift+Enter`);
       await page.getByRole("menuitem", { name: "普通终端" }).click();

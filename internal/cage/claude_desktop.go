@@ -70,6 +70,10 @@ var desktopIdentity string
 //go:embed desktop-history.py
 var desktopHistory string
 
+// DesktopHistoryScript also runs on already-open displays, which can still
+// have an earlier helper installed when the controller is upgraded.
+func DesktopHistoryScript() string { return desktopHistory }
+
 //go:embed desktop-auth-browser.py
 var desktopAuthBrowser string
 
@@ -84,6 +88,10 @@ var tabManifest string
 
 //go:embed tab-extension/background.js
 var tabBackground string
+
+// Older displays with the fine-wheel marker still use 10% Firefox wheel
+// steps. Keep compensating when reconnecting until those displays close.
+const BrowserWheelDivisor = 10
 
 // Build the Debian system extension from the embedded files. Publish the
 // complete archive atomically; another account may be starting concurrently.
@@ -120,6 +128,7 @@ func AccountBrowserSupportScript() string {
 func guestOpenScript() string {
 	return "sudo tee /usr/local/lib/desktop-identity.py >/dev/null <<'DESKTOP_IDENTITY'\n" + desktopIdentity + "\nDESKTOP_IDENTITY\n" +
 		AccountBrowserSupportScript() +
+		"sudo tee /usr/local/libexec/claude-desktop-open >/dev/null <<'CAGE_CLAUDE_OPEN'\n" + claudeDesktopOpen + "\nCAGE_CLAUDE_OPEN\nsudo chmod 0755 /usr/local/libexec/claude-desktop-open\n" +
 		"sudo tee /usr/local/bin/.xdg-open.new >/dev/null <<'OPEN_URL'\n" + guestOpen + "\nOPEN_URL\n" +
 		// Replace the file in one step: earlier versions installed a link here.
 		"sudo chmod 0755 /usr/local/bin/.xdg-open.new\nsudo mv -f /usr/local/bin/.xdg-open.new /usr/local/bin/xdg-open\n" + `
@@ -161,9 +170,8 @@ func ClaudeDesktopProvisionScript() string {
 		"sudo install -d -m 0755 /etc/workbench\n" +
 		"sudo tee /usr/local/lib/desktop-history.py >/dev/null <<'DESKTOP_HISTORY'\n" + desktopHistory + "\nDESKTOP_HISTORY\n" +
 		"sudo tee /usr/local/libexec/claude-desktop-session >/dev/null <<'CAGE_CLAUDE_SESSION'\n" + claudeDesktopSession + "\nCAGE_CLAUDE_SESSION\n" +
-		"sudo tee /usr/local/libexec/claude-desktop-open >/dev/null <<'CAGE_CLAUDE_OPEN'\n" + claudeDesktopOpen + "\nCAGE_CLAUDE_OPEN\n" +
 		"sudo tee /usr/local/libexec/claude-desktop-start >/dev/null <<'CAGE_CLAUDE_START'\n" + claudeDesktopStart + "\nCAGE_CLAUDE_START\n" +
-		"sudo chmod 0755 /usr/local/libexec/claude-desktop-session /usr/local/libexec/claude-desktop-open /usr/local/libexec/claude-desktop-start\n" + guestOpenScript() + `
+		"sudo chmod 0755 /usr/local/libexec/claude-desktop-session /usr/local/libexec/claude-desktop-start\n" + guestOpenScript() + `
 printf 'cage-browser ALL=(cage) NOPASSWD: /usr/local/libexec/claude-desktop-open *\n' | sudo tee /etc/sudoers.d/claude-desktop-open >/dev/null
 sudo chmod 0440 /etc/sudoers.d/claude-desktop-open
 sudo tee /etc/workbench/desktop-openbox.xml >/dev/null <<'CAGE_CLAUDE_WINDOWS'

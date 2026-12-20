@@ -4,6 +4,7 @@ package reversesshfs
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -43,6 +44,11 @@ func openRootedSys(localPath string) (rootedSys, error) {
 func (s rootedSys) close() error {
 	return unix.Close(s.rootFD)
 }
+
+// Unix directory descriptors already permit rename and unlink. There is no
+// Windows delete-pending state to drain. Keep the existing pinned mount.
+func (*rootedHandlers) allowHostMoves(io.Closer) error { return nil }
+func (rootedSys) rootAtOriginalPath() bool             { return true }
 
 // slashPath returns the request path of the host path p.
 func slashPath(p string) string {

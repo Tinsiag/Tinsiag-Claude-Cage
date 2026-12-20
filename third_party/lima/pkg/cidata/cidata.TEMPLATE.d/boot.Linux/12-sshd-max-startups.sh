@@ -10,6 +10,27 @@
 
 set -eux
 
+# On VZ, systemd can accept SSH over VSOCK before sshd sees it. The
+# generator's 50 polls per 30s stall startup; 64 open connections also
+# leave no room for plugins when many project shares are kept open.
+# Keep both limits finite. Change only generator defaults for this boot,
+# leaving administrator settings and TCP-only guests alone.
+unit=/run/systemd/generator/sshd-vsock.socket
+dir=/run/systemd/system/sshd-vsock.socket.d
+if [ -f "$unit" ] && [ ! -e "$dir/00-connection-limits.conf" ] && command -v systemctl >/dev/null 2>&1 &&
+	status=$(systemctl show sshd-vsock.socket -p FragmentPath,PollLimitBurst,MaxConnections) &&
+	echo "$status" | grep -Fxq "FragmentPath=$unit"; then
+	limits=$(
+		if echo "$status" | grep -Fxq PollLimitBurst=50; then echo PollLimitBurst=256; fi
+		if echo "$status" | grep -Fxq MaxConnections=64; then echo MaxConnections=128; fi
+	)
+	if [ -n "$limits" ]; then
+		mkdir -p "$dir"
+		printf '[Socket]\n%s\n' "$limits" >"$dir/00-connection-limits.conf"
+		systemctl daemon-reload
+	fi
+fi
+
 [ -d /etc/ssh/sshd_config.d ] || exit 0
 
 conf=/etc/ssh/sshd_config.d/10-max-startups.conf

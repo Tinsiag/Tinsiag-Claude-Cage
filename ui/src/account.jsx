@@ -1,8 +1,10 @@
+import { menuAnchor, placeMenu } from "./anchored-menu.mjs";
 import React, {
   createContext,
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -558,10 +560,14 @@ export function AccountMenu({ onSettings, onConfirm, onStatus, busy }) {
   useEffect(() => {
     if (deviceNotice) { onStatus(deviceNotice); setDeviceNotice(""); }
   }, [deviceNotice]);
-  const [open, setOpen] = useState(false);
+  const [menu, setMenu] = useState(null);
   const root = useRef();
-  useEffect(() => {
-    if (!open) return;
+  useLayoutEffect(() => {
+    if (!menu) return;
+    const panel = root.current.querySelector(".account-menu");
+    const place = () => placeMenu(panel, menu);
+    place();
+    window.addEventListener("resize", place);
     root.current.querySelector('[role="menuitem"]').focus();
     const dismiss = (event) => {
       if (
@@ -569,18 +575,19 @@ export function AccountMenu({ onSettings, onConfirm, onStatus, busy }) {
         (event.type === "click" && !root.current?.contains(event.target))
       ) {
         if (event.key === "Escape") root.current?.querySelector(".account-trigger")?.focus();
-        setOpen(false);
+        setMenu(null);
       }
     };
     window.addEventListener("click", dismiss);
     window.addEventListener("keydown", dismiss);
     return () => {
+      window.removeEventListener("resize", place);
       window.removeEventListener("click", dismiss);
       window.removeEventListener("keydown", dismiss);
     };
-  }, [open]);
+  }, [menu]);
   const perform = async (action) => {
-    setOpen(false);
+    setMenu(null);
     if (
       action === "logout" &&
       !(await onConfirm({
@@ -601,9 +608,9 @@ export function AccountMenu({ onSettings, onConfirm, onStatus, busy }) {
       <button
         className="account-trigger"
         aria-label={tr("账户菜单，{0}", (account.username))}
-        aria-expanded={open}
+        aria-expanded={Boolean(menu)}
         aria-haspopup="menu"
-        onClick={() => setOpen(!open)}
+        onClick={event => setMenu(menu ? null : menuAnchor(event))}
       >
         <AccountAvatar account={account} />
         <span className="account-trigger-name">
@@ -612,7 +619,7 @@ export function AccountMenu({ onSettings, onConfirm, onStatus, busy }) {
         </span>
         <ChevronDown size={15} />
       </button>
-      {open && (
+      {menu && (
         <div className="account-menu" role="menu" aria-label={isRemoteClient() ? tr("云端账户菜单") : tr("本地账户菜单")}
           onKeyDown={(event) => {
             if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -626,14 +633,14 @@ export function AccountMenu({ onSettings, onConfirm, onStatus, busy }) {
           <button
             role="menuitem"
             onClick={() => {
-              setOpen(false);
+              setMenu(null);
               onSettings("account");
             }}
           >
             <Settings size={16} />
             {tr("设置")}
           </button>
-          {account.trusted_local ? <button role="menuitem" onClick={() => { setOpen(false); onSettings("account"); }}>
+          {account.trusted_local ? <button role="menuitem" onClick={() => { setMenu(null); onSettings("account"); }}>
             <LockKeyhole size={16} />{" " + tr("设置账户密码")}
           </button> : <>
           <div className="account-menu-divider" />

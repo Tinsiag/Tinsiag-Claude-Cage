@@ -5,11 +5,12 @@ let port;
 const requests = new Map();
 const failures = new Map();
 const histories = new Map();
-let timer;
+let timer, revision = 0;
 
 async function snapshot() {
-  const all = await tabs.query({});
-  const focused = await windows.getLastFocused();
+  const version = ++revision;
+  const [all, focused] = await Promise.all([tabs.query({}), windows.getLastFocused()]);
+  if (version !== revision) return;
   const current = all.find(t => t.active && t.windowId === focused.id);
   if (!current) return;
   const history = histories.get(current.id);
@@ -27,12 +28,15 @@ async function snapshot() {
   });
 }
 
+function refreshNow() {
+  clearTimeout(timer);
+  timer = null;
+  snapshot().catch(() => {}); // The last window may have just closed.
+}
+
 function refresh() {
-  if (timer) return;
-  timer = setTimeout(() => {
-    timer = null;
-    snapshot().catch(() => {}); // The last window may have just closed.
-  }, 40);
+  // Batch metadata changes, but never hold a switch behind a title update.
+  timer ??= setTimeout(refreshNow, 40);
 }
 
 // tabs.goBack/goForward perform the actual traversal. Firefox does not expose
@@ -88,10 +92,10 @@ tabs.onRemoved.addListener(id => {
   refresh();
 });
 tabs.onUpdated.addListener(refresh);
-tabs.onActivated.addListener(refresh);
+tabs.onActivated.addListener(refreshNow);
 tabs.onCreated.addListener(refresh);
 tabs.onMoved.addListener(refresh);
-windows.onFocusChanged.addListener(refresh);
+windows.onFocusChanged.addListener(refreshNow);
 
 // Firefox owns the profile's visits, including pages closed before this session.
 async function historyRequest({ mode, query, limit, startTime, endTime, url, range }) {
@@ -110,14 +114,15 @@ async function historyRequest({ mode, query, limit, startTime, endTime, url, ran
 
 async function command({ action, id, url }) {
   if (action === "new") return tabs.create(url ? { url } : {});
+  if (action === "select") {
+    const [selected, focused] = await Promise.all([
+      tabs.update(Number(id), { active: true }), windows.getLastFocused(),
+    ]);
+    if (selected.windowId !== focused.id) await windows.update(selected.windowId, { focused: true });
+    return;
+  }
   const tab = await tabs.get(Number(id));
   switch (action) {
-    case "select":
-      await tabs.update(tab.id, { active: true });
-      if (tab.windowId !== (await windows.getLastFocused()).id) {
-        await windows.update(tab.windowId, { focused: true });
-      }
-      break;
     case "close":
       if ((await tabs.query({})).length === 1) await tabs.create({});
       return tabs.remove(tab.id);
@@ -140,7 +145,7 @@ function connect() {
   channel.onMessage.addListener(async message => {
     if (message.ready) {
       connected = true;
-      refresh();
+      refreshNow();
       return;
     }
     try {
@@ -150,6 +155,7 @@ function connect() {
       }
       await command(message);
       channel.postMessage({ reply: message.seq });
+      if (message.action === "select") return; // Activation/focus events publish the result.
     } catch {
       channel.postMessage({ reply: message.seq, error: true });
     }

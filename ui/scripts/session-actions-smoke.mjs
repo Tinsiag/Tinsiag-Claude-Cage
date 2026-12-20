@@ -102,7 +102,8 @@ try {
   await dialog.waitFor({state:"hidden"});
   const desktopActions = page.getByRole("group",{name:"手机改名同步电脑 的操作"});
   await desktopActions.waitFor();
-  await desktopActions.getByRole("button",{name:"重命名",exact:true}).click();
+  await desktopActions.locator('[aria-haspopup="menu"]').click();
+  await page.getByRole("menuitem", { name: "重命名", exact: true }).click();
   await page.getByRole("textbox",{name:"标签名称"}).fill("电脑改名同步手机");
   await page.getByRole("button",{name:"保存名称",exact:true}).click();
   await phone.getByRole("button",{name:"电脑改名同步手机",exact:true}).waitFor();
@@ -131,7 +132,8 @@ try {
   await drawer.getByRole("button",{name:"另一段会话",exact:true}).click();
   await phone.getByRole("textbox",{name:"消息"}).waitFor();
   await page.getByRole("tab",{name:"另一段会话",exact:true}).hover();
-  await page.getByRole("group",{name:"另一段会话 的操作"}).getByRole("button",{name:"归档",exact:true}).click();
+  await page.getByRole("group",{name:"另一段会话 的操作"}).locator('[aria-haspopup="menu"]').click();
+  await page.getByRole("menuitem", { name: "归档", exact: true }).click();
   await page.getByRole("dialog",{name:"归档这段会话？"}).getByRole("button",{name:"归档会话"}).click();
   await drawer.waitFor();
   await drawer.getByText("暂无会话",{exact:true}).waitFor();

@@ -1,12 +1,15 @@
+import { SidebarActionMenu } from "./sidebar-action-menu";
+import { menuAnchor, placeMenu } from "./anchored-menu.mjs";
 import { shortcut } from "./platform.mjs";
 import { rememberDragRelease, reorderedTap } from "./reordered-tap.mjs";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   FileCode2,
   Archive,
   LoaderCircle,
   Monitor,
+  MoreHorizontal,
   ChevronDown,
   Globe2,
   Settings,
@@ -34,11 +37,39 @@ export function TabIcon({ kind, favicon, agent, accountNumber, size = 16 }) {
   return <Globe2 size={size} />;
 }
 
-function TerminalAction({ label, icon: Icon, disabled, onClick }) {
+function TerminalRowActions({ tab, title, pinned, busy, opening, onPin, onRename, onClose, onSessionAccount }) {
+  const tr = useTranslation();
+  const [menu, setMenu] = useState(null);
+  const id = React.useId();
+  const label = tr("{0} 的操作", title);
+  const PinIcon = pinned ? PinOff : Pin;
+  const archive = tab.cli_session_id && !tab.closed;
+  const canSwitch = tab.historySession?.account_id && !tab.sessionRunningElsewhere && onSessionAccount;
   return (
-    <button className="icon-button" aria-label={label} disabled={disabled} onClick={onClick}>
-      <Icon size={14} />
-    </button>
+    <div className="terminal-row-actions" role="group" aria-label={label}>
+      <button className="icon-button" disabled={busy} aria-label={pinned ? tr("取消置顶") : tr("置顶")}
+        onClick={() => onPin(tab.id)}>
+        <PinIcon size={14} />
+      </button>
+      <button className="icon-button" disabled={busy} aria-label={label} aria-haspopup="menu"
+        aria-expanded={Boolean(menu)} aria-controls={menu ? id : undefined}
+        onClick={event => setMenu(menu ? null : menuAnchor(event))}>
+        <MoreHorizontal size={15} />
+      </button>
+      {menu && <SidebarActionMenu id={id} menu={menu} label={label} onClose={() => setMenu(null)}>
+        {canSwitch && <button role="menuitem" disabled={busy || opening} onClick={() => onSessionAccount(tab.historySession)}>
+          <UsersRound size={15} />{tr("用其他账号继续")}
+        </button>}
+        <button role="menuitem" disabled={busy} onClick={() => onRename(tab)}>
+          <Pencil size={15} />{tr("重命名")}
+        </button>
+        <div className="menu-separator" role="separator" />
+        <button role="menuitem" className={archive ? undefined : "menu-item-danger"} disabled={busy}
+          onClick={() => onClose(tab, menu.anchor)}>
+          {archive ? <Archive size={15} /> : <X size={15} />}{archive ? tr("归档") : tr("关闭终端")}
+        </button>
+      </SidebarActionMenu>}
+    </div>
   );
 }
 
@@ -54,6 +85,7 @@ export function WorkspaceTabs({
   busy,
   ready,
   onSelect,
+  selectOnPress = false,
   onClose,
   onRename,
   onPin,
@@ -148,7 +180,7 @@ export function WorkspaceTabs({
   const startDrag = (event, tab) => {
     suppressClick.current = false;
     if (busy || (!ready && tab.kind !== "terminal") || event.button !== 0 ||
-        !event.isPrimary || event.target.closest(".tab-close, .terminal-row-actions, .session-owner")) return;
+        !event.isPrimary || event.target.closest(".tab-close, .terminal-row-actions, .session-owner, [role=menu]")) return;
     const button = event.target.closest("button");
     if (reorderedTap(event, button)) return;
     const items = [...list.current.querySelectorAll(":scope > [data-tab-id]")].map((node) => ({
@@ -163,6 +195,12 @@ export function WorkspaceTabs({
       items, group, order: items.map(item => item.id), moved: false,
     };
     (button || event.currentTarget).setPointerCapture(event.pointerId);
+    // Start the remote switch while the mouse is down. Keep touch scrolling,
+    // keyboard activation and context menus on their usual paths.
+    if (selectOnPress && button?.matches('[role="tab"]') && event.pointerType === "mouse" && !event.ctrlKey) {
+      suppressClick.current = true;
+      onSelect(tab.id);
+    }
   };
   const moveDrag = (event) => {
     const current = pointer.current;
@@ -219,17 +257,16 @@ export function WorkspaceTabs({
     event.preventDefault();
     if (!horizontal && !vertical) {
       event.currentTarget.focus();
-      event.currentTarget.parentElement.querySelector(".terminal-row-actions button:not(:disabled)")?.focus();
+      event.currentTarget.parentElement.querySelector('.terminal-row-actions [aria-haspopup="menu"]')?.click();
       return;
     }
     trigger.current = event.currentTarget;
-    const rect = event.currentTarget.getBoundingClientRect();
-    setMenu({
-      tab,
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - 224)),
-      top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 152)),
-    });
+    setMenu({ tab, ...menuAnchor(event) });
   };
+  const actionMenu = useRef(null);
+  useLayoutEffect(() => {
+    if (menu) placeMenu(actionMenu.current, menu);
+  }, [menu]);
   useEffect(() => {
     if (horizontal) return;
     list.current
@@ -259,7 +296,7 @@ export function WorkspaceTabs({
   }, [menu, allOpen]);
   const actions = menu && (
     <div className="menu workspace-tab-menu"
-      style={{ top: menu.top, left: menu.left }}
+      ref={actionMenu}
       role="menu" aria-label={tr("标签操作")}>
               <button
                 role="menuitem"
@@ -389,7 +426,7 @@ export function WorkspaceTabs({
                     return;
                   }
                   // F2 renames the focused sidebar row through the same handler
-                  // as its pencil. Only this row button listens, so terminals,
+                  // as its menu. Only this row button listens, so terminals,
                   // browser pages, editors and form fields keep their own F2.
                   if (event.key === "F2" && !horizontal && !vertical && !event.repeat &&
                       !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
@@ -449,15 +486,9 @@ export function WorkspaceTabs({
                   <X size={14} />
                 </button>
               ) : (
-                <div className="terminal-row-actions" role="group" aria-label={tr("{0} 的操作", (title))}>
-                  {tab.historySession && !runningElsewhere && onSessionAccount && tab.historySession.account_id && (
-                    <TerminalAction label={tr("用其他账号继续")} icon={UsersRound} disabled={busy || opening} onClick={() => onSessionAccount(tab.historySession)} />
-                  )}
-                  <TerminalAction label={saved[tab.id]?.pinned ? tr("取消置顶") : tr("置顶")}
-                    icon={saved[tab.id]?.pinned ? PinOff : Pin} disabled={busy} onClick={() => onPin(tab.id)} />
-                  <TerminalAction label={tr("重命名")} icon={Pencil} disabled={busy} onClick={() => onRename(tab)} />
-                  <TerminalAction label={tab.cli_session_id && !tab.closed ? tr("归档") : tr("关闭终端")} icon={tab.cli_session_id && !tab.closed ? Archive : X} disabled={busy} onClick={event => onClose(tab, event.currentTarget)} />
-                </div>
+                <TerminalRowActions tab={tab} title={title} pinned={saved[tab.id]?.pinned}
+                  busy={busy} opening={opening} onPin={onPin} onRename={onRename}
+                  onClose={onClose} onSessionAccount={onSessionAccount} />
               )}
             </div>
             {openError && <p id={errorID} className="sidebar-session-open-error" role="alert">{openError}</p>}

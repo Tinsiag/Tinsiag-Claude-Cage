@@ -354,6 +354,35 @@ func TestDesktopServicesAPTWaitsForLockAndReports(t *testing.T) {
 	}
 }
 
+// Chrome's postinst uses APT_CONFIG as a shell variable for the apt-config
+// executable. If inherited, it stays exported and apt-config parses its own
+// binary as configuration, leaving the repository in /google-chrome.sources.
+func TestGuestAPTLeavesVendorSourceDirectoryIntact(t *testing.T) {
+	skipGuestScriptOnWindows(t)
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"sudo": "exec \"$@\"",
+		"apt-get": `
+APT_CONFIG=$(command -v apt-config)
+"$APT_CONFIG" shell sources Dir::Etc::sourceparts/d
+`,
+		"apt-config": `
+test -z "${APT_CONFIG:-}" || exit 1
+echo "sources='/etc/apt/sources.list.d/'"
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", "-c", "set -euo pipefail\n"+APTFunctions+`CAGE_APT_CONFIG="$FIXTURE/apt.conf"
+cage_apt_get install -y google-chrome-stable`)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "FIXTURE="+dir, "APT_CONFIG=/dev/null")
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "/etc/apt/sources.list.d/") {
+		t.Fatalf("Chrome could not locate its APT sources directory: %v: %s", err, out)
+	}
+}
+
 func TestGuestAPTListsLockSharesDeadlineWithInstall(t *testing.T) {
 	skipGuestScriptOnWindows(t)
 	for _, tc := range []struct {

@@ -14,6 +14,9 @@ func TestBrowserPrivacyHTTPContract(t *testing.T) {
 	s := testServer(t)
 	s.ready = true
 	calls := 0
+	if w := request(s, "POST", "/api/browser/new", s.origin, `{"url":"https://example.test/","incognito":true}`, true); w.Code != 400 {
+		t.Fatal("private page silently opened in a persistent browser")
+	}
 	s.browserControl = browserClientForTest(t, s, browserTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
 		if r.Header.Get("Authorization") != "Bearer "+s.credentials.Token {
@@ -24,10 +27,6 @@ func TestBrowserPrivacyHTTPContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		switch r.URL.Path {
-		case "/new":
-			if !input.Incognito || input.URL != "https://example.test/" {
-				t.Fatalf("private flag lost: %+v", input)
-			}
 		case "/cookies":
 			if input.ID != "private-tab" || input.Scope != "site" || input.Query != "session" || input.Page != 2 || input.URL != "https://example.test/" {
 				t.Fatalf("cookie input lost: %+v", input)
@@ -45,7 +44,6 @@ func TestBrowserPrivacyHTTPContract(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Header: make(http.Header)}, nil
 	}))
 	for _, body := range []struct{ path, input string }{
-		{"new", `{"url":"https://example.test/","incognito":true}`},
 		{"cookies", `{"id":"private-tab","url":"https://example.test/","mode":"delete","scope":"site","query":"session","page":2,"cookieKey":"` + strings.Repeat("a", 64) + `"}`},
 		{"cookies", `{"id":"private-tab","url":"https://example.test/","mode":"delete-selected","scope":"site","query":"session","page":2,"cookieKeys":["` + strings.Repeat("a", 64) + `","` + strings.Repeat("b", 64) + `"]}`},
 	} {
@@ -54,7 +52,7 @@ func TestBrowserPrivacyHTTPContract(t *testing.T) {
 			t.Fatalf("%s: %d %s", body.path, response.Code, response.Body.String())
 		}
 	}
-	if calls != 3 {
+	if calls != 2 {
 		t.Fatalf("calls = %d", calls)
 	}
 	for _, input := range []string{
@@ -71,7 +69,7 @@ func TestBrowserPrivacyHTTPContract(t *testing.T) {
 			t.Fatalf("invalid input accepted: %s: %d", input, response.Code)
 		}
 	}
-	if calls != 3 {
+	if calls != 2 {
 		t.Fatal("invalid request reached guest")
 	}
 	response := request(s, "POST", "/api/browser/cookies", s.origin, `{"id":"tab","mode":"list","scope":"all"}`, false)
@@ -83,7 +81,7 @@ func TestBrowserPrivacyHTTPContract(t *testing.T) {
 	if response.Code != http.StatusLocked {
 		t.Fatalf("locked request: %d", response.Code)
 	}
-	if calls != 3 {
+	if calls != 2 {
 		t.Fatal("unauthorized request reached guest")
 	}
 }

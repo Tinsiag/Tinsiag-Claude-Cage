@@ -72,7 +72,8 @@ try {
   assert.equal(state.terminalConnections,1,"restored terminal did not connect");
   assert.equal(state.requests.filter(r => r.path === "/cli/sessions/" + id).length,0,"desktop fetched a history preview");
   await page.getByRole("tab",{name:"电脑保留的历史",exact:true}).hover();
-  await page.getByRole("group",{name:"电脑保留的历史 的操作"}).getByRole("button",{name:"归档",exact:true}).click();
+  await page.getByRole("group",{name:"电脑保留的历史 的操作"}).locator('[aria-haspopup="menu"]').click();
+  await page.getByRole("menuitem", { name: "归档", exact: true }).click();
   await page.getByRole("dialog",{name:"归档这段会话？"}).getByRole("button",{name:"归档会话",exact:true}).click();
   await page.getByRole("tab",{name:"电脑保留的历史",exact:true}).waitFor({state:"hidden"});
   assert.deepEqual(errors,[],"desktop archive");

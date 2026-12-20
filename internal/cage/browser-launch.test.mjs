@@ -66,3 +66,25 @@ test("only a matching account tab can acknowledge navigation before the response
   browser.receive({ id: sent[2].id, error: "no such frame" });
   await assert.rejects(reload, /no such frame/);
 });
+
+test("a native window switch selects its visible tab when Firefox reports focus late", async () => {
+  const browser = new Firefox();
+  const tabs = new Map([
+    ["private", { targetId: "private", windowId: "private-window" }],
+    ["first", { targetId: "first", windowId: "normal-window" }],
+    ["sibling", { targetId: "sibling", windowId: "normal-window" }],
+  ]);
+  // Openbox has switched windows. Firefox briefly has no active client
+  // window and does not emit another X11 focus change when it catches up.
+  let switching = true;
+  browser.request = async () => {
+    const clientWindows = [
+      { clientWindow: "private-window", active: false },
+      { clientWindow: "normal-window", active: !switching },
+    ];
+    switching = false;
+    return { clientWindows };
+  };
+  browser.evaluate = async id => id === "sibling";
+  assert.equal(await browser.focusedTab(tabs, "private"), "sibling");
+});

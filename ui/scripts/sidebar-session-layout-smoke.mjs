@@ -11,6 +11,7 @@ const workspace = state.settings.workspace;
 const titles = ["你好", "软件宣传视频制作", "这是一段用于检查窄侧栏省略显示的很长很长的会话标题"];
 const sessions = titles.map((title, index) => ({
   id: `layout-session-${index}`, workspace, title, pinned: index === 2,
+  account_id: index === 2 ? "example" : undefined,
   updated_at: "2026-11-07T08:00:00Z",
 }));
 const evidence = [];
@@ -46,10 +47,27 @@ try {
       assert.ok(row.titleRight <= row.right, `title overflow: ${row.title}`);
     }
     assert.ok(layout.find(row => row.title.startsWith("这是一段")).clipped, "long session title was not truncated");
+    const long = history.filter({ hasText: titles[2] });
+    await long.hover();
+    const actions = project.getByRole("group", { name: titles[2] + " 的操作" });
+    const titleBox = await long.locator("span").first().boundingBox();
+    const firstAction = await actions.getByRole("button").first().boundingBox();
+    assert.ok(titleBox.x + titleBox.width <= firstAction.x, "row actions overlap the session title");
+    assert.equal(await actions.getByRole("button").count(), 2);
+    const more = actions.locator('[aria-haspopup="menu"]');
+    const beforeMenu = await long.boundingBox();
+    await more.click();
+    const menu = page.getByRole("menu", { name: titles[2] + " 的操作" });
+    assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), ["用其他账号继续", "重命名", "归档"]);
+    assert.deepEqual(await long.boundingBox(), beforeMenu);
+    assert.ok((await menu.boundingBox()).x >= (await more.boundingBox()).x);
+    await page.keyboard.press("Escape");
+    assert.ok(await more.evaluate(node => node === document.activeElement));
     const short = project.getByRole("button", { name: "你好", exact: true });
     const before = await short.locator("svg").first().boundingBox();
     await short.hover();
-    await project.getByRole("group", { name: "你好 的操作", exact: true }).getByRole("button", { name: "重命名", exact: true }).waitFor();
+    const shortMore = project.getByRole("group", { name: "你好 的操作" }).locator('[aria-haspopup="menu"]');
+    await shortMore.waitFor();
     const after = await short.locator("svg").first().boundingBox();
     assert.ok(Math.abs(before.x - after.x) < 1, "hover shifted the session icon");
     await short.focus();
@@ -57,8 +75,8 @@ try {
       await page.keyboard.press("Tab");
       assert.equal(await page.locator(":focus").getAttribute("aria-label"), "置顶");
     }
-    const rename = project.getByRole("group", { name: "你好 的操作", exact: true }).getByRole("button", { name: "重命名", exact: true });
-    await rename.focus();
+    await shortMore.press("Enter");
+    assert.equal(await page.locator(":focus").textContent(), "重命名");
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("textbox", { name: "标签名称" }).waitFor();

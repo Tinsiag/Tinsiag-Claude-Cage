@@ -32,9 +32,7 @@ func ResourceAllocationPath(configPath string) string {
 }
 
 // AutomaticMemoryCapGiB bounds the memory an automatically sized VM may grow
-// to. The host share (half of host memory by default) stays the ceiling for a
-// manually chosen allocation, so a 64 GiB host no longer starts every VM with
-// a 32 GiB budget the guest rarely needs.
+// to, independently of the maximum a user can choose manually.
 const AutomaticMemoryCapGiB = 8
 
 const (
@@ -161,11 +159,12 @@ func (a ResourceAllocation) StartLimits(warn io.Writer) (int, int, error) {
 }
 
 func (a ResourceAllocation) Limits(m HostMemory) (memory, cpus int, err error) {
-	memory, cpus = ResourceLimits()
 	if a.Automatic {
+		memory, cpus = ResourceLimits()
 		return AutomaticMemoryGiB(memory, m), cpus, nil
 	}
-	if a.MemoryGiB < 2 || a.MemoryGiB > memory || a.CPUs < 1 {
+	memory, cpus = ManualResourceLimits()
+	if a.MemoryGiB < MinGuestMemoryGiB || a.MemoryGiB > memory || a.CPUs < 1 {
 		return 0, 0, fmt.Errorf("内存上限须为 2–%d GiB，CPU 须为 1–%d 个逻辑核心", memory, cpus)
 	}
 	// A value saved before this host's ceiling was lowered still starts the

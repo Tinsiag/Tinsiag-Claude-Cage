@@ -10,6 +10,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/docker/go-units"
 	"go.yaml.in/yaml/v3"
 )
@@ -84,8 +85,9 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 			allocationError = short.Error()
 		}
 	}
-	maxMemory, maxCPUs := cage.ResourceLimits()
-	recommendedMemory := cage.AutomaticMemoryGiB(maxMemory, sample)
+	maxMemory, maxCPUs := cage.ManualResourceLimits()
+	shareMemory, recommendedCPUs := cage.ResourceLimits()
+	recommendedMemory := cage.AutomaticMemoryGiB(shareMemory, sample)
 	maximum, configuredCPUs, configuredDiskBytes := s.configuredInstanceResources()
 	var observation *cage.ResourceStatus
 	status, err := cage.ReadResourceStatus(s.instanceDir())
@@ -130,9 +132,10 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		"running": running, "automatic": a.Automatic,
 		"memory_gib": memory, "cpus": cpus, "disk_gib": diskGiB,
 		"max_memory_gib": maxMemory, "max_cpus": maxCPUs,
+		"half_memory_gib": host.MemGiB() / 2, "half_cpus": host.CPUs() / 2,
 		"min_disk_gib": minDiskGiB, "max_disk_gib": maxDiskGiB,
 		"resource_error":           allocationError,
-		"recommended_memory_bytes": uint64(recommendedMemory) << 30, "recommended_cpus": maxCPUs,
+		"recommended_memory_bytes": uint64(recommendedMemory) << 30, "recommended_cpus": recommendedCPUs,
 		"recommended_disk_bytes":  uint64(cage.DefaultDiskGiB) << 30,
 		"configured_memory_bytes": maximum, "configured_cpus": configuredCPUs,
 		"configured_disk_bytes":     configuredDiskBytes,
@@ -161,7 +164,7 @@ func (s *Server) applyResources(w http.ResponseWriter, r *http.Request) {
 		}
 		// Limits lowers an older saved value to this host's ceiling; a
 		// value being saved now has to fit.
-		if _, maxCPUs := cage.ResourceLimits(); !input.Allocation.Automatic && input.Allocation.CPUs > maxCPUs {
+		if _, maxCPUs := cage.ManualResourceLimits(); !input.Allocation.Automatic && input.Allocation.CPUs > maxCPUs {
 			requestError(w, fmt.Errorf("CPU 须为 1–%d 个逻辑核心", maxCPUs))
 			return
 		}

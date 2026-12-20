@@ -141,7 +141,7 @@ func (m *terminalManager) ownsLoginRequest(owner *terminalSession, guest string,
 		if t != owner && sameProfile {
 			sibling = true
 		}
-		recent := sameProfile && !t.loginRequested.IsZero() && time.Since(t.loginRequested) < 15*time.Minute
+		recent := sameProfile && !t.loginRequested.IsZero() && time.Since(t.loginRequested) < terminalLoginLifetime
 		t.mu.Unlock()
 		if recent {
 			if t != owner {

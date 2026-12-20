@@ -58,6 +58,15 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	switch input.Action {
+	case "default":
+		err = s.setDefaultAccount(r.Context(), input.ID)
+	case "preview_rebind", "rebind":
+		var preview *claudeReplacement
+		preview, err = s.rebindClaudeAccount(r.Context(), input)
+		if err == nil && input.Action == "preview_rebind" {
+			jsonReply(w, preview)
+			return
+		}
 	case "join":
 		err = s.joinClaudeDefault(r.Context(), input.Identity)
 	case "cancel":
@@ -229,7 +238,7 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 		}
 		if !stopped {
 			if a.BrowserProfile {
-				return list, errors.New("请先关闭账号浏览器和 Desktop。")
+				return list, errors.New("请先关闭浏览器和 Desktop。")
 			}
 			return list, errors.New("请先关闭该账号的 Desktop，再撤销添加")
 		}
@@ -352,7 +361,7 @@ func (s *Server) deleteClaudeAccount(ctx context.Context, id string) (claudeAcco
 		}
 		if !stopped {
 			if a.BrowserProfile {
-				return list, errors.New("请先关闭账号浏览器和 Desktop。")
+				return list, errors.New("请先关闭浏览器和 Desktop。")
 			}
 			return list, errors.New("请先关闭该账号的 Desktop，再删除账号")
 		}
@@ -367,6 +376,9 @@ func (s *Server) deleteClaudeAccount(ctx context.Context, id string) (claudeAcco
 		list.RestoredDefault.AccountID = ""
 	}
 	list.Accounts = slices.DeleteFunc(list.Accounts, func(item claudeAccount) bool { return item.ID == id })
+	if len(list.Accounts) == 0 && list.DefaultAccount != "auto" {
+		list.DefaultAccount, list.DefaultFromLogin = "", false
+	}
 	if removed.Email != "" {
 		list.dismissDefault(claudeIdentityHash(removed.Email, removed.Organization))
 	}
@@ -629,6 +641,7 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 	m := &s.claudeAccounts
 	var err error
 	var notice, recoveredOwner string
+	var replacement *claudeReplacement
 	defer func() { m.finish(id, call, err) }()
 	epoch, unlocked := s.account.access()
 	if !unlocked {
@@ -709,7 +722,7 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 						}
 					}
 				} else {
-					list.Accounts = append(list.Accounts, claudeAccount{ID: id, Source: "managed", Label: reading.email(), ProxyNodeID: list.PendingProxyNode})
+					list.addAccount(claudeAccount{ID: id, Source: "managed", Label: reading.email(), ProxyNodeID: list.PendingProxyNode})
 					list.undismissDefault(reading.subject())
 					err = list.observe(id, reading, time.Now())
 					notice = "已保存 Claude 账号，可在创建实例时选择"
@@ -737,17 +750,27 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 					return
 				}
 			}
-		} else if a := list.find(id); a != nil && a.BrowserProfile {
+		} else if a := list.find(id); a != nil && (a.BrowserProfile || a.Source == "managed" && a.Email != "" && (finished || a.Status == "changed" || a.Rebind != nil)) {
 			err = list.observe(id, reading, time.Now())
 			switch a.Status {
 			case "ready":
 				a.CodeUnlinked = false
 				list.undismissDefault(reading.subject())
-				if finished {
+				if finished && a.BrowserProfile {
 					notice = "已将此浏览器配置绑定到 Claude 账号"
 				}
-			case "duplicate", "changed":
-				notice = errAccountBrowserIdentity.Error()
+			case "duplicate":
+				notice = errRebindDuplicate.Error()
+			case "changed":
+				// A verified Code login exists, but it is not eligible until confirmed.
+				a.CodeUnlinked = false
+				if finished {
+					var previewErr error
+					replacement, previewErr = list.replacement(a, reading)
+					if previewErr != nil {
+						notice = previewErr.Error()
+					}
+				}
 			}
 		} else if a := list.find(id); a != nil && reading.subject() != "" && (a.CodeUnlinked || a.Email != "" && claudeIdentityHash(a.Email, a.Organization) != reading.subject()) {
 			_, err = s.archiveCodeReading(ctx, &list, guestID, reading)
@@ -768,6 +791,9 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 		err = s.saveClaudeAccounts(list)
 		if err == nil && recoveredOwner != "" {
 			m.recoveredDraft, m.recoveredOwner = id, recoveredOwner
+		}
+		if err == nil && finished && (m.loginAccount == "" || m.loginAccount == id) {
+			m.replacement = replacement
 		}
 		if err == nil && notice != "" && (m.loginAccount == "" || m.loginAccount == id || (m.loginAccount == m.recoveredDraft && m.recoveredOwner == id)) {
 			m.loginNotice = notice

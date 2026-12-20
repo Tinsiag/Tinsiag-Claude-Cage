@@ -55,7 +55,7 @@ function fixture({ available = true, deferFiles = false, initial = { text: "host
         const deferred = deferFiles && value?.defer_files === true && typeof content.files === "string";
         reads.push(value?.defer_files === true ? "deferred" : "read");
         const snapshot = deferred ? { revision, files_pending: true, count: 1 } : { ...content, revision };
-        if (pauseRead) await pauseRead;
+        if (pauseRead) await (typeof pauseRead === "function" ? pauseRead() : pauseRead);
         return snapshot;
       }
       if (action === "clipboardSyncCancel") { nativeGeneration++; return; }
@@ -104,6 +104,69 @@ test("explicit sync rereads a superseded host snapshot and waits for the latest 
     f.acknowledge();
     await sync;
     assert.equal(finished, true);
+  } finally { f.controller.dispose(); }
+});
+
+test("a busy clipboard keeps the connection and never replaces copied text with an empty selection", async () => {
+  const f = fixture();
+  try {
+    await settle();
+    f.host({ busy: true });
+    await f.controller.poll();
+    assert.equal(f.socket.readyState, 1);
+    assert.deepEqual(f.notices, []);
+    f.controller.setVisible(false);
+    const reads = f.reads.length;
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(f.reads.length, reads);
+    f.controller.setVisible(true);
+    await settle();
+    const sync = f.controller.sync();
+    await settle();
+    f.host({ text: "unlocked" });
+    await sync;
+    assert.deepEqual(f.sent, [{ text: "host initial" }, { text: "unlocked" }]);
+    f.host({ text: "" });
+    await f.controller.sync();
+    assert.deepEqual(f.sent.at(-1), { text: "" }, "a real clear must still propagate");
+  } finally { f.controller.dispose(); }
+});
+
+test("an interrupted paste stops retrying a lock when its window is hidden", async () => {
+  const f = fixture();
+  try {
+    await settle();
+    f.host({ busy: true });
+    const sync = assert.rejects(f.controller.sync(), /剪贴板/);
+    await settle();
+    f.controller.setVisible(false);
+    const reads = f.reads.length;
+    await sync;
+    assert.equal(f.reads.length, reads);
+    assert.equal(f.socket.readyState, 1);
+    f.host({ text: "copied while hidden" });
+    f.controller.setVisible(true);
+    await settle();
+    assert.deepEqual(f.sent.at(-1), { text: "copied while hidden" });
+  } finally { f.controller.dispose(); }
+});
+
+test("a continuously replaced clipboard gives up without pasting a stale selection and can recover", async () => {
+  const f = fixture();
+  try {
+    await settle();
+    let changes = 0;
+    f.host({ text: "changing" });
+    f.readDelay(() => {
+      // Bound the producer too, so a regression cannot hang the test runner.
+      if (++changes <= 100) f.host({ text: String(changes) });
+    });
+    await assert.rejects(f.controller.sync(), /剪贴板/);
+    assert.deepEqual(f.sent, [{ text: "host initial" }]);
+    f.readDelay(null);
+    f.host({ text: "stable" });
+    await f.controller.sync();
+    assert.deepEqual(f.sent.at(-1), { text: "stable" });
   } finally { f.controller.dispose(); }
 });
 

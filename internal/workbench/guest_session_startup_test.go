@@ -153,7 +153,7 @@ func TestGuestSessionCloseDuringStartup(t *testing.T) {
 	cmd := <-started
 	// Wait for a real subprocess before closing. Cancelling between command
 	// construction and Start would not exercise process cleanup.
-	waitPeerFile(t, cmd, "started")
+	waitPeerFile(t, cmd.Dir, "started")
 	closed := make(chan struct{})
 	go func() {
 		var group sync.WaitGroup
@@ -179,10 +179,10 @@ func TestGuestSessionCloseDuringStartup(t *testing.T) {
 	}
 }
 
-func waitPeerFile(t *testing.T, cmd *exec.Cmd, name string) {
+func waitPeerFile(t *testing.T, dir, name string) {
 	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(cmd.Dir, name)); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -212,7 +212,7 @@ func TestGuestSessionStalledWriterHonorsDeadlines(t *testing.T) {
 		_, sent, err := session.runInput(ctx, t.Context(), command, "rpc", make([]byte, 1<<20), 64<<10)
 		large <- outcome{sent, err}
 	}()
-	waitPeerFile(t, cmd, "blocked")
+	waitPeerFile(t, cmd.Dir, "blocked")
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	begin := time.Now()
@@ -247,7 +247,7 @@ func TestGuestSessionCloseDuringWrite(t *testing.T) {
 		_, _, err := session.runInput(t.Context(), t.Context(), command, "rpc", make([]byte, 1<<20), 64<<10)
 		done <- err
 	}()
-	waitPeerFile(t, cmd, "blocked")
+	waitPeerFile(t, cmd.Dir, "blocked")
 	closed := make(chan struct{})
 	go func() { session.close(); close(closed) }()
 	deadline := time.After(1500 * time.Millisecond)

@@ -11,6 +11,37 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
+func TestLinuxManualTunnelUsesDeviceFlagsAndCurrentIndex(t *testing.T) {
+	root := t.TempDir()
+	iface := net.Interface{Name: "company", Index: 7, Flags: net.FlagPointToPoint}
+	dir := filepath.Join(root, iface.Name)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		flags, index string
+		want         bool
+	}{
+		{"0x1001", "7", true},
+		{"0x1002", "7", false}, // TAP
+		{"0x1001", "8", false}, // same name, different device
+		{"0x1003", "7", false},
+		{"", "7", false},
+	} {
+		for file, value := range map[string]string{"tun_flags": tc.flags, "ifindex": tc.index} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(value+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := linuxTunnelIdentity(root, iface) != ""; got != tc.want {
+			t.Errorf("%+v: got %v", tc, got)
+		}
+		if isPhysicalLink(root, iface.Name) {
+			t.Fatal("manual TUN leaked into automatic selection")
+		}
+	}
+}
+
 func TestLinuxPhysicalRouteSkipsTUNAndUsesLowestMetric(t *testing.T) {
 	const routes = `Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT
 tun0 00000000 00000000 0001 0 0 0 00000000 0 0 0

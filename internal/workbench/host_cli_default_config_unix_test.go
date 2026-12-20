@@ -4,7 +4,6 @@ package workbench
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -60,7 +59,8 @@ func TestCLIKeepsDefaultConfigAfterShellArchivesLogin(t *testing.T) {
 
 	// An explicit choice keeps the archived directory.
 	signedIn.Store(true)
-	if err = os.WriteFile(filepath.Join(s.profile, "host-cli-account.json"), []byte(`{"id":"`+account.ID+`"}`), 0o600); err != nil {
+	epoch, _ := s.account.access()
+	if err = s.setDefaultAccount(context.WithValue(t.Context(), accountEpochKey{}, epoch), account.ID); err != nil {
 		t.Fatal(err)
 	}
 	got, err = s.cliDefaultAccount(context.Background(), filepath.Join(s.profile, "project"))

@@ -46,7 +46,7 @@ export function IconHints() {
       hint.textContent = "";
     }
     function show(element) {
-      if (!element?.isConnected) { hide(); return; }
+      if (!element?.isConnected || element.matches('[aria-haspopup="menu"][aria-expanded="true"]')) { hide(); return; }
       if (current === element) return;
       hide();
       current = element;

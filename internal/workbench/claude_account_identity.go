@@ -73,8 +73,8 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 		return empty, errors.New("尚未确认 Claude 账号身份")
 	}
 	dest := list.bySubject(subject)
-	if dest != nil && dest.BrowserProfile && dest.CodeUnlinked && guest != dest.guestID() {
-		return empty, errors.New("请在此账号浏览器中授权 Code，以保留独立登录资料")
+	if dest != nil && dest.BrowserProfile && dest.CodeUnlinked && guest != dest.guestID() && !(guest == "default" && dest.canLinkDefaultCode()) {
+		return empty, errors.New("请在此浏览器中授权 Code，以保留独立登录资料")
 	}
 	if guest == "default" {
 		if err := s.archiveDefaultIfAvailable(ctx, list, reading, now, true); err != nil {
@@ -120,11 +120,10 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 			if list.find(id) != nil {
 				id = randomToken()[:24]
 			}
-			list.Accounts = append(list.Accounts, claudeAccount{ID: id, Source: "managed", Label: reading.email(), ProfileID: guest})
-			dest = &list.Accounts[len(list.Accounts)-1]
+			dest = list.addAccount(claudeAccount{ID: id, Source: "managed", Label: reading.email(), ProfileID: guest})
 		}
 		if dest.Email == "" || dest.CodeUnlinked || dest.Source == "default" {
-			dest.Source, dest.ProfileID, dest.CodeUnlinked = "managed", guest, false
+			dest.Source, dest.ProfileID, dest.CodeUnlinked, dest.ArchivedCode = "managed", guest, false, false
 		}
 		if dest.guestID() != guest && dest.Status != "ready" {
 			recovered, err := s.recoverClaudeLogin(ctx, dest.ID, dest.guestID(), guest, subject)
@@ -152,12 +151,19 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 	return claudeSelection{ID: dest.ID, GuestID: dest.guestID(), Subject: subject}, nil
 }
 
+// A verified reading for the same subscription can link Code to the original
+// Desktop even after that Desktop has inherited the first Firefox display.
+// A numbered Desktop still requires authorization in its own profile.
+func (a claudeAccount) canLinkDefaultCode() bool {
+	return a.CodeUnlinked && (!a.BrowserProfile || a.DesktopInstanceID == "default" && a.ProfileID == "" && !a.BrowserRemoved)
+}
+
 func (list *claudeAccountList) observeDefault(reading claudeGuestSnapshot, now time.Time) error {
 	if subject := reading.subject(); subject != "" && !slices.Contains(list.DismissedDefaults, subject) {
 		a := list.bySubject(subject)
 		if a == nil {
-			list.Accounts = append(list.Accounts, claudeAccount{ID: randomToken()[:24], Label: reading.email(), Source: "default"})
-		} else if a.CodeUnlinked && !a.BrowserProfile {
+			list.addAccount(claudeAccount{ID: randomToken()[:24], Label: reading.email(), Source: "default"})
+		} else if a.canLinkDefaultCode() {
 			a.Source, a.ProfileID, a.CodeUnlinked = "default", "", false
 		}
 	}
@@ -189,7 +195,7 @@ func (s *Server) archiveDefaultIfAvailable(ctx context.Context, list *claudeAcco
 	subject := reading.subject()
 	dismissed := subject != "" && slices.Contains(list.DismissedDefaults, subject)
 	previous := list.bySubject(subject)
-	archive := subject != "" && !dismissed && (previous == nil || previous.CodeUnlinked && !previous.BrowserProfile || retry && previous.Source == "default")
+	archive := subject != "" && !dismissed && (previous == nil || previous.canLinkDefaultCode() || retry && previous.Source == "default")
 	if err := list.observeDefault(reading, now); err != nil {
 		return err
 	}
@@ -203,7 +209,7 @@ func (s *Server) archiveDefaultIfAvailable(ctx context.Context, list *claudeAcco
 		return ctx.Err()
 	}
 	if err == nil && recovered.subject() == subject {
-		a.Source, a.ProfileID = "managed", target
+		a.Source, a.ProfileID, a.ArchivedCode = "managed", target, true
 	}
 	return nil
 }

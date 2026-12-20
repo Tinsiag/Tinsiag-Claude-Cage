@@ -1,6 +1,7 @@
 package cage
 
 import (
+	"cmp"
 	"context"
 	"net"
 	"net/http"
@@ -51,6 +52,7 @@ func TestExitProbeErrorsMeetTheMonitorRetryContract(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		services func(*testing.T, *diagnostics.Store) ([]exitProbeService, string)
+		timeout  time.Duration
 		code     string
 		retry    bool
 	}{
@@ -64,14 +66,14 @@ func TestExitProbeErrorsMeetTheMonitorRetryContract(t *testing.T) {
 			dialFailureRecord(managedproxy.DialStageHandshake, "rejected", ""),
 			dialFailureRecord(managedproxy.DialStageHandshake, "timeout", ""),
 		), code: "node.handshake.timeout"},
-		{name: "target certificate refused", services: func(t *testing.T, _ *diagnostics.Store) ([]exitProbeService, string) {
+		{name: "target certificate refused", timeout: 2 * time.Second, services: func(t *testing.T, _ *diagnostics.Store) ([]exitProbeService, string) {
 			untrusted := httptest.NewTLSServer(http.NotFoundHandler())
 			t.Cleanup(untrusted.Close)
 			reachable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 			t.Cleanup(reachable.Close)
 			return []exitProbeService{{id: "a", name: "主检测服务", endpoint: untrusted.URL}}, reachable.URL
 		}},
-		{name: "node closed the stream", services: func(t *testing.T, _ *diagnostics.Store) ([]exitProbeService, string) {
+		{name: "node closed the stream", timeout: 2 * time.Second, services: func(t *testing.T, _ *diagnostics.Store) ([]exitProbeService, string) {
 			return closingServices(t)
 		}, code: "node.forward.closed"},
 	} {
@@ -79,7 +81,10 @@ func TestExitProbeErrorsMeetTheMonitorRetryContract(t *testing.T) {
 			store := useDiagnosticStore(t)
 			services, reachability := tc.services(t, store)
 			ctx := context.WithValue(context.Background(), selectedRouteProbe{}, true)
-			ip, err := probeExitIPServices(ctx, &http.Client{Timeout: 150 * time.Millisecond}, services, time.Minute, reachability)
+			// Only the stalling services need a short deadline. A slow local
+			// handshake or follow-up request must still report its actual result.
+			client := &http.Client{Timeout: cmp.Or(tc.timeout, 150*time.Millisecond)}
+			ip, err := probeExitIPServices(ctx, client, services, time.Minute, reachability)
 			if ip != "" || err == nil || usererror.Code(err) != tc.code {
 				t.Fatalf("ip=%q code=%q err=%v, want code %q", ip, usererror.Code(err), err, tc.code)
 			}

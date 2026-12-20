@@ -81,6 +81,7 @@ type ClaudeSchedulingUpdate struct {
 }
 
 type ClaudeAccountInput struct {
+	ImportDesktopHistory    bool                   `json:"import_desktop_history,omitempty"`
 	ProxyNodeID             *string                `json:"proxy_node_id,omitempty"`
 	DesktopDedicatedNetwork *bool                  `json:"desktop_dedicated_network,omitempty"`
 	Action                  string                 `json:"action"`

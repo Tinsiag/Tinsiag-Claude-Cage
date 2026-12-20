@@ -26,6 +26,103 @@ class FileBrokerTests(unittest.TestCase):
         self.delivered = []
         self.broker = files.Broker(self.temp.name, lambda request, paths: self.delivered.append((request, paths)))
 
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX") and os.name == "posix", "Debian desktop sessions use Unix sockets")
+    def test_standalone_browser_returns_login_to_the_original_desktop(self):
+        # Use the real MIME entries, controller delivery and session socket.
+        # Only the final application and Firefox's tab receiver are fixtures.
+        # macOS can give us a TMPDIR longer than the Unix socket path limit.
+        temp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        source = Path(__file__).resolve().parent
+        session = root / "desktop-session"
+        session.mkdir()
+        pid = session / "app-pid"
+        pid.write_text("1234\n")
+        sock = session / "files.sock"
+        server = files.FileServer(str(sock), files.Handler)
+        server.broker = self.broker
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        handler = root / "desktop-files"
+        callback = "claude://login/google-auth?code=private-test-value"
+        opener = root / "xdg-open"
+        opener.write_text('#!/bin/sh\ntest "$1" = --stdin || exit 1\ncat > "$XDG_RUNTIME_DIR/received"\n')
+        opener.chmod(0o700)
+        handler.write_text((source / "desktop-files.py").read_text().replace("/run/", str(root) + "/"))
+        browser = root / "browser.py"
+        browser.write_text((source / "desktop-auth-browser.py").read_text().replace('"/run"', repr(str(root))))
+        script = (source.parent / "workbench/linux-account-desktop.sh").read_text()
+        start = script.rindex("\n", 0, script.index("<<'MIME_ENTRIES'"))
+        entries = script[start:script.index("\nMIME_ENTRIES\n")] + "\nMIME_ENTRIES\n"
+
+        def command(instance, action):
+            home = root / instance / "home"
+            apps = home / ".local/share/applications"
+            apps.mkdir(parents=True)
+            (home / ".config").mkdir()
+            subprocess.run(["bash", "-se"], input=entries, text=True, check=True,
+                           env=dict(os.environ, HOME=str(home), base=str(home.parent), action=action))
+            line = next(line[5:] for line in (apps / "com.anthropic.Claude.desktop").read_text().splitlines()
+                        if line.startswith("Exec="))
+            return shlex.split(line)
+
+        instance = "a" * 24
+        self.assertEqual(command("b" * 24, "start"), ["/usr/bin/claude-desktop", "--user-data-dir=" + str(root / ("b" * 24) / "data"), "%u"])
+        args = command(instance, "browser")
+        self.assertNotIn("/usr/bin/claude-desktop", args)
+        self.assertEqual(args[-1], "%u")
+        self.assertEqual(args[0], "/usr/local/libexec/desktop-files")
+        runtime = root / ("desktop-" + instance)
+        runtime.mkdir()
+        (runtime / "browser-only").touch()
+        received = session / "received"
+
+        def respond(ok, sender=runtime):
+            reply = subprocess.run([sys.executable, str(handler), *args[1:-1], callback],
+                                   env=dict(os.environ, XDG_RUNTIME_DIR=str(sender)), capture_output=True, timeout=10)
+            self.assertNotIn(b"private-test-value", reply.stdout + reply.stderr)
+            self.assertEqual(reply.returncode == 0, ok, reply.stderr)
+            if ok:
+                self.assertEqual(received.read_text(), callback)
+                received.unlink()
+            else:
+                self.assertFalse(received.exists())
+
+        def login(accepted=True, url=b"https://claude.ai/login/popup-google-auth"):
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(str(runtime / "account-browser.sock"))
+                listener.listen()
+                listener.settimeout(4)
+                with subprocess.Popen([sys.executable, str(browser), "--account-id", instance, "--desktop-pid", "1234", "--stdin"], stdin=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                    child.stdin.write(url)
+                    child.stdin.close()
+                    with listener.accept()[0] as conn:
+                        # Like the browser, wait for the sender's SHUT_WR before replying.
+                        conn.settimeout(4)
+                        with conn.makefile("rb") as incoming:
+                            self.assertEqual(incoming.read(8192), url)
+                        conn.sendall(b"1" if accepted else b"0")
+                    self.assertEqual(child.wait(timeout=5) == 0, accepted)
+            (runtime / "account-browser.sock").unlink()
+
+        with patch.object(files, "DEFAULT_DESKTOP", session), patch.object(files, "URL_OPENER", str(opener)), \
+                patch.dict(os.environ, XDG_RUNTIME_DIR=str(session)):
+            respond(False)
+            login()
+            respond(False, root / ("desktop-" + "c" * 24))
+            respond(True)
+            respond(False)
+            # Desktop rewrites the Code reauthorization page before xdg-open.
+            login(url=b"https://claude.com/cai/login/app-google-auth")
+            respond(True)
+            login(accepted=False)
+            respond(False)
+            login()
+            pid.write_text("5678\n")
+            respond(False)
+
     def test_original_bytes_names_and_lazy_reads(self):
         key = self.broker.start('chooser', multiple=True)['id']
         for name, data in [('视频 #+%.mp4', bytes(range(256)) * 32768), ('空文档.txt', b'')]:

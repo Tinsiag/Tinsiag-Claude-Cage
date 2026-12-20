@@ -88,6 +88,49 @@ WebMessageReplyTests.Run();
 NativeInputTests.Run();
 TrayMenuTests.Run();
 await SingleInstanceTests.Run();
+// Exercise the production reader without touching the machine's clipboard.
+{
+    var caller = Environment.CurrentManagedThreadId;
+    var locked = await SharedClipboard.ReadContent(() =>
+    {
+        if (Environment.CurrentManagedThreadId == caller || Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
+            throw new Exception("Clipboard wait did not leave the caller for a dedicated STA");
+        throw new System.Runtime.InteropServices.ExternalException("locked", unchecked((int)0x800401D0));
+    }, CancellationToken.None);
+    if (locked != null) throw new Exception("Busy clipboard was treated as a clear");
+    var empty = await SharedClipboard.ReadContent(() => new DataObject(), CancellationToken.None);
+    if (empty?.Text != "") throw new Exception("Empty clipboard was treated as busy");
+    foreach (var value in new[] { "A\tB\r\n1\t2", "" })
+    {
+        using var preview = new System.Drawing.Bitmap(2, 2);
+        var cells = await SharedClipboard.ReadContent(() =>
+        {
+            var data = new DataObject();
+            data.SetImage(preview);
+            data.SetData("Biff12", false, new MemoryStream());
+            data.SetData(DataFormats.UnicodeText, false, value);
+            return data;
+        }, CancellationToken.None);
+        if (cells?.Text != value || cells.Png != null) throw new Exception("Cell preview replaced its text");
+    }
+    var photo = await SharedClipboard.ReadContent(() =>
+    {
+        var data = new DataObject();
+        data.SetImage(new System.Drawing.Bitmap(2, 2));
+        data.SetText("https://example.invalid/");
+        return data;
+    }, CancellationToken.None, digest: true);
+    if (photo?.Png == null || photo.Digest == null || photo.Text != null) throw new Exception("Image lost priority over its URL");
+    var files = await SharedClipboard.ReadContent(() =>
+    {
+        var data = new DataObject();
+        data.SetData(DataFormats.FileDrop, false, new[] { @"C:\example.png" });
+        data.SetText("example");
+        return data;
+    }, CancellationToken.None);
+    if (files?.Files is not [@"C:\example.png"]) throw new Exception("File selection lost priority over text");
+    Console.WriteLine("Clipboard reader: busy vs clear, spreadsheet cells, bitmap and file precedence passed.");
+}
 // Use an in-memory data object to leave the developer's clipboard intact.
 using (var preview = new System.Drawing.Bitmap(2, 2))
 {

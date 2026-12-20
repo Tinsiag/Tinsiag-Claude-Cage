@@ -24,7 +24,7 @@ import { desktopInputChannel } from "./desktop-input-channel.mjs";
 import { installRemoteInput } from "./remote-input";
 import { guestKeys } from "./guest-keys.mjs";
 import { followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
-import { clientStorageKey, runtimeSocketURL } from "./client-context.mjs";
+import { clientStorageKey, isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
 import { translate, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import {
@@ -108,6 +108,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   const [pending, setPending] = useState("");
   const lock = useRef(false);
   const generation = useRef(0);
+  const loading = useRef(null);
   const catalogRef = useRef(catalog);
   catalogRef.current = catalog;
   const panesRef = useRef(panes);
@@ -123,8 +124,10 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   onDefaultRemovedRef.current = onDefaultRemoved;
   const refresh = useCallback(async (background = false, silent = false) => {
     const g = ++generation.current;
+    const request = api("/desktop-instances");
+    loading.current = request;
     try {
-      const next = await api("/desktop-instances");
+      const next = await request;
       if (next.instances) next.instances = next.instances.map(item => accountInstance(item, next.accounts));
       // A newer request owns the rendered list, but the caller may still
       // need this response to focus a specific authorized instance.
@@ -146,8 +149,21 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
       return next;
     } catch (e) {
       if (g === generation.current && !silent && !(background && e.status === 409)) notifyRef.current(e.message);
+    } finally {
+      if (loading.current === request) loading.current = null;
     }
   }, []);
+  // A click during startup can join the preload. Mutations always refresh
+  // from the server, even when the first read hasn't finished.
+  const getCatalog = async () => {
+    if (catalogRef.current) return catalogRef.current;
+    if (!loading.current) return refresh();
+    try {
+      return await loading.current;
+    } catch (error) {
+      notifyRef.current(error.message);
+    }
+  };
   // Guest login and window lifecycle events advance the revision in the
   // normal workbench status response. Idle panes need no extra SSH polling.
   useEffect(() => {
@@ -178,7 +194,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         !(await confirm({
           title: translate("关闭 {0}？", title(hideNames ? anonymousDesktop(account, translate) : account)),
           privateTitle: translate("关闭 {0}？", title(anonymousDesktop(account, translate))),
-          body: translate(account.browser_profile ? "关闭前请先保存该账号浏览器和 Desktop 中的工作。" : "请先保存这个 Desktop 中的工作。"),
+          body: translate(account.browser_profile ? "关闭前请先保存该浏览器和 Desktop 中的工作。" : "请先保存这个 Desktop 中的工作。"),
           confirm: translate("关闭实例"),
           anchor,
         }))
@@ -186,7 +202,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         return;
       setPending(account.id);
       if (unassigned) {
-        const registered = await api("/claude-account-browsers", { account_id: account.id });
+        const registered = await api("/claude-account-browsers", account.id ? { account_id: account.id } : {});
         account = accountInstance(registered, catalogRef.current?.accounts);
         setPending(account.id);
       }
@@ -289,6 +305,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
     selectBrowser,
     act,
     restoreDefault,
+    getCatalog,
     refresh,
     hidePane: (id) => setPanes((old) => removeDesktopPane(old, id)),
     clear: () => setPanes([]),
@@ -471,7 +488,7 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
 // DesktopPane shows one Desktop instance's display. A plugin's desktop
 // application uses it too, with its own address and labels.
 export function DesktopPane({
-  account, browserHome, desktopRequest, finishRequest, reportWindow,
+  account, browserHome, desktopRequest, finishRequest, reportWindow, terminalReturn,
   claudeDesktop = false,
   path: instancePath = entry(account.id),
   heading,
@@ -514,11 +531,17 @@ export function DesktopPane({
   current.current = { visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback };
   const [message, setMessage] = useState("");
   const [tabControls, setTabControls] = useState(false);
+  const browserFocused = useRef(false);
+  const reportBrowser = useCallback((id, shown) => {
+    browserFocused.current = shown;
+    reportWindow(id, shown);
+  }, [reportWindow]);
   const [sizeError, setSizeError] = useState(false);
   const [connected, setConnected] = useState(false);
   const streamWanted = screenVisible || (background && connected);
   const [attempt, retry] = useState(0);
   const failures = useRef(0);
+  const frameFallback = useRef(null);
   const sizingRef = useRef(null);
   const canCollapse = Boolean(showHeader && toolbarCollapsible);
   const [toolbarCollapsed, setToolbarCollapsed] = useState(() => readDesktopToolbarCollapsed(toolbarKey(account.id)));
@@ -540,7 +563,10 @@ export function DesktopPane({
   }, [collapsed]);
   useEffect(() => {
     if (!focused || !screenVisible) input.current?.deactivate();
-    if (rfb.current) rfb.current.viewOnly = !screenVisible;
+    if (rfb.current) {
+      rfb.current.viewOnly = !screenVisible;
+      rfb.current.cagePaused = !screenVisible;
+    }
   }, [focused, screenVisible]);
   useEffect(() => {
     if (focused && screenVisible && connected) {
@@ -612,11 +638,18 @@ export function DesktopPane({
     };
     const credentials = new AbortController();
     api(path + "/vnc-credentials", undefined, "GET", {}, { signal: credentials.signal })
-      .then(({ password, native_input, display_scale, dynamic_scale, browser_tabs }) => {
+      .then(({ password, native_input, display_scale, dynamic_scale, browser_tabs, browser_wheel_divisor }) => {
         if (!live) return;
         setTabControls(Boolean(browser_tabs));
-        client = new RFB(container, runtimeSocketURL(path + "/vnc"), {
+        // The local link can request a fresh frame without a WAN round trip.
+        // Keep continuous updates and stronger compression for remote links.
+        const paceFrames = browser_tabs && !isRemoteClient();
+        const reuse = paceFrames && (frameFallback.current?.path !== path ||
+          frameFallback.current.generation !== account.generation);
+        client = new RFB(container, runtimeSocketURL(path + (reuse ? "/vnc?frames=copy" : "/vnc")), {
           credentials: { password },
+          cagePacedUpdates: paceFrames,
+          cageWheelDivisor: () => browserFocused.current ? browser_wheel_divisor : 0,
         });
         clearHandshake = limitDisplayHandshake(client);
         rfb.current = client;
@@ -629,9 +662,12 @@ export function DesktopPane({
         client.resizeSession = false;
         client.focusOnClick = true;
         client.qualityLevel = 8;
-        client.compressionLevel = 2;
+        client.compressionLevel = paceFrames ? 1 : 2;
         client.addEventListener("firstframe", () => {
           if (!live) return;
+          // A recovery stream only needs to cover this interruption.
+          // The next connection should try frame reuse again.
+          frameFallback.current = null;
           failures.current = 0;
           setConnected(true);
           setMessage("");
@@ -722,6 +758,9 @@ export function DesktopPane({
         });
         client.addEventListener("disconnect", () => {
           if (!live) return;
+          // Older displays may lack shared memory or damage notifications.
+          // Reuse the normal reconnect path with Xvnc's own encoder.
+          if (reuse) frameFallback.current = { path, generation: account.generation };
           keys?.stop();
           stopSizing();
           input.current?.dispose();
@@ -762,7 +801,7 @@ export function DesktopPane({
       onFocusCapture={onFocus}
     >
       {tabControls && account.browser_profile && <AccountBrowserHeader key={account.generation}
-        id={account.id} browserHome={browserHome} desktopRequest={desktopRequest} finishRequest={finishRequest} reportWindow={reportWindow}
+        id={account.id} browserHome={browserHome} terminalReturn={terminalReturn} desktopRequest={desktopRequest} finishRequest={finishRequest} reportWindow={reportBrowser}
         path={instancePath} visible={streamWanted} focused={focused && screenVisible} onStatus={onStatus}
         onClose={account.browser_only ? close : undefined} />}
       {showHeader && !collapsed && (
@@ -834,22 +873,43 @@ export function DesktopPane({
 
 export const browserDisplayKey = browser => browser.id + ":" + browser.generation;
 
-// Keep just the last display during a quick round trip. The caller resolves
-// the key against the live catalog so stopped/replaced sessions cannot return.
-export function usePreviousBrowser(key) {
+// Keep two recent local displays while switching accounts. Their paced
+// viewers stop asking for pixels until shown. Continuous streams (remote
+// clients and the ordinary browser) retain only a brief round trip.
+export function useRecentBrowsers(key) {
   const [recent, setRecent] = useState([]);
+  const local = key !== "web" && !isRemoteClient();
   useEffect(() => {
     if (!key) { setRecent([]); return; }
-    setRecent(old => [key, ...old.slice(0, 1)]);
-    const timer = setTimeout(() => setRecent([key]), 5000);
+    // Each hidden display owns two canvases and, for local copy frames,
+    // two full-resolution capture buffers. Age it from its own last use.
+    const now = performance.now();
+    setRecent(old => [
+      { key, expires: Infinity },
+      ...old.filter(item => item.key !== key && item.expires > now)
+        .slice(0, local ? 2 : 1)
+        .map(item => ({
+          key: item.key,
+          expires: Math.min(item.expires, now + (local && item.key !== "web" ? 15000 : 5000)),
+        })),
+    ]);
+  }, [key, local]);
+  useEffect(() => {
+    if (recent.length < 2) return;
+    const next = Math.min(...recent.map(item => item.expires));
+    const timer = setTimeout(() => {
+      const now = performance.now();
+      setRecent(old => old.filter(item => item.expires > now));
+    }, Math.ceil(next - performance.now()));
     return () => clearTimeout(timer);
-  }, [key]);
-  return key && recent.find(item => item !== key);
+  }, [recent]);
+  return key ? recent.map(item => item.key).filter(id => id !== key).slice(0, local ? 2 : 1) : [];
 }
 
 export const DesktopPanes = forwardRef(function DesktopPanes(
   {
     model,
+    terminalReturn,
     browserHome,
     ready = true,
     visible,
@@ -862,7 +922,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
     onStatus,
     onFallback,
     onDetails,
-    retainedBrowser,
+    retainedBrowsers = [],
     background = false,
     renderDefault,
     defaultControl,
@@ -885,7 +945,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
   }, []);
   const defaultEntry = model.catalog?.instances?.find((item) => item.id === "default") || { id: "default", label: tr("默认 Desktop") };
   const panes = model.panes.length ? model.panes : [defaultEntry];
-  const displays = retainedBrowser && !background ? [...panes, retainedBrowser] : panes;
+  const displays = background ? panes : [...panes, ...retainedBrowsers];
   const hasDefaultPane = panes.some((pane) => pane.id === "default");
   const showDefaultHeader = panes.length > 1;
   const defaultCollapsed = showDefaultHeader && defaultToolbarCollapsed;
@@ -1015,11 +1075,12 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
               </section>
             );
           }
-          const hidden = background || a === retainedBrowser;
+          const hidden = background || retainedBrowsers.includes(a);
           return <DesktopPane
             key={a.browser_only ? browserDisplayKey(a) : a.id}
             background={hidden}
             account={a} browserHome={browserHome}
+            terminalReturn={terminalReturn?.id === a.id ? terminalReturn : null}
             desktopRequest={model.desktopRequest?.id === a.id ? model.desktopRequest : null}
             finishRequest={model.finishRequest} reportWindow={model.reportWindow}
             showHeader={!a.browser_profile}

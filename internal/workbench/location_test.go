@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -394,7 +395,45 @@ func isolatedLocationProxy(t *testing.T, configPath, core string, cfg cage.Confi
 
 // ipinfo.io receives the exit IP only after the user opts in; the default
 // keeps the five providers the release has always used.
-func TestLocationIPInfoFallbackFollowsPreference(t *testing.T) {
+func TestSavedLocationConsentReachesBothLookupPaths(t *testing.T) {
+	s := testServer(t)
+	cfg, err := cage.Load(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		choice string
+		want   bool
+	}{
+		{"true", true},
+		{"", true}, // a client that predates this preference
+		{"false", false},
+	} {
+		data, err := json.Marshal(settingsView(cfg, Preferences{Keyboard: "mac", LocationIPInfoFallback: true}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.choice != "" {
+			data = append(data[:len(data)-1], `,"location_ip2location_fallback":`+tc.choice+"}"...)
+		}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/settings", strings.NewReader(string(data)))
+		r.Header.Set("Content-Type", "application/json")
+		next, ok := s.proposed(w, r)
+		if !ok {
+			t.Fatal(w.Body.String())
+		}
+		if err := s.apply(next, false); err != nil {
+			t.Fatal(err)
+		}
+		want := exitpolicy.LookupOptions{IPInfoFallback: true, IP2LocationFallback: tc.want}
+		if live, saved := locationOptions(s.preferences), cage.LocationLookupOptions(s.configPath); live != want || saved != want {
+			t.Fatalf("choice %q: workbench %+v, saved %+v, want %+v", tc.choice, live, saved, want)
+		}
+	}
+}
+
+func TestLocationFallbacksFollowIndependentPreferences(t *testing.T) {
 	defaults := []string{"ipwho.is:443", "api.ip.sb:443", "ipwhois.app:443", "get.geojs.io:443", "ipapi.co:443"}
 	for _, tc := range []struct {
 		name  string
@@ -403,10 +442,15 @@ func TestLocationIPInfoFallbackFollowsPreference(t *testing.T) {
 	}{
 		{"default off", Preferences{}, defaults},
 		{"opted in", Preferences{LocationIPInfoFallback: true}, append(append([]string{}, defaults...), "ipinfo.io:443")},
+		{"IP2Location only", Preferences{LocationIP2LocationFallback: true}, append(append([]string{}, defaults...), "api.ip2location.io:443")},
+		{"both", Preferences{LocationIPInfoFallback: true, LocationIP2LocationFallback: true}, append(append([]string{}, defaults...), "ipinfo.io:443", "api.ip2location.io:443")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			targets := make(chan string, 8)
 			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodConnect {
+					t.Error("location provider not reached over a proxy tunnel")
+				}
 				targets <- r.Host
 				w.WriteHeader(http.StatusBadGateway)
 			}))

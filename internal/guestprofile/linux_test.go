@@ -187,7 +187,9 @@ esac`,
 				"apt-get": `set -eu
 cat >/dev/null
 [ "${DEBIAN_FRONTEND:-}" = noninteractive ]
-[ "${APT_CONFIG:-}" = "$FIXTURE/apt.conf" ]
+[ "$1" = -c ]
+[ "$2" = "$FIXTURE/apt.conf" ]
+shift 2
 action=""
 for arg in "$@"; do
   case "$arg" in

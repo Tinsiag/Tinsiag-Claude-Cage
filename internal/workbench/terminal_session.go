@@ -43,8 +43,9 @@ type terminalSession struct {
 	physicalProfile       string
 	loginRequested        time.Time
 	loginPrefix           int
-	loginLinkMu           sync.Mutex
-	loginLinkCleanup      sync.Once
+	envID                 string // TERM_SESSION_ID of this PTY, independent of tab replacements
+	loginReturn           string
+	stopLoginWatch        context.CancelFunc
 	claudeAccountSource   string
 	worktree              string // Claude Code worktree name of the session it serves.
 	cmd                   *exec.Cmd
@@ -126,7 +127,7 @@ func (t *terminalSession) summary() map[string]any {
 	closed, claudeRunning := t.activityLocked()
 	return map[string]any{"id": t.id, "title": t.title, "closed": closed, "workspace": t.workspace, "kind": t.kind,
 		"claude_account_id": t.claudeAccountID, "claude_account_source": t.claudeAccountSource, "cli_session_id": t.sharedID, "paused": t.paused,
-		"background_login": t.backgroundLogin, "login_notice": t.loginNotice, "cli_starting": t.cliStartupPendingLocked(), "host_input": t.hostInput,
+		"background_login": t.backgroundLogin, "login_notice": t.loginNotice, "login_return": t.loginReturn, "cli_starting": t.cliStartupPendingLocked(), "host_input": t.hostInput,
 		"worktree": t.worktree, "browser_instance_id": t.browserInstanceID,
 		// generation distinguishes a login tab from the terminal that later
 		// replaces it under the same ID; bulk actions name both values.
@@ -181,6 +182,11 @@ func (t *terminalSession) stopPTY() bool {
 
 func (t *terminalSession) closePTY() {
 	t.closeOnce.Do(func() {
+		t.mu.Lock()
+		if t.stopLoginWatch != nil {
+			t.stopLoginWatch()
+		}
+		t.mu.Unlock()
 		if t.stopping != nil {
 			close(t.stopping)
 		}

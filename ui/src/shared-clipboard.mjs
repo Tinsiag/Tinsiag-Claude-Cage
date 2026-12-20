@@ -79,8 +79,11 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
       const current = await native("clipboardRevision");
       if (typeof current !== "number") throw new Error("Clipboard revision unavailable");
       if (!initial && current === revision && (current === acknowledgedRevision || !explicit && current === deferredFiles)) return;
-      const whole = initial || undelivered;
+      const whole = initial || revision === undefined || undelivered;
       const value = await native("clipboardSyncRead", explicit ? (whole ? { initial: true } : {}) : (whole ? { defer_files: true, initial: true } : { defer_files: true }));
+      // A locked host clipboard has no snapshot to acknowledge. Background
+      // reads resume on the ordinary visible-window poll, without reconnecting.
+      if (value?.busy === true) return "busy";
       releaseFiles = retainFiles(value);
       const deferred = value?.files_pending === true;
       if (deferred && explicit) throw new Error("Clipboard files were not read");
@@ -210,8 +213,16 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
   }, async sync() {
     const signal = sessionController.signal;
     requireSession(signal);
-    for (;;) {
-      await waitForSession(poll(false, true), signal);
+    // Bound retries for a changing clipboard without timing out a single
+    // large file transfer or bypassing the guest acknowledgement.
+    const deadline = performance.now() + 2000;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if (attempt && (!visible || performance.now() >= deadline)) break;
+      const result = await waitForSession(poll(false, true), signal);
+      if (result === "busy") {
+        await waitForSession(new Promise(resolve => setTimeout(resolve, 40)), signal);
+        continue;
+      }
       const pendingWrites = writes;
       await waitForSession(pendingWrites, signal);
       const sequence = generation;
@@ -220,6 +231,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
       if (typeof current !== "number") throw new Error("无法确认当前剪贴板版本，请重新粘贴。");
       if (current === acknowledgedRevision && sequence === generation && pendingWrites === writes) return;
     }
+    throw new Error("剪贴板尚未同步，请重新复制后重试");
   }, dispose() {
     disposed = true; invalidateSession(); stopTimer(); clearTimeout(retry);
     socket?.close();

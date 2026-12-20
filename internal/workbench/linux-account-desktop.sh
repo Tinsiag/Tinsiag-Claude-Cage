@@ -98,6 +98,27 @@ if [[ $scope == stop ]]; then
   fi
   exit 0
 fi
+# An interactive login can be waiting for the socket before systemd even
+# creates the runtime directory. Publish failures outside that directory.
+finish_launch() {
+  local status=$?
+  if [[ $action == browser ]]; then
+    if [[ $status != 0 || -n $launch_pending ]]; then
+      touch "$base/browser-start.failed" || :
+    else
+      rm -f -- "$base/browser-start.failed" || :
+    fi
+  fi
+  if [[ -n $program ]]; then
+    if [[ -n $launch_pending ]]; then
+      sudo systemctl stop "$unit.service" >/dev/null 2>&1 || :
+    fi
+    rm -f -- "$program"
+  fi
+}
+program=
+launch_pending=
+trap finish_launch EXIT
 if [[ $action != browser ]]; then
   test -x /usr/bin/claude-desktop
 else
@@ -105,7 +126,7 @@ else
 fi
 if systemctl is-active --quiet "$unit.service"; then
   if [[ $action == browser && ! -S "$runtime/account-browser.sock" ]]; then
-    echo '请先关闭该账号的 Desktop，再启用账号浏览器' >&2
+    echo '请先关闭该账号的 Desktop，再启用浏览器' >&2
     exit 1
   fi
   if [[ $action != start || ! -f "$runtime/browser-only" ]]; then exit 0; fi
@@ -123,7 +144,6 @@ if [[ $profile == persistent ]]; then
   props+=("--property=BindReadOnlyPaths=/usr/local/share/browser-extensions:/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")
 fi
 program=$(mktemp "$base/session.XXXXXX")
-trap 'rm -f -- "$program"' EXIT
 cat >"$program" <<'SESSION'
 set -euo pipefail
 umask 077
@@ -169,9 +189,9 @@ unset RUNTIME_DIRECTORY INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID
 rm -f "$XDG_RUNTIME_DIR/stopping"
 export PATH=/usr/bin:/bin XDG_CURRENT_DESKTOP=Openbox
 mkdir -p "$HOME" "$base/data" "$HOME/.local/share/applications" "$HOME/.config"
-# Give the login browser the same profile, network namespace and callback
-# handler as its originating Desktop. gio reads these defaults in this HOME.
-python3 - "$base" <<'PY'
+# A standalone Firefox has no Electron instance in its private /tmp.
+# Its callback must run in the session that opened the login page.
+python3 - "$base" "$action" <<'MIME_ENTRIES'
 from pathlib import Path
 import sys
 from configparser import ConfigParser
@@ -194,7 +214,8 @@ cache.read(apps/'mimeinfo.cache')
 if 'MIME Cache' not in cache:
     cache.add_section('MIME Cache')
 for name,mimes,line in [
- ('com.anthropic.Claude',['claude'],'/usr/bin/claude-desktop '+arg('--user-data-dir='+str(base/'data'))+' %u'),
+ ('com.anthropic.Claude',['claude'], '/usr/local/libexec/desktop-files --desktop-callback %u' if sys.argv[2] == 'browser'
+     else '/usr/bin/claude-desktop '+arg('--user-data-dir='+str(base/'data'))+' %u'),
  ('web',['http','https'],'/usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py %u')]:
     (apps/(name+'.desktop')).write_text('[Desktop Entry]\nType=Application\nName='+name+'\nExec='+line+'\nMimeType='+''.join('x-scheme-handler/'+m+';' for m in mimes)+'\n')
     for mime in mimes:
@@ -202,7 +223,7 @@ for name,mimes,line in [
 with (apps/'mimeinfo.cache').open('w') as output:
     cache.write(output,space_around_delimiters=False)
 (Path.home()/'.config/mimeapps.list').write_text('[Default Applications]\nx-scheme-handler/claude=com.anthropic.Claude.desktop;\nx-scheme-handler/http=web.desktop;\nx-scheme-handler/https=web.desktop;\n')
-PY
+MIME_ENTRIES
 # Use the desktop-entry parser for quoted arguments when the browser opens a
 # custom URI. Route local files and folders to this instance's file broker.
 # /run is mounted noexec, so the opener lives in the private profile. A
@@ -260,7 +281,7 @@ XML
 openbox --config-file "$XDG_RUNTIME_DIR/windows.xml" >/dev/null 2>&1 &
 # Pace this instance's display independently of the other Desktop sessions.
 if [ -x /usr/local/libexec/display-governor ]; then
-  /usr/local/libexec/display-governor &
+  DISPLAY_ACTIVITY_SOCKET="$XDG_RUNTIME_DIR/activity.sock" /usr/local/libexec/display-governor &
 fi
 # Settings that stay as they are when the density changes. Electron draws its
 # own GTK controls; Openbox decorations alone do not hide them.
@@ -365,13 +386,15 @@ if [[ $profile == persistent ]]; then
     trap finish_browser EXIT
   fi
   printf '%s\n' "$browser_pid" > "$XDG_RUNTIME_DIR/account-browser-pid"
-  for _ in {1..100}; do
+  # A standalone browser publishes its socket only after Firefox responds.
+  # Its controller and the unit already bound startup. Shared Desktop only
+  # starts the opener here and keeps the existing five-second socket budget.
+  for ((i=0; ; i++)); do
     kill -0 "$browser_pid"
     if [[ -S "$XDG_RUNTIME_DIR/account-browser.sock" && -S "$XDG_RUNTIME_DIR/tabs.sock" ]]; then break; fi
+    if [[ $action != browser && $i -ge 100 ]]; then exit 1; fi
     sleep .05
   done
-  test -S "$XDG_RUNTIME_DIR/account-browser.sock"
-  test -S "$XDG_RUNTIME_DIR/tabs.sock"
 fi
 # Desktop emits the active identity from its native account provider after
 # the renderer confirms the login. Keep the filtered stream in the unit's
@@ -393,8 +416,7 @@ printf '%s\n' "$app" > "$XDG_RUNTIME_DIR/app-pid"
 desktop_follow "$app" "$notify"
 SESSION
 user=$(id -un)
-ok=
-trap 'if [[ -z "$ok" ]]; then sudo systemctl stop "$unit.service" >/dev/null 2>&1 || :; fi; rm -f -- "$program"' EXIT
+launch_pending=1
 # No limit of its own: waits while the unit starts or runs (see desktop_start
 # in /usr/local/lib/desktop-start.sh).
 . /usr/local/lib/desktop-start.sh
@@ -406,4 +428,4 @@ desktop_start "$runtime" "$unit.service" sudo systemd-run --quiet --collect --un
   --property="ExecStop=/bin/bash /usr/local/lib/desktop-finish.sh $runtime $unit.service" \
   --property=KillMode=control-group --property=PrivateTmp=yes ${props[@]+"${props[@]}"} \
   /bin/bash "$program" "$base" "$code" "$profile" "$action"
-ok=1
+launch_pending=

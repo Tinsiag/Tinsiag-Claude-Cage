@@ -330,6 +330,20 @@ test("web workbench reads the clipboard for non-Latin paste without a native bri
   } finally { f.controller.dispose(); }
 });
 
+test("a paste waits for clipboard sync and refuses another field at the same coordinates", async () => {
+  let context = "a".repeat(32);
+  const f = fixture(true, false, {
+    clipboardActive: () => true,
+    caretRect: async () => ({ available: true, context, rect: [16, 24, 1, 24] }),
+    syncClipboard: async () => { context = "b".repeat(32); },
+  });
+  try {
+    await f.controller.readAndPaste();
+    assert.ok(!f.keys.some(([, code]) => code === "KeyV"));
+    assert.ok(f.statuses.some(text => text.includes("粘贴位置已切换")));
+  } finally { f.controller.dispose(); }
+});
+
 test("browser paste keeps Shift after clipboard synchronization", async () => {
   let finishSync;
   const sync = new Promise(resolve => { finishSync = resolve; });

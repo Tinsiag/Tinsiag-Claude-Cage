@@ -1,6 +1,8 @@
 import React, { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, GripVertical, Layers, X } from "lucide-react";
 import { useTranslation } from "./interface-language.mjs";
+import { useSelectCursor, useSelectPopup } from "./select-popup";
 import {
   MAX_RELAY_NODES,
   RELAY_STRATEGY_FALLBACK,
@@ -33,6 +35,7 @@ export function RelayHopField({
   const listID = useId();
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
+  const listRef = useRef(null);
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [dragID, setDragID] = useState("");
@@ -41,7 +44,7 @@ export function RelayHopField({
   useEffect(() => {
     if (!open) return;
     const onOutside = (event) => {
-      if (!rootRef.current?.contains(event.target)) {
+      if (!rootRef.current?.contains(event.target) && !listRef.current?.contains(event.target)) {
         setOpen(false);
       }
     };
@@ -52,35 +55,79 @@ export function RelayHopField({
   const multiNode = isMultiNodeHop(hop);
   const isSourceMode = Boolean(hop.source_id);
   const isFallback = hop.strategy === RELAY_STRATEGY_FALLBACK;
-  const candidateIDs = hopCandidateIDs(hop, route, sources, usableIDs);
-  const selectedSet = new Set(isSourceMode ? candidateIDs : hop.node_ids || []);
-  const eligibleSources = sources
-    .map((src) => ({
-      src,
-      count: sourceUsableRelayCount(src, route, hopIndex, usableIDs, sources),
-      dup: usedOtherSources.has(src.id),
-    }))
-    .filter(({ count, dup }) => !dup && count >= 2);
+  const buildOptions = () => {
+    const selectedIDs = new Set(isSourceMode ? hopCandidateIDs(hop, route, sources, usableIDs) : hop.node_ids);
+    const options = [];
+    for (const src of sources) {
+      if (usedOtherSources.has(src.id)) continue;
+      const count = sourceUsableRelayCount(src, route, hopIndex, usableIDs, sources);
+      if (count < 2) continue;
+      options.push({
+        value: `src:${src.id}`, src, count,
+        selected: hop.source_id === src.id,
+        disabled: count > MAX_RELAY_NODES,
+      });
+    }
+    for (const src of sources) {
+      for (const node of src.nodes) {
+        const selected = !node.blocked_reason && selectedIDs.has(node.id);
+        const atCap = !selected && !isSourceMode && hop.node_ids.length >= MAX_RELAY_NODES;
+        options.push({
+          value: `node:${node.id}`, src, node, selected,
+          disabled: Boolean(node.blocked_reason || claimedNodes.has(node.id) || atCap || (hopIndex === 0 && node.relay_required)),
+        });
+      }
+    }
+    return options;
+  };
+  const visible = open && !disabled;
+  const options = visible ? buildOptions() : [];
+  const position = useSelectPopup(visible, triggerRef, listRef, options.length);
+  const { active, setCursor, nextValue } = useSelectCursor(visible, listRef, options);
+  const current = isSourceMode ? `src:${hop.source_id}` : hop.node_ids.length ? `node:${hop.node_ids[0]}` : null;
 
   const visibleNodeIDs = expanded ? hop.node_ids : hop.node_ids.slice(0, 6);
   const hiddenCount = hop.node_ids.length - visibleNodeIDs.length;
 
-  const handleBoxClick = (event) => {
-    if (disabled) return;
-    if (event.target.closest("button")) return;
-    setOpen((v) => !v);
+  const toggle = () => {
+    triggerRef.current.focus({ preventScroll: true });
+    setCursor(current);
+    setOpen(!open);
+  };
+
+  const choose = (option) => {
+    if (option.disabled) return;
+    triggerRef.current.focus({ preventScroll: true });
+    setCursor(option.value);
+    if (option.node) {
+      onToggleNode(option.node.id);
+      if (!isSourceMode && hop.node_ids.length === 0) setOpen(false);
+    } else {
+      onSelectSource(option.src.id);
+      setOpen(false);
+    }
   };
 
   const handleKeyDown = (event) => {
-    if (disabled) return;
-    if (event.key === "Escape" && open) {
+    if (disabled || event.nativeEvent.isComposing) return;
+    const { key } = event;
+    if (key === "Escape" && visible) {
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);
-      triggerRef.current?.focus();
-    } else if ((event.key === "Enter" || event.key === " ") && event.target === triggerRef.current) {
+      triggerRef.current.focus({ preventScroll: true });
+    } else if (key === "Tab") {
+      setOpen(false);
+    } else if (event.target !== triggerRef.current) {
+      return;
+    } else if (key === "Enter" || key === " ") {
       event.preventDefault();
-      setOpen((v) => !v);
+      if (visible && active >= 0) choose(options[active]);
+      else toggle();
+    } else if (["ArrowUp", "ArrowDown", "Home", "End"].includes(key)) {
+      event.preventDefault();
+      setCursor(nextValue(key, current, visible ? options : buildOptions()));
+      setOpen(true);
     }
   };
 
@@ -92,11 +139,14 @@ export function RelayHopField({
         role="combobox"
         tabIndex={disabled ? -1 : 0}
         aria-label={label}
-        aria-expanded={open}
-        aria-controls={open ? listID : undefined}
+        aria-expanded={visible}
+        aria-controls={visible ? listID : undefined}
+        aria-activedescendant={active >= 0 ? `${listID}-${active}` : undefined}
         aria-disabled={disabled}
-        className={`proxy-hop-box${open ? " is-open" : ""}${disabled ? " is-disabled" : ""}`}
-        onClick={handleBoxClick}
+        className={`proxy-hop-box${visible ? " is-open" : ""}${disabled ? " is-disabled" : ""}`}
+        onClick={(event) => {
+          if (!disabled && !event.target.closest("button")) toggle();
+        }}
       >
         <div className="proxy-hop-tokens">
           {isSourceMode ? (
@@ -247,98 +297,74 @@ export function RelayHopField({
             tabIndex={-1}
             disabled={disabled}
             aria-label={tr("{0}选项", label)}
-            onClick={() => setOpen((v) => !v)}
+            onClick={toggle}
           >
             <ChevronDown size={14} aria-hidden="true" />
           </button>
         </div>
       </div>
 
-      {open && !disabled && (
+      {visible && createPortal(
         <div
           id={listID}
+          ref={listRef}
           role="listbox"
           aria-multiselectable="true"
           aria-label={tr("{0}选项", label)}
-          className="inline-select-list inline-select-list--inline proxy-hop-dropdown"
+          className="inline-select-list proxy-hop-dropdown"
+          style={position}
+          onMouseDown={(event) => event.preventDefault()}
         >
-          {eligibleSources.length > 0 && (
-            <>
-              <span className="inline-select-group" aria-hidden="true">
-                {tr("整份订阅（自动切换）")}
-              </span>
-              {eligibleSources.map(({ src, count }) => {
-                const selected = hop.source_id === src.id;
-                const overCap = count > MAX_RELAY_NODES;
-                return (
-                  <span
-                    key={`src:${src.id}`}
-                    role="option"
-                    aria-selected={selected}
-                    aria-disabled={overCap}
-                    className="proxy-hop-option is-source-option"
-                    onClick={() => {
-                      if (overCap) return;
-                      onSelectSource(src.id);
-                      setOpen(false);
-                    }}
-                  >
-                    <span className="proxy-hop-option-main">
-                      <Layers size={13} aria-hidden="true" />
-                      <span dir="auto">{src.name}</span>
-                    </span>
-                    <span className="proxy-hop-option-tail">
-                      <small>
-                        {overCap
-                          ? tr("超过 300 上限")
-                          : tr("{0} 节点", count)}
-                      </small>
-                      {selected && <Check size={14} aria-hidden="true" />}
-                    </span>
+          {options.map((option, index) => {
+            const { node, src, count, selected, disabled: unavailable } = option;
+            const prev = options[index - 1];
+            const startGroup = node ? !prev?.node || prev.src !== src : !prev;
+            return (
+              <React.Fragment key={option.value}>
+                {startGroup && (
+                  <span className="inline-select-group" aria-hidden="true">
+                    {node ? src.name : tr("整份订阅（自动切换）")}
                   </span>
-                );
-              })}
-            </>
-          )}
-          {sources.map((src) => (
-            <React.Fragment key={src.id}>
-              <span className="inline-select-group" aria-hidden="true">
-                {src.name}
-              </span>
-              {src.nodes.map((n) => {
-                const blocked = Boolean(n.blocked_reason);
-                const claimed = claimedNodes.has(n.id);
-                const selected = !blocked && selectedSet.has(n.id);
-                const atCap = !selected && !isSourceMode && hop.node_ids.length >= MAX_RELAY_NODES;
-                const itemDisabled = blocked || claimed || atCap || (hopIndex === 0 && n.relay_required);
-                return (
-                  <span
-                    key={n.id}
-                    role="option"
-                    aria-selected={selected}
-                    aria-disabled={itemDisabled}
-                    className="proxy-hop-option"
-                    onClick={() => {
-                      if (itemDisabled) return;
-                      const wasEmpty = !isSourceMode && hop.node_ids.length === 0;
-                      onToggleNode(n.id);
-                      if (wasEmpty) setOpen(false);
-                    }}
-                  >
+                )}
+                <span
+                  id={`${listID}-${index}`}
+                  role="option"
+                  data-value={node?.id ?? option.value}
+                  data-active={index === active || undefined}
+                  aria-selected={selected}
+                  aria-disabled={unavailable}
+                  className={`proxy-hop-option${node ? "" : " is-source-option"}`}
+                  onClick={() => choose(option)}
+                >
+                  {node ? (
                     <span className="proxy-hop-option-main">
                       <span className={`proxy-hop-option-check${selected ? " is-checked" : ""}`}>
                         {selected && <Check size={11} aria-hidden="true" />}
                       </span>
                       <span dir="auto">
-                        {blocked ? tr("{0}（需迁移）", n.name) : n.name}
+                        {node.blocked_reason ? tr("{0}（需迁移）", node.name) : node.name}
                       </span>
                     </span>
-                  </span>
-                );
-              })}
-            </React.Fragment>
-          ))}
-        </div>
+                  ) : (
+                    <>
+                      <span className="proxy-hop-option-main">
+                        <Layers size={13} aria-hidden="true" />
+                        <span dir="auto">{src.name}</span>
+                      </span>
+                      <span className="proxy-hop-option-tail">
+                        <small>
+                          {unavailable ? tr("超过 300 上限") : tr("{0} 节点", count)}
+                        </small>
+                        {selected && <Check size={14} aria-hidden="true" />}
+                      </span>
+                    </>
+                  )}
+                </span>
+              </React.Fragment>
+            );
+          })}
+        </div>,
+        document.body,
       )}
     </div>
   );

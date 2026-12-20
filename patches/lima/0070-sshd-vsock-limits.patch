@@ -1,0 +1,102 @@
+diff --git a/pkg/cidata/cidata.TEMPLATE.d/boot.Linux/12-sshd-max-startups.sh b/pkg/cidata/cidata.TEMPLATE.d/boot.Linux/12-sshd-max-startups.sh
+index ff92260f..97c4452a 100644
+--- a/pkg/cidata/cidata.TEMPLATE.d/boot.Linux/12-sshd-max-startups.sh
++++ b/pkg/cidata/cidata.TEMPLATE.d/boot.Linux/12-sshd-max-startups.sh
+@@ -10,6 +10,27 @@
+ 
+ set -eux
+ 
++# On VZ, systemd can accept SSH over VSOCK before sshd sees it. The
++# generator's 50 polls per 30s stall startup; 64 open connections also
++# leave no room for plugins when many project shares are kept open.
++# Keep both limits finite. Change only generator defaults for this boot,
++# leaving administrator settings and TCP-only guests alone.
++unit=/run/systemd/generator/sshd-vsock.socket
++dir=/run/systemd/system/sshd-vsock.socket.d
++if [ -f "$unit" ] && [ ! -e "$dir/00-connection-limits.conf" ] && command -v systemctl >/dev/null 2>&1 &&
++	status=$(systemctl show sshd-vsock.socket -p FragmentPath,PollLimitBurst,MaxConnections) &&
++	echo "$status" | grep -Fxq "FragmentPath=$unit"; then
++	limits=$(
++		if echo "$status" | grep -Fxq PollLimitBurst=50; then echo PollLimitBurst=256; fi
++		if echo "$status" | grep -Fxq MaxConnections=64; then echo MaxConnections=128; fi
++	)
++	if [ -n "$limits" ]; then
++		mkdir -p "$dir"
++		printf '[Socket]\n%s\n' "$limits" >"$dir/00-connection-limits.conf"
++		systemctl daemon-reload
++	fi
++fi
++
+ [ -d /etc/ssh/sshd_config.d ] || exit 0
+ 
+ conf=/etc/ssh/sshd_config.d/10-max-startups.conf
+diff --git a/pkg/cidata/template_test.go b/pkg/cidata/template_test.go
+index eb82f471..ba8181c4 100644
+--- a/pkg/cidata/template_test.go
++++ b/pkg/cidata/template_test.go
+@@ -6,6 +6,10 @@ package cidata
+ import (
+ 	"fmt"
+ 	"io"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"runtime"
+ 	"strings"
+ 	"testing"
+ 
+@@ -392,6 +396,7 @@ func TestTemplateRaisesSSHDMaxStartups(t *testing.T) {
+ 		b, err := io.ReadAll(f.Reader)
+ 		assert.NilError(t, err)
+ 		assert.Assert(t, strings.Contains(string(b), "MaxStartups 64:30:128"))
++		t.Run("vsock", func(t *testing.T) { testSSHSocketBoot(t, string(b)) })
+ 		return
+ 	}
+ 	var paths []string
+@@ -401,6 +406,46 @@ func TestTemplateRaisesSSHDMaxStartups(t *testing.T) {
+ 	t.Fatalf("sshd MaxStartups boot script missing from %v", paths)
+ }
+ 
++// Execute the rendered script against an existing installation. A previous
++// boot has already configured the TCP daemon, but VSOCK is socket-activated.
++func testSSHSocketBoot(t *testing.T, script string) {
++	if runtime.GOOS == "windows" {
++		t.Skip("Linux boot scripts need a POSIX shell")
++	}
++	root := t.TempDir()
++	assert.NilError(t, os.MkdirAll(filepath.Join(root, "etc/ssh/sshd_config.d"), 0o755))
++	assert.NilError(t, os.WriteFile(filepath.Join(root, "etc/ssh/sshd_config.d/10-max-startups.conf"), []byte("MaxStartups 64:30:128\n"), 0o644))
++	script = strings.NewReplacer("/etc/", "./etc/", "/run/systemd/", "./run/systemd/").Replace(script)
++	const systemctl = `systemctl() {
++	case "$1" in
++	show) echo "FragmentPath=./run/systemd/generator/sshd-vsock.socket"
++	      echo "MaxConnections=64"
++	      echo "PollLimitBurst=50" ;;
++	daemon-reload) cat ./run/systemd/system/sshd-vsock.socket.d/*.conf >> applied ;;
++	*) exit 1 ;;
++	esac
++}
++`
++	run := func() {
++		cmd := exec.Command("sh", "-c", systemctl+script)
++		cmd.Dir = root
++		out, err := cmd.CombinedOutput()
++		assert.NilError(t, err, string(out))
++	}
++	run()
++	_, err := os.Stat(filepath.Join(root, "applied"))
++	assert.Assert(t, os.IsNotExist(err), "a TCP-only machine must not reload systemd")
++	assert.NilError(t, os.MkdirAll(filepath.Join(root, "run/systemd/generator"), 0o755))
++	assert.NilError(t, os.WriteFile(filepath.Join(root, "run/systemd/generator/sshd-vsock.socket"), nil, 0o644))
++	run()
++	run()
++	data, err := os.ReadFile(filepath.Join(root, "applied"))
++	assert.NilError(t, err)
++	assert.Equal(t, strings.Count(string(data), "[Socket]"), 1)
++	assert.Assert(t, strings.Contains(string(data), "PollLimitBurst=256\n"))
++	assert.Assert(t, strings.Contains(string(data), "MaxConnections=128\n"))
++}
++
+ // #1451: the first-boot dependency install fetches only binary Packages
+ // indexes, keeps signature checks, and leaves the user's apt config alone.
+ func TestTemplateDependencyAptUpdateSkipsSourcesAndTranslations(t *testing.T) {

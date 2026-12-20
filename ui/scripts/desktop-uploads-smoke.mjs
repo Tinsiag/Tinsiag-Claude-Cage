@@ -51,7 +51,7 @@ for (const native of [false, true]) {
         state.status.account_desktops_supported = true;
         state.status.desktop_catalog_revision = 1;
         await page.route("**/api/desktop-instances**", route => route.fulfill({ json: {
-          supported: true, instances: [account], accounts: [], redirects: {}, password: "fixture",
+          supported: true, instances: [{ id: "default", running: true }, account], accounts: [], redirects: {}, password: "fixture",
         } }));
         await page.route("**/api/host-tools**", route => route.fulfill({ json: {
           enabled: true, available: true, plugins: [plugin], catalog: [], entries: [], drafts: [],

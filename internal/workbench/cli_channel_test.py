@@ -1051,6 +1051,12 @@ class ChannelTests(unittest.TestCase):
         config = self.home / ".claude"
         request = {"accounts": ["default"], "workspaces": {self.project: self.project}}
         cases = (
+            ("pasted-with-request", [
+                {"type": "user", "message": {"content": '<pasted_content id="1">long log</pasted_content>\n检查错误'}},
+            ], "检查错误"),
+            ("paste-only", [
+                {"type": "user", "message": {"content": '<pasted_content id="2">\n第一行\n第二行\n</pasted_content>'}},
+            ], "第一行 第二行"),
             ("model-only-tag", [
                 {"type": "user", "message": {"content": "<command-name>/model</command-name>"}},
                 {"type": "user", "message": {"content": "Review the demo project"}},
@@ -1097,6 +1103,8 @@ class ChannelTests(unittest.TestCase):
                         self.assertEqual(summary_title or "Claude Code", expected)
                         opened = channel.view(config, session)
                         self.assertEqual(opened["title"], expected)
+                        if name.startswith("paste"):
+                            self.assertEqual(opened["turns"][0]["prompt"], messages[0]["message"]["content"])
                         if name == "model-only-tag":
                             self.assertEqual([t["prompt"] for t in opened["turns"]],
                                              ["<command-name>/model</command-name>", "Review the demo project"])

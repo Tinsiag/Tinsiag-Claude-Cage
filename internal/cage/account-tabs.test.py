@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import socket
 import subprocess
@@ -61,13 +62,17 @@ class BrowserControls(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.runtime = Path(directory.name)
 
+    def wait_for_opener(self, process):
+        # Standalone Firefox now publishes the socket after the first snapshot.
+        deadline = time.monotonic() + 20
+        while not (self.runtime / "account-browser.sock").exists():
+            self.assertIsNone(process.poll(), "browser exited before accepting links")
+            self.assertLess(time.monotonic(), deadline, "browser did not accept links")
+            time.sleep(0.05)
+
     def open(self, address):
-        with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(5)
-            sock.connect(str(self.runtime / "account-browser.sock"))
-            sock.sendall(address.encode())
-            sock.shutdown(socket.SHUT_WR)
-            self.assertEqual(sock.recv(1), b"1")
+        opener = runpy.run_path(str(Path(__file__).with_name("desktop-auth-browser.py")))
+        self.assertEqual(opener["send_account_address"](self.runtime / "account-browser.sock", address), 0)
 
     def command(self, action, tab="", url=""):
         message = json.dumps({"action": action, "id": tab, "url": url})
@@ -120,6 +125,7 @@ class BrowserControls(unittest.TestCase):
         env = dict(os.environ, HOME=str(self.runtime), XDG_RUNTIME_DIR=str(self.runtime))
         profile = self.runtime / ".mozilla/firefox/default"
         if mode == "browser":
+            (self.runtime / "browser-only").touch()
             # Existing accounts opened under WebDriver can retain this scope
             # after an upgrade. New profiles don't reproduce that failure.
             profile.mkdir(parents=True)
@@ -139,13 +145,11 @@ class BrowserControls(unittest.TestCase):
             env=env,
         )
         try:
-            for _ in range(100):
-                if (self.runtime / "account-browser.sock").exists():
-                    break
-                time.sleep(0.05)
+            self.wait_for_opener(process)
             self.open(self.url + "/one")
             self.assertEqual((profile / "user.js").read_text(),
-                             'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n')
+                             'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+                             'user_pref("browser.sessionstore.resume_from_crash", false);\n')
             self.assertTrue(self.login_started.wait(2))
             self.assertEqual(self.site.session_preserved, mode == "browser")
             with socket.socket(socket.AF_UNIX) as self.viewer:
@@ -168,6 +172,13 @@ class BrowserControls(unittest.TestCase):
                     self.command("select", first)
                     self.wait(lambda _, tab: tab.get("id") == first and tab.get("title") == "Sample one")
                     self.check_viewport()
+                    # A native window also appears in the single workbench tab strip.
+                    subprocess.run(["xdotool", "key", "ctrl+n"], check=True)
+                    extra = self.wait(lambda state, tab: len(state["tabs"]) == len(initial["tabs"]) + 2
+                                      and tab.get("id") not in (None, first, second))["active"]
+                    self.command("close", extra)
+                    self.wait(lambda state, tab: len(state["tabs"]) == len(initial["tabs"]) + 1
+                              and tab.get("id") == first)
                     # A native messaging worker can die independently of the
                     # browser. The same tabs must remain controllable.
                     if mode == "browser":
@@ -260,6 +271,45 @@ class BrowserControls(unittest.TestCase):
     def test_browser(self):
         self.exercise("browser")
 
+    def test_interrupted_session_starts_at_home_and_can_be_restored(self):
+        env = dict(os.environ, HOME=str(self.runtime), XDG_RUNTIME_DIR=str(self.runtime))
+        profile = self.runtime / ".mozilla/firefox/default"
+        profile.mkdir(parents=True)
+        # Make the first interruption reach Firefox's Restore Session prompt.
+        (profile / "user.js").write_text(
+            'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+            'user_pref("browser.sessionstore.max_resumed_crashes", 0);\n'
+            'user_pref("browser.sessionstore.interval", 200);\n')
+        with subprocess.Popen(["firefox-esr", "--no-remote", "--profile", str(profile),
+                               self.url + "/previous"], env=env, stderr=subprocess.DEVNULL) as seed:
+            try:
+                subprocess.run(["xdotool", "search", "--sync", "--onlyvisible", "--name",
+                                "Sample previous"], check=True, timeout=12, stdout=subprocess.DEVNULL)
+                recovery = profile / "sessionstore-backups/recovery.jsonlz4"
+                deadline = time.monotonic() + 10
+                while not recovery.exists():
+                    self.assertLess(time.monotonic(), deadline, "Firefox did not save the session")
+                    time.sleep(.05)
+            finally:
+                seed.kill()
+        opener = Path(__file__).with_name("desktop-auth-browser.py")
+        process = subprocess.Popen([sys.executable, "-I", str(opener), "--serve-tabs", "browser"], env=env)
+        try:
+            self.wait_for_opener(process)
+            with socket.socket(socket.AF_UNIX) as self.viewer:
+                self.viewer.settimeout(8)
+                self.viewer.connect(str(self.runtime / "tabs.sock"))
+                with self.viewer.makefile(encoding="utf8") as self.stream:
+                    first = self.wait(lambda _, tab: tab.get("url") == "about:newtab")
+                    self.command("home", first["active"], self.url + "/home")
+                    home = self.wait(lambda _, tab: tab.get("title") == "Sample home")
+                    self.assertEqual([t["url"] for t in home["tabs"]], [self.url + "/home"])
+                    subprocess.run(["xdotool", "key", "ctrl+shift+t"], check=True)
+                    self.wait(lambda state, _: any(t.get("title") == "Sample previous" for t in state["tabs"]))
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+
     def test_shared_desktop(self):
         self.exercise("start")
 
@@ -283,10 +333,7 @@ class BrowserControls(unittest.TestCase):
             self.fail(f"expected {prefix}, got {title}")
 
         try:
-            for _ in range(100):
-                if (self.runtime / "account-browser.sock").exists():
-                    break
-                time.sleep(.05)
+            self.wait_for_opener(process)
             self.open(self.url + "/input")
             wait_for_title("Input")
             for _ in range(12):

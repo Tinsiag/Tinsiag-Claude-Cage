@@ -10,10 +10,11 @@ import { isHistoryShortcut } from "./workbench-shortcuts.mjs";
 // A drag stays in this display. A tab cannot be transferred to another owner.
 const localDrag = { clear() {}, hover: () => null, drop: () => false };
 
-export function AccountBrowserHeader({ id, browserHome, desktopRequest, finishRequest, reportWindow, path, visible, focused, onStatus, onClose }) {
+export function AccountBrowserHeader({ id, browserHome, terminalReturn, desktopRequest, finishRequest, reportWindow, path, visible, focused, onStatus, onClose }) {
   const tr = useTranslation();
   const header = useRef();
   const socket = useRef();
+  const requestedTab = useRef();
   const historyRequests = useRef(new Map());
   const sequence = useRef(0);
   const requestHistory = useCallback(history => new Promise((resolve, reject) => {
@@ -52,20 +53,29 @@ export function AccountBrowserHeader({ id, browserHome, desktopRequest, finishRe
       for (const line of lines) {
         const next = JSON.parse(line);
         if (next.requestId !== undefined) historyRequests.current.get(next.requestId)?.(next.history);
-        else if (next.error) callbacks.current.onStatus?.(tr("操作失败"));
-        else { setDisconnected(false); setState(next); }
+        else if (next.error) {
+          requestedTab.current = undefined;
+          callbacks.current.onStatus?.(tr("操作失败"));
+        } else {
+          if (requestedTab.current && (requestedTab.current === next.active || !next.tabs.some(t => t.id === requestedTab.current))) {
+            requestedTab.current = undefined;
+          }
+          setDisconnected(false);
+          setState(next);
+        }
       }
     };
-    const cancelHistory = () => {
+    const cancelRequests = () => {
+      requestedTab.current = undefined;
       for (const finish of historyRequests.current.values()) finish();
     };
     ws.onclose = () => {
-      cancelHistory();
+      cancelRequests();
       setState(null);
       setDisconnected(true);
     };
     return () => {
-      cancelHistory();
+      cancelRequests();
       ws.onmessage = ws.onclose = null;
       ws.close();
       setState(null);
@@ -82,6 +92,8 @@ export function AccountBrowserHeader({ id, browserHome, desktopRequest, finishRe
     const ws = socket.current;
     if (ws?.readyState !== WebSocket.OPEN) return false;
     ws.send(new TextEncoder().encode(JSON.stringify({ action, id, url }) + "\n"));
+    if (action === "select") requestedTab.current = id;
+    if (["new", "select", "close", "navigate", "desktop"].includes(action)) terminalReturn?.onLeave();
     return true;
   };
   const showing = !!tab && visible;
@@ -121,7 +133,10 @@ export function AccountBrowserHeader({ id, browserHome, desktopRequest, finishRe
       const key = event.key.toLowerCase();
       if (key === "tab" && event.ctrlKey) {
         const delta = event.shiftKey ? -1 : 1;
-        send("select", tabs[(tabs.indexOf(tab) + delta + tabs.length) % tabs.length].id);
+        // Repeated shortcuts can arrive before the first selection returns.
+        // Only cycle from the request; the address and actions stay confirmed.
+        const from = tabs.find(item => item.id === requestedTab.current) || tab;
+        send("select", tabs[(tabs.indexOf(from) + delta + tabs.length) % tabs.length].id);
       } else if (event.shiftKey) return;
       else if (isHistoryShortcut(event)) document.dispatchEvent(new Event("cage-show-history"));
       else if (key === "l") {
@@ -150,6 +165,7 @@ export function AccountBrowserHeader({ id, browserHome, desktopRequest, finishRe
   return <div className="browser-headers" ref={header}>
     <div className="browser-header-cell">
       <BrowserHeader accountView historyRequest={requestHistory} tab={tab} tabs={tabs} focused={visible && focused} ready metadata={metadata}
+        loginReturn={terminalReturn && <button type="button" onClick={terminalReturn.onReturn}>{tr("返回原终端")}</button>}
         splitDrag={localDrag} back={state.back} forward={state.forward} onStatus={onStatus}
         onSelect={id => send("select", id)} onClose={item => send("close", item.id)}
         onRename={item => setRename({ id: item.id, title: tabName(item, metadata, "", tr) })}

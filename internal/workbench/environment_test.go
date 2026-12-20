@@ -179,11 +179,12 @@ func TestBrowserHomeSavesWithoutRestartAndRoutesNewPages(t *testing.T) {
 	if !s.ready {
 		t.Fatal("preference change stopped the environment")
 	}
+	links := captureBrowserLinks(t, s)
 	w := request(s, "POST", "/api/browser/new", s.origin, `{}`, true)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if strings.Join(paths, ",") != "/homepage,/new" {
+	if strings.Join(paths, ",") != "/homepage" || len(links) != 1 || (<-links).url != p.BrowserHomeURL {
 		t.Fatalf("unexpected lifecycle or browser requests: %v", paths)
 	}
 	b, err := os.ReadFile(filepath.Join(s.profile, "workbench.json"))

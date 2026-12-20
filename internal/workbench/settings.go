@@ -25,7 +25,10 @@ import (
 type Preferences = controlapi.Preferences
 
 func locationOptions(p Preferences) exitpolicy.LookupOptions {
-	return exitpolicy.LookupOptions{IPInfoFallback: p.LocationIPInfoFallback}
+	return exitpolicy.LookupOptions{
+		IPInfoFallback:      p.LocationIPInfoFallback,
+		IP2LocationFallback: p.LocationIP2LocationFallback,
+	}
 }
 
 const defaultBrowserHomeURL = "https://www.bing.com/"

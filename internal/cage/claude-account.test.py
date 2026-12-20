@@ -47,7 +47,8 @@ class AccountPreferences(unittest.TestCase):
                              'user_pref("browser.safebrowsing.phishing.enabled", false);\n'
                              'user_pref("dom.max_script_run_time", 20);\n')
             opener["prepare_profile"](profile, tabs=True)
-            expected = personal + 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+            expected = (personal + 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+                        'user_pref("browser.sessionstore.resume_from_crash", false);\n')
             self.assertEqual(startup.read_text(), expected)
             self.assertEqual(saved.read_text(), personal + 'user_pref("dom.max_script_run_time", 20);\n')
             custom = 'user_pref("network.trr.mode", 5);\nuser_pref("signon.rememberSignons", false);\n'
@@ -55,6 +56,17 @@ class AccountPreferences(unittest.TestCase):
             opener["prepare_profile"](profile, tabs=True)
             self.assertEqual(startup.read_text(), expected)
             self.assertEqual(saved.read_text(), custom)
+
+    def test_browser_keeps_explicit_session_restore_preferences(self):
+        opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp)
+            preferences = ('user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+                           'user_pref("browser.startup.page", 3);\n'
+                           'user_pref("browser.sessionstore.resume_from_crash", true);\n')
+            (profile / "user.js").write_text(preferences)
+            opener["prepare_profile"](profile, tabs=True)
+            self.assertEqual((profile / "user.js").read_text(), preferences)
 
 
 class ClaudeAccountTests(unittest.TestCase):
@@ -128,6 +140,26 @@ printf '%s\\n' "$@"
         self.assertEqual(json.loads(self.run_helper("quotas", FIRST).stdout)[FIRST]["five_hour"], window)
         self.assertNotEqual(self.run_helper("run", FIRST, env=other_env, check=False).returncode, 0)
         self.assertNotEqual(self.run_helper("quotas", "../outside", check=False).returncode, 0)
+
+    def test_rebind_keeps_history_and_separates_private_grants(self):
+        _, base, credential, _ = self.recovery_profiles()
+        original = {"claudeAiOauth": {"accessToken": "new-login"}, "mcpOAuth": {"service": "private-grant"}}
+        credential.write_text(json.dumps(original))
+        history = credential.parent / "history.jsonl"
+        history.write_text("old session")
+        wrong = self.run_helper("rebind-login", SECOND, "0" * 64, check=False)
+        self.assertEqual(json.loads(credential.read_text()), original)
+        self.assertFalse(json.loads(wrong.stdout)["logged_in"])
+        for _ in range(2):
+            result = self.run_helper("rebind-login", SECOND, self.subject)
+            self.assertEqual(json.loads(result.stdout)["email"], self.email)
+            self.assertNotIn("private-grant", result.stdout + result.stderr)
+            self.assertNotIn("new-login", result.stdout + result.stderr)
+        self.assertEqual(json.loads(credential.read_text()), {"claudeAiOauth": original["claudeAiOauth"]})
+        self.assertEqual(history.read_text(), "old session")
+        backups = list(base.glob("private-grants-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(json.loads(backups[0].read_text()), {"mcpOAuth": original["mcpOAuth"]})
 
     def recovery_profiles(self):
         with patch.dict(os.environ, self.env):
@@ -1000,6 +1032,38 @@ printf '%s\\n' "$@"
                 opener["account_opener"]([FIRST, "/project/example.txt"])
             execute.assert_called_once_with("/usr/local/bin/xdg-open", ["/usr/local/bin/xdg-open", "/project/example.txt"])
 
+    @unittest.skipIf(os.name == "nt", "The Debian launcher uses bash and POSIX paths")
+    def test_interactive_login_stops_waiting_on_this_browser_start_failure(self):
+        opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
+        fn = opener["account_opener"]
+        launcher = (source.parent.parent / "workbench/linux-account-desktop.sh").read_text()
+        # Run the actual launcher and failure cleanup, substituting only system services.
+        launcher = launcher.replace(". /usr/local/lib/desktop-start.sh", "desktop_start() { return 1; }")
+        launcher = "systemctl() { return 1; }; sudo() { :; }; flock() { :; }\n" + launcher
+
+        def fail_start(account):
+            result = subprocess.run(["bash", "-c", launcher, "--", account, "default", "shared", "persistent", "browser"],
+                                    env=self.env, capture_output=True, text=True, timeout=3)
+            self.assertEqual(result.returncode, 1, result.stderr)
+
+        with patch.dict(os.environ, self.env):
+            fail_start(FIRST)  # A previous failure must not reject a retry.
+            waits = []
+
+            def wait(_):
+                waits.append(True)
+                if len(waits) == 1:
+                    fail_start(SECOND)
+                elif len(waits) == 2:
+                    fail_start(FIRST)
+                else:
+                    self.fail("login still waiting after Firefox failed to start")
+
+            with patch.dict(fn.__globals__, {"request_workbench": lambda *args: True}), \
+                    patch.object(time, "sleep", wait):
+                self.assertEqual(fn([FIRST, "https://claude.ai/login?state=private"]), 1)
+            self.assertEqual(len(waits), 2)
+
     def test_interactive_login_requests_only_the_matching_display_when_closed(self):
         opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
         fn = opener["account_opener"]
@@ -1101,6 +1165,38 @@ else:
         calls.write_text("")
         self.assertEqual(query([weekly])["usage_status"], "identity_changed")
         self.assertEqual(calls.read_text().splitlines(), ["auth"])
+
+    def test_active_usage_can_correct_an_earlier_weekly_reset(self):
+        self.install_usage_fixture()
+        now = int(time.time())
+        old_week = {"used_percentage": 13, "resets_at": now + 5 * 86400, "observed_at": now - 86400}
+        with patch.dict(os.environ, self.env):
+            base = helper.profile(FIRST)
+            base.mkdir(parents=True)
+            (base / "quota.json").write_text(json.dumps({
+                "identity": self.subject, "observed_at": now - 86400, "seven_day": old_week,
+            }))
+        reset = old_week["resets_at"] - 3600
+        # A redraw from a different terminal is not proof that the reset moved.
+        self.run_helper("statusline", FIRST, data={"rate_limits": {
+            "seven_day": {"used_percentage": 42, "resets_at": reset},
+        }})
+        self.assertEqual(helper.read_quota(base)["seven_day"], old_week)
+        rows = [
+            {"kind": "weekly_all", "percent": 42, "resets_at": datetime.fromtimestamp(reset, timezone.utc).isoformat()},
+            {"kind": "session", "percent": 100, "resets_at": None},
+        ]
+        result = json.loads(self.run_helper("usage", FIRST, self.subject, env={**self.env, "ROWS": json.dumps(rows)}).stdout)
+        self.assertEqual(result["usage_status"], "reported")
+        self.assertEqual(result["quota"]["five_hour"]["used_percentage"], 100)
+        week = result["quota"]["seven_day"]
+        self.assertEqual((week["used_percentage"], week["resets_at"]), (42, reset))
+        self.assertGreaterEqual(week["observed_at"], now)
+        self.assertEqual(helper.read_quota(base)["seven_day"], week)
+        # A query that started before this reading must not undo it.
+        helper.save_usage(base, {"rate_limits": {"seven_day": old_week}}, self.subject,
+                          lambda: self.subject, query_started=now - 1)
+        self.assertEqual(helper.read_quota(base)["seven_day"], week)
 
     def test_legacy_control_windows_and_row_fallback(self):
         self.install_usage_fixture()

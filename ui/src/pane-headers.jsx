@@ -1,8 +1,9 @@
+import { menuAnchor } from "./anchored-menu.mjs";
 import { Download } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
 import { Columns2, Rows2, Archive, ArrowLeft, ArrowRight, ChevronRight, FolderOpen,
   Cookie, Settings, Puzzle, Maximize2, MoreHorizontal, PanelLeftOpen, Plus, RefreshCw, X } from "lucide-react";
-import { BrowserVaultBar } from "./password-vault";
+import { BrowserVaultBar, canUseBrowserVault } from "./password-vault";
 import { WorkspaceTabs } from "./workspace-tabs";
 import { BrowserFavorites } from "./browser-favorites";
 import { BrowserDownloads } from "./browser-downloads";
@@ -56,10 +57,10 @@ export function TerminalHeader({ tab, contentWorkspace, project, metadata, termi
         {canSplit && <>
           <button type="button" className="icon-button" title={tr("向右拆分")} aria-label={tr("向右拆分")}
             aria-haspopup="menu" data-terminal-location={location + "-right"} disabled={busy}
-            onClick={event => onSplit("right", event.currentTarget)}><Columns2 size={15} /></button>
+            onClick={event => onSplit("right", menuAnchor(event))}><Columns2 size={15} /></button>
           <button type="button" className="icon-button" title={tr("向下拆分")} aria-label={tr("向下拆分")}
             aria-haspopup="menu" data-terminal-location={location + "-bottom"} disabled={busy}
-            onClick={event => onSplit("bottom", event.currentTarget)}><Rows2 size={15} /></button>
+            onClick={event => onSplit("bottom", menuAnchor(event))}><Rows2 size={15} /></button>
         </>}
         {tab && (
           <button
@@ -145,6 +146,7 @@ export function BrowserHeader({ accountView, historyRequest, loginReturn, vault,
         tabs={tabs}
         saved={metadata}
         active={tab.id}
+        selectOnPress={accountView}
         label={tr("浏览器标签页")}
         horizontal
         busy={busy}
@@ -169,7 +171,15 @@ export function BrowserHeader({ accountView, historyRequest, loginReturn, vault,
       </button>
       {(exitButton || closeButton) && <div className="browser-window-actions">{exitButton}{closeButton}</div>}
     </div>}
-    <div className="navigation-row">
+    {tab.kind === "editor" ? <div className="navigation-row">
+      <button type="button" className="icon-button" aria-label={tr("恢复编辑器")} title={tr("单独重启编辑器")}
+        disabled={!ready || busy || recoveringEditor} onClick={onRecover}>
+        <RefreshCw size={16} className={recoveringEditor ? "spin" : ""} />
+      </button>
+      <span>{tab.title}</span>
+      {vertical && exitButton}
+      {vertical && closeButton}
+    </div> : <div className="navigation-row">
       <div className="nav-actions">
         <button
           className="icon-button"
@@ -231,15 +241,11 @@ export function BrowserHeader({ accountView, historyRequest, loginReturn, vault,
         <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => onSettings('extensions')}><Puzzle size={16} />{tr("扩展")}</button>
         <BrowserHistory menu requestHistory={requestHistory} shortcuts={focused} ready={ready && !busy} onOpen={onOpen} returnFocusRef={toolsTrigger} />
         {!accountView && <BrowserDownloads menu anchorRef={toolsTrigger} downloads={downloads} ready={ready && !busy} onStatus={onStatus} />}
-        {tab.kind === "editor" && <button className="browser-menu-item" role="menuitem" aria-label={tr("恢复编辑器")} title={tr("单独重启编辑器")}
-          disabled={!ready || busy || recoveringEditor} onClick={onRecover}>
-          <RefreshCw size={16} className={recoveringEditor ? "spin" : ""} /><span>{tr("恢复编辑器")}</span>
-        </button>}
       </div>
-      {vault && !tab.login && !tab.incognito && tab.kind === "web" && <BrowserVaultBar menu tab={tab} vault={vault} ready={ready} onManage={onManageVault} />}
+      {vault && canUseBrowserVault(tab) && <BrowserVaultBar menu tab={tab} vault={vault} ready={ready} onManage={onManageVault} />}
       <div className="browser-settings-menu-row"><button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => onSettings('general')}><Settings size={16} />{tr("设置")}</button></div>
     </div>
-    </div>
+    </div>}
     {cookiesOpen && <BrowserCookies key={`${tab.id}:${tab.url}`} tab={tab} onClose={() => { setCookiesOpen(false); toolsTrigger.current?.focus(); }} />}
     {menu}
     {busy && <div className="progress-line" />}

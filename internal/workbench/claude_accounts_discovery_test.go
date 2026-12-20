@@ -64,19 +64,19 @@ func TestClaudeDefaultDiscoveryJoinAndLiveIdentity(t *testing.T) {
 	join(a, 409)
 	current = a
 	join(a, 200)
-	choice, err := s.selectClaudeAccount("", false, "/p")
+	choice, err := s.selectClaudeAccount("auto", false, "/p")
 	if err != nil || choice.Subject != a.subject() || choice.GuestID != "default" || !validClaudeID(choice.ID) {
 		t.Fatal(choice, err)
 	}
 	current = b
-	if _, err = s.selectClaudeAccount("", false, "/p"); err == nil {
+	if _, err = s.selectClaudeAccount("auto", false, "/p"); err == nil {
 		t.Fatal("selected a default identity that was no longer present")
 	}
 	if v := panel(); len(v.Accounts) != 2 || v.Accounts[1].Email != b.Email || v.Accounts[1].Enabled || v.Accounts[0].Status != "changed" {
 		t.Fatal(v)
 	}
 	join(b, 200)
-	joined, err := s.selectClaudeAccount("", false, "/p")
+	joined, err := s.selectClaudeAccount("auto", false, "/p")
 	if err != nil || joined.ID == choice.ID || joined.Subject != b.subject() || choice.Subject != a.subject() {
 		t.Fatalf("selection lost the original snapshot: %+v %+v %v", choice, joined, err)
 	}
@@ -84,7 +84,7 @@ func TestClaudeDefaultDiscoveryJoinAndLiveIdentity(t *testing.T) {
 		t.Fatalf("inherited A's quota or registered B twice: %+v", v)
 	}
 	unavailable = true
-	if _, err = s.selectClaudeAccount("", false, "/p"); err == nil {
+	if _, err = s.selectClaudeAccount("auto", false, "/p"); err == nil {
 		t.Fatal("stale default identity passed a failed live check")
 	}
 	if v := panel(); v.DetectionStatus != "unavailable" || v.DetectionError == "" || v.Detected != nil {

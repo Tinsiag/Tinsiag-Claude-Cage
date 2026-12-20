@@ -17,6 +17,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { api, native, nativeAvailable } from "./api";
+import { isWindowVisible, subscribeWindowVisibility } from "./window-visibility";
 import { setClientContext } from "./client-context.mjs";
 import { Modal } from "./modal";
 import { applyInterfaceLanguage } from "./interface-language.mjs";
@@ -30,8 +31,6 @@ import { createSessionBootstrapper } from "./workbench-dialog-state.mjs";
 
 const Navigation = createContext(null);
 export const useSSHNavigation = () => useContext(Navigation);
-const windowHidden = () =>
-  document.visibilityState === "hidden" || window.cageWindowVisible === false;
 const identity = (context) =>
   `${context.mode}:${context.connection_id || "disconnected"}`;
 const occupied = (status) =>
@@ -110,13 +109,12 @@ export function ClientRoot({ children }) {
       polling = false;
       // A hidden window only needs to notice a switched connection eventually;
       // returning to the window refreshes at once.
-      if (mounted.current) timer = setTimeout(poll, windowHidden() ? 10000 : 2000);
+      if (mounted.current) timer = setTimeout(poll, isWindowVisible() ? 2000 : 10000);
     }
     const shown = () => {
-      if (started && mounted.current && !windowHidden()) void poll();
+      if (started && mounted.current && isWindowVisible()) void poll();
     };
-    document.addEventListener("visibilitychange", shown);
-    window.addEventListener("cage-window-visibility", shown);
+    const unsubscribe = subscribeWindowVisibility(shown);
     const bootstrap = createSessionBootstrapper({
       initialToken: location.hash.slice(1),
       postSession: (token) => api("/session", { token }),
@@ -148,8 +146,7 @@ export function ClientRoot({ children }) {
       mounted.current = false;
       clearTimeout(timer);
       retryRef.current = null;
-      document.removeEventListener("visibilitychange", shown);
-      window.removeEventListener("cage-window-visibility", shown);
+      unsubscribe();
     };
   }, [refresh]);
   if (!languageReady) return null;
@@ -293,7 +290,7 @@ function Environment({ context, refresh, children }) {
     let live = true,
       timer;
     async function poll() {
-      if (document.visibilityState !== "hidden") await readLocal();
+      if (isWindowVisible()) await readLocal();
       if (live) timer = setTimeout(poll, 4500);
     }
     poll();

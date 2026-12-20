@@ -16,17 +16,68 @@ import (
 
 func stubHostNICs(t *testing.T, ifaces []net.Interface, addresses map[string][]net.Addr) {
 	t.Helper()
-	origList, origAddrs, origNames := listNetInterfaces, netInterfaceAddrs, listPhysicalNames
-	listPhysicalNames = func(context.Context, []net.Interface) (map[string]bool, error) {
-		return map[string]bool{"Ethernet": true, "Wi-Fi": true, "Wi-Fi 2": true}, nil
+	origList, origAddrs, origNames := listNetInterfaces, netInterfaceAddrs, listManualLinks
+	listManualLinks = func(context.Context, []net.Interface) (manualLinks, error) {
+		return manualLinks{"Ethernet": "", "Wi-Fi": "", "Wi-Fi 2": ""}, nil
 	}
 	t.Cleanup(func() {
-		listNetInterfaces, netInterfaceAddrs, listPhysicalNames = origList, origAddrs, origNames
+		listNetInterfaces, netInterfaceAddrs, listManualLinks = origList, origAddrs, origNames
 	})
 	listNetInterfaces = func() ([]net.Interface, error) { return ifaces, nil }
 	netInterfaceAddrs = func(iface net.Interface) ([]net.Addr, error) {
 		return addresses[iface.Name], nil
 	}
+}
+
+func TestTunnelSelectionSurvivesSaveButNotInterfaceReuse(t *testing.T) {
+	const name = "utun4"
+	ifaces := []net.Interface{{Name: name, Index: 5, Flags: net.FlagRunning | net.FlagUp | net.FlagPointToPoint}}
+	addresses := map[string][]net.Addr{name: {ipv4(10, 0, 0, 1)}}
+	stubHostNICs(t, ifaces, addresses)
+	links := manualLinks{name: "original"}
+	listManualLinks = func(context.Context, []net.Interface) (manualLinks, error) { return links, nil }
+	nics, err := ListHostNICs(t.Context())
+	if err != nil || len(nics) != 1 || nics[0].TunnelIPv4 != "10.0.0.1" || nics[0].Selection == name {
+		t.Fatalf("picker = %+v, %v", nics, err)
+	}
+	if _, err := ChooseEgressInterface(t.Context(), name, nil); err == nil {
+		t.Fatal("a saved physical NIC name must not select a tunnel")
+	}
+	profile := t.TempDir()
+	raw := []byte(`{"egress_interface":` + strconv.Quote(nics[0].Selection) + "}")
+	if err := os.WriteFile(filepath.Join(profile, "workbench.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	previous := automaticInterface
+	automaticInterface = func(context.Context) (string, error) {
+		t.Fatal("fell back to a physical NIC")
+		return "", nil
+	}
+	t.Cleanup(func() { automaticInterface = previous })
+	if got, err := EgressInterface(t.Context(), profile); err != nil || got != name {
+		t.Fatalf("proxy received %q, %v", got, err)
+	}
+	assertClosed := func() {
+		t.Helper()
+		got, err := EgressInterface(t.Context(), profile)
+		if got != "" || err == nil || !strings.Contains(err.Error(), "外网保持关闭") || strings.Contains(err.Error(), nics[0].Selection) {
+			t.Fatalf("expected closed gate without internal identifier, got %q, %v", got, err)
+		}
+	}
+	ifaces[0].Flags &^= net.FlagRunning
+	assertClosed()
+	ifaces[0].Flags |= net.FlagRunning
+	addresses[name] = nil
+	assertClosed()
+	addresses[name] = []net.Addr{ipv4(10, 0, 0, 2)}
+	assertClosed()
+	addresses[name] = []net.Addr{ipv4(10, 0, 0, 1)}
+	links[name] = "replacement"
+	assertClosed()
+	links[name] = ""
+	assertClosed()
+	delete(links, name)
+	assertClosed()
 }
 
 func ipv4(a, b, c, d byte) net.Addr {

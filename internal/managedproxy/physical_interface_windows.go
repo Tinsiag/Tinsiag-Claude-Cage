@@ -149,19 +149,47 @@ func selectWindowsPhysicalInterface(adapters map[uint32]windowsPhysicalAdapter, 
 	return name
 }
 
-// Manual selection is limited to hardware. The automatic Hyper-V fallback
-// remains subject to its original MAC and default-route checks.
-func physicalNames(ctx context.Context, ifaces []net.Interface) (map[string]bool, error) {
-	names := make(map[string]bool)
+// Only the manual picker and validation use this list. Automatic selection
+// still goes through windowsPhysicalAdapters and the IPv4 route table.
+func manualEgressLinks(ctx context.Context, ifaces []net.Interface) (manualLinks, error) {
+	names := manualLinks{}
 	for _, iface := range ifaces {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		row := windows.MibIfRow2{InterfaceIndex: uint32(iface.Index)}
 		if windows.GetIfEntry2Ex(windows.MibIfEntryNormalWithoutStatistics, &row) == nil &&
-			row.InterfaceAndOperStatusFlags&windowsHardwareInterface != 0 {
-			names[iface.Name] = true
+			windowsManualEgress(iface, &row) {
+			if row.InterfaceAndOperStatusFlags&windowsHardwareInterface != 0 {
+				names[iface.Name] = ""
+			} else if row.InterfaceGuid != (windows.GUID{}) {
+				names[iface.Name] = row.InterfaceGuid.String()
+			}
 		}
 	}
 	return names, nil
+}
+
+func windowsManualEgress(iface net.Interface, row *windows.MibIfRow2) bool {
+	// An index can be reused between net.Interfaces and GetIfEntry2Ex.
+	// Never authorize the old name using the replacement adapter's row.
+	if windows.UTF16ToString(row.Alias[:]) != iface.Name {
+		return false
+	}
+	// Keep disabled entries visible, but reject a link that went down
+	// after the snapshot used by requireEgressInterface.
+	if iface.Flags&net.FlagRunning != 0 && row.OperStatus != windows.IfOperStatusUp {
+		return false
+	}
+	if row.InterfaceAndOperStatusFlags&windowsHardwareInterface != 0 {
+		return true
+	}
+	// IF_TYPE_PROP_VIRTUAL also covers unrelated virtual devices. Match
+	// the driver description (Windows may append " #2"), not the user alias.
+	const ifTypePropVirtual = 53
+	if row.Type != ifTypePropVirtual || row.PhysicalAddressLength != 0 {
+		return false
+	}
+	base := windowsAdapterBase(windows.UTF16ToString(row.Description[:]))
+	return base == "sing-tun Tunnel" || base == "Wintun Userspace Tunnel"
 }

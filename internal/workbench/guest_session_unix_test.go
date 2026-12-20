@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 )
 
@@ -87,6 +88,43 @@ func TestGuestSharedPreservesPathWithProfileTemplateText(t *testing.T) {
 	reply, sent, err := s.guestShared(ctx, "printf %s '"+path+"'")
 	if err != nil || !sent || reply.code != 0 || string(reply.stdout) != path {
 		t.Fatalf("path returned by guest: %q, sent=%v, err=%v", reply.stdout, sent, err)
+	}
+}
+
+// #1546: one available SSH slot must suffice to attach the next project.
+// The control session can prepare and verify the mount while SSHFS uses
+// that slot for the project's own confined file stream.
+func TestProjectShareWithOneRemainingSSHConnection(t *testing.T) {
+	s := testServer(t)
+	h := newFakeSSHHost(t)
+	bin := h.dir(t, "usr/bin")
+	for name, body := range map[string]string{
+		"sudo":       "exit 0",
+		"findmnt":    "exit 1",
+		"mountpoint": "test -f \"$HOME/attached\"",
+		"ssh": "case \"$*\" in *'exec sshfs '*) ;; *) exit 255 ;; esac\n" +
+			"touch " + shellescape.Quote(h.path("attached")) + "\nexec cat",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	_, sent, err := s.link().session.run(ctx, ctx, func(ctx context.Context) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, "python3", "-I", "-u", "-c", guestSessionServer)
+		cmd.Env = []string{"HOME=" + h.root, "PATH=" + bin + ":/usr/bin:/bin"}
+		return cmd
+	}, "true")
+	if err != nil || !sent {
+		t.Fatalf("opening control connection: sent=%v, err=%v", sent, err)
+	}
+	defer s.closeProjectShares()
+	project := settledTempDir(t)
+	if err := s.ensureProjectShare(project); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(project); err != nil || len(files) != 0 {
+		t.Fatalf("mount probe was not cleaned up: %v %v", files, err)
 	}
 }
 
@@ -195,15 +233,22 @@ func TestGuestSessionFallsBackOnlyBeforeTheScriptIsSent(t *testing.T) {
 	}
 
 	run, session, opened := localGuestSession(t)
+	dir := t.TempDir()
+	// Wait for the script itself to start. Closing during the handshake
+	// legitimately reports it as unsent. Removing the marker also lets
+	// the shell exit if it outlives the local server.
+	script := "marker=" + shellescape.Quote(filepath.Join(dir, "started")) + `
+: > "$marker"
+while [ -e "$marker" ] && (( SECONDS < 30 )); do sleep 0.1; done`
 	done := make(chan error, 1)
 	go func() {
-		_, sent, err := run(context.Background(), "sleep 30")
+		_, sent, err := run(context.Background(), script)
 		if !sent {
 			err = errors.New("a script cut off by the connection was reported as unsent")
 		}
 		done <- err
 	}()
-	time.Sleep(200 * time.Millisecond)
+	waitPeerFile(t, dir, "started")
 	session.close()
 	if err := <-done; !errors.Is(err, errGuestSessionEnded) {
 		t.Fatal(err)

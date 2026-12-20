@@ -4,10 +4,10 @@ import { InlineSelect } from "./inline-select";
 import { useTranslation } from "./interface-language.mjs";
 
 function egressNICOption(nic, tr) {
-  if (nic.missing) return { label: tr("{0}（不存在）", nic.name), disabled: true };
   if (!nic.up) return { label: tr("{0}（未启用）", nic.name), disabled: true };
   if (!nic.ipv4) return { label: tr("{0}（无 IPv4）", nic.name), disabled: true };
-  return { label: nic.name, disabled: false };
+  const label = nic.tunnel_ipv4 ? `${nic.name} · ${nic.tunnel_ipv4}` : nic.name;
+  return { label, disabled: false };
 }
 
 export function EgressInterfaceRow({ value = "", onChange, disabled, apiClient = api }) {
@@ -28,8 +28,9 @@ export function EgressInterfaceRow({ value = "", onChange, disabled, apiClient =
       });
     return () => controller.abort();
   }, [apiClient, revision]);
-  const missing = value && interfaces && !interfaces.some((nic) => nic.name === value);
-  const options = missing ? [{ name: value, missing: true }, ...interfaces] : interfaces || [];
+  const options = interfaces || [];
+  const missing = Boolean(value) && !options.some((nic) => (nic.selection || nic.name) === value);
+  const selectedName = value?.split("/")[0];
 
   return (
     <div
@@ -49,10 +50,16 @@ export function EgressInterfaceRow({ value = "", onChange, disabled, apiClient =
           disabled={disabled || (!interfaces && !error)}
         >
           <option value="">{tr("自动")}</option>
+          {missing && (
+            <option value={value} disabled>
+              {interfaces ? tr("{0}（不存在）", selectedName) : selectedName}
+            </option>
+          )}
           {options.map((nic) => {
             const option = egressNICOption(nic, tr);
+            const selection = nic.selection || nic.name;
             return (
-              <option key={nic.name} value={nic.name} disabled={option.disabled}>
+              <option key={selection} value={selection} disabled={option.disabled}>
                 {option.label}
               </option>
             );

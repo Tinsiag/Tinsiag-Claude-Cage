@@ -2,6 +2,8 @@ package managedproxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,14 +32,20 @@ var (
 	// Tests replace it; production stays on PhysicalInterface.
 	automaticInterface = PhysicalInterface
 
-	listPhysicalNames = physicalNames
+	listManualLinks = manualEgressLinks
 )
+
+// A present key with an empty value is a regular uplink. Tunnels also
+// require their OS identity, so a reused device name cannot opt one in.
+type manualLinks map[string]string
 
 // HostNIC is one host interface the egress setting can offer.
 type HostNIC struct {
-	Name string `json:"name"`
-	Up   bool   `json:"up"`
-	IPv4 bool   `json:"ipv4"`
+	Name       string `json:"name"`
+	Up         bool   `json:"up"`
+	IPv4       bool   `json:"ipv4"`
+	Selection  string `json:"selection"`
+	TunnelIPv4 string `json:"tunnel_ipv4,omitempty"`
 }
 
 type egressNICFailure int
@@ -50,16 +58,37 @@ const (
 	egressNICUnusable
 )
 
-// NormalizeEgressInterface maps the stored setting to the automatic choice
-// or a single interface name. Even a NIC named "auto" is a manual choice.
-func NormalizeEgressInterface(name string) (string, error) {
-	if name == "" {
+// Physical interfaces keep their original names. A slash cannot appear
+// in an interface name, and older versions reject it instead of binding
+// a tunnel using only its name.
+func NormalizeEgressInterface(selected string) (string, error) {
+	if selected == "" {
 		return "", nil
 	}
-	if strings.TrimSpace(name) != name || len(name) > maxEgressInterfaceName || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00\r\n") {
+	name, id, tunnel := strings.Cut(selected, "/")
+	if !validEgressName(name) {
 		return "", errEgressNameInvalid
 	}
-	return name, nil
+	if tunnel {
+		if len(id) != 32 {
+			return "", errEgressNameInvalid
+		}
+		if _, err := hex.DecodeString(id); err != nil {
+			return "", errEgressNameInvalid
+		}
+	}
+	return selected, nil
+}
+
+func validEgressName(name string) bool {
+	return name != "" && strings.TrimSpace(name) == name && len(name) <= maxEgressInterfaceName &&
+		name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00\r\n")
+}
+
+// TunnelSelection distinguishes selections that must recheck identity
+// before reuse, even when the named interface is still up.
+func TunnelSelection(selected string) bool {
+	return strings.Contains(selected, "/")
 }
 
 // ChooseEgressInterface applies one egress NIC setting. An empty selection
@@ -67,14 +96,11 @@ func NormalizeEgressInterface(name string) (string, error) {
 // IPv4 address. A failed manual choice is returned as an error and is never
 // replaced with another NIC.
 func ChooseEgressInterface(ctx context.Context, selected string, automatic func(context.Context) (string, error)) (string, error) {
-	name, err := NormalizeEgressInterface(selected)
-	if err != nil {
-		return "", err
-	}
-	if name == "" {
+	if selected == "" {
 		return automatic(ctx)
 	}
-	return requireEgressInterface(ctx, name)
+	nic, err := ManualEgressNIC(ctx, selected)
+	return nic.Name, err
 }
 
 // EgressInterface is the interface the proxy core must bind for profile.
@@ -86,52 +112,69 @@ func EgressInterface(ctx context.Context, profile string) (string, error) {
 	return ChooseEgressInterface(ctx, selected, automaticInterface)
 }
 
-// Resolve case on Windows before checking hardware eligibility.
-func requireEgressInterface(ctx context.Context, name string) (string, error) {
+// ManualEgressNIC resolves the current OS spelling and verifies the
+// selection against the same snapshot format offered in the picker.
+func ManualEgressNIC(ctx context.Context, selected string) (HostNIC, error) {
+	if _, err := NormalizeEgressInterface(selected); err != nil || selected == "" {
+		return HostNIC{}, errEgressNameInvalid
+	}
+	name, _, _ := strings.Cut(selected, "/")
 	ifaces, err := listNetInterfaces()
 	if err != nil {
-		return "", errHostNICUnreadable
+		return HostNIC{}, errHostNICUnreadable
 	}
 	iface, found := matchHostInterface(name, ifaces, runtime.GOOS == "windows")
 	if !found {
-		return "", egressNICError(name, egressNICMissing)
+		return HostNIC{}, egressNICError(name, egressNICMissing)
 	}
-	if kind := classifyHostNIC(iface); kind != egressNICOK {
-		return "", egressNICError(iface.Name, kind)
+	kind, address := classifyHostNIC(iface)
+	if kind != egressNICOK {
+		return HostNIC{}, egressNICError(iface.Name, kind)
 	}
-	physical, err := listPhysicalNames(ctx, []net.Interface{iface})
+	links, err := listManualLinks(ctx, []net.Interface{iface})
 	if err != nil {
-		return "", err
+		return HostNIC{}, err
 	}
-	if !physical[iface.Name] {
-		return "", egressNICError(iface.Name, egressNICUnusable)
+	id, ok := links[iface.Name]
+	nic := hostNIC(iface, address, id)
+	if !ok || nic.Selection != iface.Name+selected[len(name):] {
+		return HostNIC{}, egressNICError(iface.Name, egressNICUnusable)
 	}
-	return iface.Name, nil
+	return nic, nil
 }
 
-// ListHostNICs offers only the same hardware that a manual binding accepts.
+func hostNIC(iface net.Interface, address, tunnelID string) HostNIC {
+	nic := HostNIC{Name: iface.Name, Selection: iface.Name, IPv4: address != "",
+		Up: iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagRunning != 0}
+	if tunnelID != "" {
+		sum := sha256.Sum256([]byte(tunnelID + "\x00" + address))
+		nic.Selection += "/" + hex.EncodeToString(sum[:16])
+		nic.TunnelIPv4 = address
+	}
+	return nic
+}
+
+// ListHostNICs offers the same links that a manual binding accepts.
 func ListHostNICs(ctx context.Context) ([]HostNIC, error) {
 	ifaces, err := listNetInterfaces()
 	if err != nil {
 		return nil, errHostNICUnreadable
 	}
-	physical, err := listPhysicalNames(ctx, ifaces)
+	links, err := listManualLinks(ctx, ifaces)
 	if err != nil {
 		return nil, err
 	}
 	out := []HostNIC{}
 	for _, iface := range ifaces {
-		if !physical[iface.Name] || iface.Flags&net.FlagLoopback != 0 {
+		id, ok := links[iface.Name]
+		if !ok || !validEgressName(iface.Name) || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		if name, err := NormalizeEgressInterface(iface.Name); err != nil || name == "" {
+		nic := hostNIC(iface, routableIPv4(iface), id)
+		if id != "" && (!nic.Up || !nic.IPv4) {
 			continue
 		}
-		out = append(out, HostNIC{
-			Name: iface.Name,
-			Up:   iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagRunning != 0,
-			IPv4: routableIPv4(iface),
-		})
+		out = append(out, nic)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
@@ -170,31 +213,32 @@ func matchHostInterface(name string, ifaces []net.Interface, foldCase bool) (net
 	return net.Interface{}, false
 }
 
-func classifyHostNIC(iface net.Interface) egressNICFailure {
+func classifyHostNIC(iface net.Interface) (egressNICFailure, string) {
 	if iface.Flags&net.FlagLoopback != 0 {
-		return egressNICUnusable
+		return egressNICUnusable, ""
 	}
 	if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagRunning == 0 {
-		return egressNICDisabled
+		return egressNICDisabled, ""
 	}
-	if !routableIPv4(iface) {
-		return egressNICNoIPv4
+	address := routableIPv4(iface)
+	if address == "" {
+		return egressNICNoIPv4, ""
 	}
-	return egressNICOK
+	return egressNICOK, address
 }
 
-func routableIPv4(iface net.Interface) bool {
+func routableIPv4(iface net.Interface) string {
 	addresses, err := netInterfaceAddrs(iface)
 	if err != nil {
-		return false
+		return ""
 	}
 	for _, address := range addresses {
 		ip, _, err := net.ParseCIDR(address.String())
 		if err == nil && ip.To4() != nil && !ip.IsLinkLocalUnicast() && !ip.IsLoopback() && !ip.IsUnspecified() {
-			return true
+			return ip.String()
 		}
 	}
-	return false
+	return ""
 }
 
 func egressNICError(name string, kind egressNICFailure) error {

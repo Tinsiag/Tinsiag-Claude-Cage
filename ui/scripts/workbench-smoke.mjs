@@ -105,16 +105,14 @@ try {
   await page.getByRole("button", { name: "工作台", exact: true }).hover();
   await actions.waitFor({ state: "hidden" });
   await terminalTab.focus();
-  // WebKit's default keyboard mode skips buttons when tabbing. The tab's
-  // context-menu shortcut reaches its actions in that mode too.
-  await terminalTab.press(process.env.CAGE_TEST_BROWSER === "webkit" ? "Shift+F10" : "Tab");
+  // WebKit's default keyboard mode skips buttons when tabbing.
+  if (process.env.CAGE_TEST_BROWSER === "webkit") await actions.getByRole("button", {name:"置顶"}).focus();
+  else await terminalTab.press("Tab");
   assert.equal(await page.locator(":focus").getAttribute("aria-label"), "置顶");
   await page.keyboard.press("Enter");
   await actions.getByRole("button", { name: "取消置顶", exact: true }).click();
-  const renameButton = actions.getByRole("button", { name: "重命名", exact: true });
-  await renameButton.hover();
-  await actions.getByText("重命名", { exact: true }).waitFor();
-  await renameButton.click();
+  await terminalTab.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "重命名", exact: true }).click();
   await page.getByLabel("标签名称").fill("开发终端");
   await page.getByRole("button", { name: "保存名称" }).click();
   await page.getByRole("tab", { name: "开发终端" }).waitFor();
@@ -336,14 +334,17 @@ try {
     "两个项目终端各自归组、指定目录新建不受最后打开项目影响、浏览器与终端保持运行",
   );
   const deleteTab = page.getByRole("tab", { name: "终端 3", exact: true });
-  const remove = page.getByRole("group", { name: "终端 3 的操作" }).getByRole("button", { name: "关闭终端", exact: true });
+  const remove = async () => {
+    await page.getByRole("group", { name: "终端 3 的操作" }).locator('[aria-haspopup="menu"]').click();
+    await page.getByRole("menuitem", { name: "关闭终端", exact: true }).click();
+  };
   await deleteTab.hover();
-  await remove.click();
+  await remove();
   const confirmClose = page.getByRole("dialog", { name: "关闭这个终端会话？" });
   await confirmClose.getByRole("button", { name: "取消" }).click();
   assert.equal(state.terminals.length, 3);
   await deleteTab.hover();
-  await remove.click();
+  await remove();
   await confirmClose.getByRole("button", { name: "关闭终端" }).click();
   await deleteTab.waitFor({ state: "detached" });
   assert.equal(state.terminals.length, 2);

@@ -66,7 +66,7 @@ import {
 } from "./proxy-route.mjs";
 import { RelayHopField } from "./relay-hop-field";
 import { ProxyYAMLInput } from "./proxy-yaml-input";
-import { LocalConfigImport } from "./local-config-import";
+import { LocalConfigImport, ProxyMigrationGuide } from "./local-config-import";
 import { getClientContext } from "./client-context.mjs";
 import { useWindowVisibility } from "./window-visibility";
 import "./proxy.css";
@@ -1214,7 +1214,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                   ? tr("Cage 自带核心运行中")
                   : tr("核心未就绪")
                 : tr("请选择节点后应用，未配置时无法联网")}{" "}
-              {!needsMigration && "· " + tr("独立端口 {0}", proxy.port)}
+              {needsMigration ? <ProxyMigrationGuide onError={setError} /> : "· " + tr("独立端口 {0}", proxy.port)}
             </span>
           </div>
           {needsMigration ? (
@@ -1416,7 +1416,6 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                         {final ? (
                           <>
                             <InlineSelect
-                              inline
                               id={`proxy-hop-${index}`}
                               aria-label={label}
                               value={hop.node_id}
@@ -1718,7 +1717,6 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                 />
               </div>
               <InlineSelect
-                inline
                 aria-label={tr("节点来源")}
                 value={source}
                 onValueChange={(next) => setSource(next)}
@@ -2125,7 +2123,6 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                   <label>
                     {tr("自动更新间隔")}
                     <InlineSelect
-                      inline
                       aria-label={tr("自动更新间隔")}
                       value={form.interval_hours}
                       onValueChange={(next) =>
@@ -2280,7 +2277,6 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                     <label>
                       {tr("协议")}
                       <InlineSelect
-                        inline
                         aria-label={tr("协议")}
                         value={manual.type}
                         onValueChange={(next) =>
@@ -2328,7 +2324,6 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                     <label>
                       {tr("认证方式")}
                       <InlineSelect
-                        inline
                         aria-label={tr("认证方式")}
                         value={manual.sshAuth}
                         onValueChange={(next) => setManual({

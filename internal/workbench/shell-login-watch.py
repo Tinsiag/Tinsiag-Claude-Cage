@@ -3,6 +3,7 @@ import ctypes
 import json
 import os
 import select
+import socket
 import struct
 import sys
 from pathlib import Path
@@ -57,12 +58,80 @@ refresh()
 wake = select.poll()
 wake.register(fd, select.POLLIN)
 wake.register(sys.stdin, select.POLLIN | select.POLLHUP)
+
+# One private Linux socket shares the existing SSH watch. Only ordinary
+# terminal processes registered by this controller can request an account.
+server = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+server.bind("\0" + str(home / ".cache/terminal-accounts.sock"))
+server.listen()
+wake.register(server, select.POLLIN)
+clients = {}
+running = {}
+pending = b""
+
+
+def accept_command():
+    client, _ = server.accept()
+    try:
+        pid, uid, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != os.getuid():
+            return
+        client.settimeout(1)
+        args = json.loads(client.recv(256 * 1024))
+        proc = Path("/proc") / str(pid)
+        session = next(v.split(b"=", 1)[1] for v in (proc / "environ").read_bytes().split(b"\0")
+                       if v.startswith(b"TERM_SESSION_ID="))
+        if len(session) != 32:
+            return
+        request = {"session": session.decode(), "args": args, "cwd": os.readlink(proc / "cwd")}
+        ident = os.pidfd_open(pid)
+        clients[ident] = client
+        print(json.dumps(dict(request, id=ident)), flush=True)
+        client = None
+    except (OSError, StopIteration, ValueError):
+        pass
+    finally:
+        if client is not None:
+            client.close()
+
+
+def respond(line):
+    response = json.loads(line)
+    ident = response.pop("id")
+    client = clients.pop(ident)
+    try:
+        client.sendall(json.dumps(response).encode())
+    except OSError:
+        pass
+    finally:
+        client.close()
+    if "start" in response:
+        # A pidfd follows exec and closes on process exit, including SIGKILL.
+        # No control socket or extra descriptor is inherited by Claude.
+        running[ident] = True
+        wake.register(ident, select.POLLIN)
+    else:
+        os.close(ident)
+
+
 while True:
     ready = dict(wake.poll())
-    if sys.stdin.fileno() in ready and not os.read(sys.stdin.fileno(), 64):
-        # Capture a login followed immediately by shell exit.
-        refresh()
-        break
+    if sys.stdin.fileno() in ready:
+        data = os.read(sys.stdin.fileno(), 65536)
+        if not data:
+            refresh()
+            break
+        pending += data
+        while b"\n" in pending:
+            line, pending = pending.split(b"\n", 1)
+            respond(line)
+    for ident in ready.keys() & running.keys():
+        wake.unregister(ident)
+        os.close(ident)
+        del running[ident]
+        print(json.dumps({"id": ident, "done": True}), flush=True)
+    if server.fileno() in ready:
+        accept_command()
     if fd not in ready:
         continue
     data = os.read(fd, 65536)

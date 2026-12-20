@@ -165,4 +165,11 @@ static int media_plugins_disable_dmabuf_default(const char *root) {
     return setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0) == 0;
 }
 
+/* On WebKitGTK the codec probe can enter GStreamer GL and terminate the
+ * web process even before the workbench has opened a remote screen. */
+static int media_plugins_allow_video_probe(int software_fallback) {
+    const char *disabled = getenv("WEBKIT_DISABLE_DMABUF_RENDERER");
+    return !software_fallback && (!disabled || strcmp(disabled, "1") != 0);
+}
+
 #endif

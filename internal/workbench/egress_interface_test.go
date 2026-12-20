@@ -74,14 +74,16 @@ func TestManualEgressNICIsSavedAndRebindsTheCore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := ""
+	var chosen managedproxy.HostNIC
 	for _, nic := range nics {
 		if nic.Up && nic.IPv4 {
-			name = nic.Name
-			break
+			chosen = nic
+			if nic.TunnelIPv4 != "" {
+				break
+			}
 		}
 	}
-	if name == "" {
+	if chosen.Selection == "" {
 		t.Skip("this host has no up IPv4 NIC to save as a manual egress")
 	}
 	prevValidate, prevStart := validateProxyCore, startProxyCore
@@ -95,9 +97,9 @@ func TestManualEgressNICIsSavedAndRebindsTheCore(t *testing.T) {
 		return nil
 	}
 	next := settingsView(old, s.preferences)
-	next.EgressInterface = name
+	next.EgressInterface = chosen.Selection
 	cfg, prefs, err := proposedSettings(next, old, s.profile)
-	if err != nil || prefs.EgressInterface != name {
+	if err != nil || prefs.EgressInterface != chosen.Selection {
 		t.Fatalf("prefs=%q err=%v", prefs.EgressInterface, err)
 	}
 	if err := s.apply(savedProfile{Config: cfg, Preferences: prefs}, false); err != nil {
@@ -106,13 +108,16 @@ func TestManualEgressNICIsSavedAndRebindsTheCore(t *testing.T) {
 	if !rebound {
 		t.Fatal("saving a manual NIC did not rebind the proxy core")
 	}
-	if s.preferences.EgressInterface != name {
+	if s.preferences.EgressInterface != chosen.Selection {
 		t.Fatalf("memory preference = %q", s.preferences.EgressInterface)
 	}
 	raw, err := os.ReadFile(filepath.Join(s.profile, "workbench.json"))
 	var saved Preferences
-	if err != nil || json.Unmarshal(raw, &saved) != nil || saved.EgressInterface != name {
+	if err != nil || json.Unmarshal(raw, &saved) != nil || saved.EgressInterface != chosen.Selection {
 		t.Fatalf("preference not stored: %s %v", raw, err)
+	}
+	if bound, err := managedproxy.EgressInterface(t.Context(), s.profile); err != nil || bound != chosen.Name {
+		t.Fatalf("stored selection resolved to %q, want the OS name %q: %v", bound, chosen.Name, err)
 	}
 }
 
@@ -153,6 +158,26 @@ func TestHostInterfaceListRequiresSession(t *testing.T) {
 	w := request(s, "GET", "/api/host/interfaces", "", "", true)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"interfaces"`) {
 		t.Fatalf("list status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestStoppedVMDoesNotTrustReusedTunnelName(t *testing.T) {
+	s, _ := interfaceMonitorServer(t)
+	if err := os.Remove(filepath.Join(s.instanceDir(), "cage-running.json")); err != nil {
+		t.Fatal(err)
+	}
+	s.preferences.EgressInterface = "utun9999/" + strings.Repeat("a", 32)
+	if err := os.WriteFile(filepath.Join(s.profile, "proxy", "config.yaml"), []byte("interface-name: utun9999\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prevAvailable, prevRunning := proxyInterfaceAvailable, proxyInterfaceCoreRunning
+	t.Cleanup(func() { proxyInterfaceAvailable, proxyInterfaceCoreRunning = prevAvailable, prevRunning })
+	// The old fast path only verified an up interface with the same name.
+	proxyInterfaceAvailable = func(string) bool { return true }
+	proxyInterfaceCoreRunning = func(context.Context, string, managedproxy.Store) bool { return true }
+	observed := s.observeProxyInterface(t.Context())
+	if observed.err == nil || !observed.stoppedCoreDeadInterface || observed.name != "" {
+		t.Fatalf("idle proxy trusted a name without a matching tunnel: %+v", observed)
 	}
 }
 

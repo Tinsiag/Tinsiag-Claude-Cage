@@ -12,7 +12,7 @@ export function accountInstance(item, accounts) {
 // display through the registry on first use, never by guessing a display ID.
 export function accountBrowsers(catalog) {
   const bound = (catalog?.instances || []).filter(item => item.browser_profile);
-  const accounts = catalog?.accounts || [];
+  const accounts = (catalog?.accounts || []).filter(owner => !owner.browser_removed);
   const byOwner = new Map(bound.map(item => [item.account_id, item]));
   const rows = accounts.map(owner => byOwner.get(owner.id) ||
     { ...owner, account_id: owner.id, running: false, unassigned: true });
@@ -214,8 +214,12 @@ export function loginDestination(pending, sessions, view) {
   const current = sessions.find(item => item.id === pending.session);
   if (current?.kind === "claude-login" &&
       (!current.closed || current.background_login || current.login_pending)) return null;
-  if (!view.desktopOpen || view.settingsOpen || view.managementPage ||
-      view.activeDesktopID !== pending.id) return "";
+  if (!view.desktopOpen || view.settingsOpen || view.managementPage || view.showHome ||
+      view.dialog || view.safetyOpen || view.activeDesktopID !== pending.id) return "";
+  if (pending.request) {
+    if (!current || current.closed || current.paused || current.generation !== pending.generation) return "";
+    if (current.login_return !== pending.request) return null;
+  }
   if (pending.origin === "terminal") return current ? "terminal:" + pending.session : "";
   return "claude-accounts";
 }

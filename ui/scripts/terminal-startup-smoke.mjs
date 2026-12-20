@@ -12,8 +12,13 @@ for (const platform of ["darwin", "windows", "linux"]) {
   let terminalSocket;
   const inputs = [];
   try {
+    await page.route("**/api/claude-accounts*", route => route.fulfill({ json: {
+      accounts: ["work", "personal"].map(id => ({ id, label: id, email: id + "@example.test", status: "ready", enabled: true })),
+      default_account: "personal",
+    } }));
     await page.route("**/api/terminals", route => {
       if (route.request().method() !== "POST") return route.fallback();
+      assert.equal(route.request().postDataJSON().claude_account_id, "personal");
       const tab = { id: "startup-test", title: "Claude 1", kind: "claude", workspace: state.settings.workspace, cli_session_id: "fixture-cli", cli_starting: true };
       state.terminals = [tab];
       return route.fulfill({ json: tab });
@@ -30,6 +35,7 @@ for (const platform of ["darwin", "windows", "linux"]) {
     await page.getByRole("button", { name: "启动 Cage 环境", exact: true }).click();
     await page.getByRole("button", { name: "新建终端", exact: true }).first().click();
     await page.getByRole("menuitem", { name: /Claude/ }).first().click();
+    await page.getByRole("combobox", { name: "启动账号" }).getByText(/personal/).waitFor();
     await page.getByRole("button", { name: "创建 Claude Code 终端", exact: true }).click();
     await page.getByText("正在准备 Claude 会话…", { exact: true }).waitFor();
     await page.waitForFunction(() => document.querySelector(".xterm-rows")?.textContent.includes("Loading development channels"));

@@ -371,6 +371,34 @@ func TestCageCustomSetupUsesBashRegardlessOfGuestLoginShell(t *testing.T) {
 	}
 }
 
+func TestCageSetupKeepsManualResourcesAboveHalf(t *testing.T) {
+	oldMem, oldCPU := host.MemGiB, host.CPUs
+	t.Cleanup(func() { host.MemGiB, host.CPUs = oldMem, oldCPU })
+	host.MemGiB = func() int { return 36 }
+	host.CPUs = func() int { return 14 }
+	t.Setenv("AGENT_VM_HOST_SHARE", "")
+	if err := os.Unsetenv("AGENT_VM_HOST_SHARE"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		config       string
+		memory, cpus int
+	}{
+		{filepath.Join(t.TempDir(), "config.json"), 24, 10},
+		{"", 18, 7}, // Standalone agent-vm still clamps command-line requests.
+	} {
+		t.Setenv(cage.ConfigEnv, tc.config)
+		te := newTestEnv(t, vmtest.New())
+		if code := te.setupBase([]string{"setup", "--preinstall=none", "--memory=24", "--cpus=10"}); code != 0 {
+			t.Fatal(te.out())
+		}
+		base := te.fake.VMs[vmname.Template]
+		if base == nil || base.Memory != int64(tc.memory)<<30 || base.CPUs != tc.cpus {
+			t.Fatalf("expected %d GiB / %d CPUs, got %+v: %s", tc.memory, tc.cpus, base, te.out())
+		}
+	}
+}
+
 func TestCageSetupResumesExistingBuild(t *testing.T) {
 	t.Setenv("CLAUDE_CAGE_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	te := newTestEnv(t, vmtest.New())

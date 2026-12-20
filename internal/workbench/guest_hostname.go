@@ -346,7 +346,7 @@ else
 fi
 lock=%s
 test ! -e "$lock"
-test ! -L "$lock"`, shellescape.Quote(profile.BrowserUsername), shellescape.Quote(profile.BrowserHomePath()+"/.mozilla/firefox/default/lock"))
+test ! -L "$lock"`, shellescape.Quote(profile.BrowserUsername), shellescape.Quote(profile.BrowserHomePath()+"/.mozilla/firefox/editor/lock"))
 	command := shellescape.QuoteCommand([]string{"sudo", "-n", "bash", "-c", stop})
 	if _, err := s.guest(ctx, command); err != nil {
 		return errors.New("Firefox 未能正常关闭，主机名未能安全修改")

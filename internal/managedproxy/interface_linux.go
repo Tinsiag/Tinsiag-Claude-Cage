@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+	"golang.org/x/sys/unix"
 )
 
 func linuxPhysicalInterface(ctx context.Context) (string, error) {
@@ -110,6 +111,48 @@ func selectLinuxPhysicalInterface(routes string, usable map[string]bool) (string
 func physicalNames(ctx context.Context, ifaces []net.Interface) (map[string]bool, error) {
 	sessions, _ := os.ReadFile("/proc/net/pppoe")
 	return linuxPhysicalNames(ctx, ifaces, "/sys/class/net", sessions, activePPPoE)
+}
+
+func manualEgressLinks(ctx context.Context, ifaces []net.Interface) (manualLinks, error) {
+	physical, err := physicalNames(ctx, ifaces)
+	if err != nil {
+		return nil, err
+	}
+	links := manualLinks{}
+	for _, iface := range ifaces {
+		if physical[iface.Name] {
+			links[iface.Name] = ""
+		} else if id := linuxTunnelIdentity("/sys/class/net", iface); id != "" {
+			links[iface.Name] = id
+		}
+	}
+	return links, nil
+}
+
+// A TUN device can have any name. Check the kernel flags (not TAP),
+// then tie the choice to the ifindex in this boot.
+func linuxTunnelIdentity(root string, iface net.Interface) string {
+	if !validEgressName(iface.Name) || iface.Flags&net.FlagPointToPoint == 0 || len(iface.HardwareAddr) != 0 {
+		return ""
+	}
+	dir := filepath.Join(root, iface.Name)
+	data, err := os.ReadFile(filepath.Join(dir, "tun_flags"))
+	if err != nil {
+		return ""
+	}
+	flags, err := strconv.ParseUint(strings.TrimSpace(string(data)), 0, 32)
+	if err != nil || flags&(unix.IFF_TUN|unix.IFF_TAP) != unix.IFF_TUN {
+		return ""
+	}
+	idx, err := os.ReadFile(filepath.Join(dir, "ifindex"))
+	if err != nil || strings.TrimSpace(string(idx)) != strconv.Itoa(iface.Index) {
+		return ""
+	}
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil || len(boot) == 0 {
+		return ""
+	}
+	return string(boot) + strconv.Itoa(iface.Index)
 }
 
 func linuxPhysicalNames(ctx context.Context, ifaces []net.Interface, sysRoot string, sessions []byte, active func(context.Context, map[string]bool) map[string]bool) (map[string]bool, error) {

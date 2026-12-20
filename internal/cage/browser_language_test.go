@@ -60,7 +60,9 @@ printf 'installed %s' "$(cat "$FIXTURE/installed")"
 				"apt-get": `#!/bin/sh
 set -eu
 [ "$DEBIAN_FRONTEND" = noninteractive ]
-[ "$APT_CONFIG" = "$FIXTURE/apt.conf" ]
+[ "$1" = -c ]
+[ "$2" = "$FIXTURE/apt.conf" ]
+shift 2
 printf '%s\n' "$*" >> "$FIXTURE/requests"
 [ "$1" = -o ]
 case "$2" in DPkg::Lock::Timeout=*) ;; *) exit 92;; esac

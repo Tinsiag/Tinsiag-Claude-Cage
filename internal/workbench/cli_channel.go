@@ -844,6 +844,15 @@ func (s *Server) prepareTerminalConversation(workspace string, selection claudeS
 	if selection.ID == "" && selection.Subject == "" {
 		selection.GuestID = ""
 	}
+	if existing != "" && record.Account == selection {
+		if a := list.find(selection.ID); a != nil && a.Source == "managed" && a.Status == "changed" && a.guestID() == selection.GuestID {
+			return "", nil, errClaudeNeedsLogin
+		}
+		selection = list.resumeSelection(selection)
+		if selection != record.Account {
+			record.AccountFailure = ""
+		}
+	}
 	prefix, err := mobileLaunchArgs(launcher, selection)
 	if err != nil {
 		return "", nil, err

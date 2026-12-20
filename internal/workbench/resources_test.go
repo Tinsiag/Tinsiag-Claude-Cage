@@ -86,6 +86,63 @@ func TestResourceAllocationSaveAndStartup(t *testing.T) {
 	check(8, 5)
 }
 
+func TestResourceManualRangeSaveAndReset(t *testing.T) {
+	oldMem, oldCPU := host.MemGiB, host.CPUs
+	oldAvailable, oldCommit := host.WindowsAvailableMemory, host.WindowsCommitAvailable
+	t.Cleanup(func() {
+		host.MemGiB, host.CPUs = oldMem, oldCPU
+		host.WindowsAvailableMemory, host.WindowsCommitAvailable = oldAvailable, oldCommit
+	})
+	t.Setenv("AGENT_VM_HOST_SHARE", "")
+	if err := os.Unsetenv("AGENT_VM_HOST_SHARE"); err != nil {
+		t.Fatal(err)
+	}
+	host.MemGiB = func() int { return 36 }
+	host.CPUs = func() int { return 14 }
+	host.WindowsAvailableMemory = func() uint64 { return 0 }
+	host.WindowsCommitAvailable = func() (uint64, bool) { return 0, false }
+	s := testServer(t)
+	check := func(memory, cpus int, automatic bool) {
+		t.Helper()
+		w := request(s, "GET", "/api/environment/resources", "", "", true)
+		var data struct {
+			cage.ResourceAllocation
+			MaxRAM     int   `json:"max_memory_gib"`
+			MaxCPU     int   `json:"max_cpus"`
+			HalfRAM    int   `json:"half_memory_gib"`
+			HalfCPU    int   `json:"half_cpus"`
+			DefaultRAM int64 `json:"recommended_memory_bytes"`
+			DefaultCPU int   `json:"recommended_cpus"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data.MemoryGiB != memory || data.CPUs != cpus || data.Automatic != automatic ||
+			data.MaxRAM != 27 || data.MaxCPU != 10 || data.HalfRAM != 18 || data.HalfCPU != 7 || data.DefaultRAM != 8<<30 || data.DefaultCPU != 7 {
+			t.Fatalf("resource form: %s (%v)", w.Body, err)
+		}
+		m, c, err := cage.ConfiguredResourceLimits(s.configPath)
+		if err != nil || m != memory || c != cpus {
+			t.Fatalf("reloaded limits: %d/%d %v", m, c, err)
+		}
+	}
+	check(8, 7, true)
+	for _, tc := range []struct {
+		allocation      string
+		code, ram, cpus int
+	}{
+		{`{"memory_gib":27,"cpus":7}`, 200, 27, 7},
+		{`{"memory_gib":8,"cpus":10}`, 200, 8, 10},
+		{`{"memory_gib":27,"cpus":10}`, 200, 27, 10},
+		{`{"memory_gib":28,"cpus":7}`, 400, 27, 10},
+		{`{"memory_gib":8,"cpus":11}`, 400, 27, 10},
+		{`{"automatic":true}`, 200, 8, 7},
+	} {
+		w := request(s, "POST", "/api/environment/resources", s.origin, `{"allocation":`+tc.allocation+`}`, true)
+		if w.Code != tc.code {
+			t.Fatalf("%s: %d %s", tc.allocation, w.Code, w.Body)
+		}
+		check(tc.ram, tc.cpus, tc.allocation == `{"automatic":true}`)
+	}
+}
+
 func TestWindowsAutomaticMemoryForStoppedAndRunningVM(t *testing.T) {
 	oldMem, oldCPU, oldAvailable, oldCommit := host.MemGiB, host.CPUs, host.WindowsAvailableMemory, host.WindowsCommitAvailable
 	t.Cleanup(func() {

@@ -16,6 +16,7 @@ import (
 
 	limaversion "github.com/lima-vm/lima/v2/pkg/version"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/env"
 	"github.com/Lee-xeo/Claude-Cage/internal/guard"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
@@ -77,9 +78,14 @@ func (e *app) doctorCmd(ctx context.Context, args []string) int {
 	cpus, mem := host.CPUs(), host.MemGiB()
 	if cpus > 0 && mem > 0 {
 		div, bad, invalid := host.Divisor()
-		var discard bytes.Buffer
-		d.line("info", fmt.Sprintf("%d CPUs, %d GiB RAM; a VM gets at most %d CPUs and %d GiB (a 1/%d share)",
-			cpus, mem, host.Cap("cpus", cpus, &discard), host.Cap("memory", mem, &discard), div))
+		if os.Getenv(cage.ConfigEnv) != "" {
+			maxMemory, maxCPUs := cage.ManualResourceLimits()
+			d.line("info", fmt.Sprintf("%d CPUs, %d GiB RAM; manual VM limits: %d CPUs and %d GiB", cpus, mem, maxCPUs, maxMemory))
+		} else {
+			var discard bytes.Buffer
+			d.line("info", fmt.Sprintf("%d CPUs, %d GiB RAM; a VM gets at most %d CPUs and %d GiB (a 1/%d share)",
+				cpus, mem, host.Cap("cpus", cpus, &discard), host.Cap("memory", mem, &discard), div))
+		}
 		if invalid {
 			d.line("warn", fmt.Sprintf("AGENT_VM_HOST_SHARE='%s' is not a positive integer: 2 is used", bad))
 		}

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { TriangleAlert } from "lucide-react";
 import { api } from "./api";
 import { SafetyMessage } from "./safety-message";
 import { useTranslation } from "./interface-language.mjs";
@@ -112,6 +113,10 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
     <p className="field-help">{data.running ? resourcesVerified ? tr("已从服务器核验容器所属资源组的实际限制。实时内存与 CPU 用量尚未提供。") : tr("无法确认运行中容器的实际资源限制，请查看下方错误或等待重新核验。") : tr("环境尚未运行，当前显示部署配置中的资源上限。")}</p>
     {resourceError && <p role="alert" className="error-message"><SafetyMessage message={resourceError} /></p>}
   </section>;
+  const highAllocation = draft && !draft.automatic && (
+    (data.half_memory_gib > 0 && draft.memory_gib > data.half_memory_gib) ||
+    (data.half_cpus > 0 && draft.cpus > data.half_cpus)
+  );
   return <section className="environment-versions resource-settings" aria-label={tr("计算资源")}>
     <h4>{tr("计算资源")}</h4>
     <p className="field-help resource-intro">{tr("环境启动时确定自动内存上限，Windows 会为主机预留可用内存。CPU 按实际任务使用。")}</p>
@@ -139,6 +144,10 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
       <p role={saved ? "status" : undefined} className="field-help resource-save-note">
         {saved ? tr("已保存，") : tr("保存后，")}{data.running ? tr("重启环境后生效。") : shrinkingDisk ? tr("点击下方按钮后生效。") : tr("下次启动环境时生效。")}
       </p>
+      {highAllocation && <p className="field-help resource-warning" role="status">
+        <TriangleAlert size={16} aria-hidden="true" />
+        {tr("CPU 或内存上限超过主机总量的一半，可能导致主机卡顿或环境启动失败。")}
+      </p>}
       {!data.running && data.disk_change_pending && !dirty && (
         <div className="resource-actions">
           <button className="text-button" type="button" disabled={busy} onClick={apply}>

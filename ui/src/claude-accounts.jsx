@@ -9,6 +9,7 @@ import { activeInterfaceLanguage, translate, useTranslation } from "./interface-
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { AccountPrivacyToggle, accountCaption, useAccountPrivacy } from "./account-privacy";
 import { accountRedactor, showText } from "./account-privacy-state.mjs";
+import { isWindowVisible, subscribeWindowVisibility, useWindowVisibility } from "./window-visibility";
 
 // Ordinary reads never start an upstream usage query.
 export function useClaudeAccounts() {
@@ -18,6 +19,7 @@ export function useClaudeAccounts() {
   const generation = useRef(0);
   const pendingMutation = useRef(0);
   const polling = useRef(false);
+  const promptedReplacement = useRef("");
   const load = useCallback(async (change, visiblePanel = false) => {
     if (!change && (pendingMutation.current || (visiblePanel && polling.current))) return;
     const request = ++generation.current;
@@ -27,6 +29,7 @@ export function useClaudeAccounts() {
       const value = await api(visiblePanel ? "/claude-accounts?panel=visible" : "/claude-accounts", change);
       if (!Array.isArray(value?.accounts)) throw new Error("无法读取 Claude 账号列表");
       if (generation.current === request) {
+        if (!value.replacement) promptedReplacement.current = "";
         setRegistry(value);
         setError("");
       }
@@ -40,9 +43,10 @@ export function useClaudeAccounts() {
     }
   }, []);
   useEffect(() => { load(); return () => { generation.current++; }; }, [load]);
-  return { hideNames, accounts: registry?.accounts ?? null, detected: registry?.detected,
+  return { hideNames, replacement: registry?.replacement, promptedReplacement, accounts: registry?.accounts ?? null, detected: registry?.detected,
     detectionStatus: registry?.detection_status, detectionError: registry?.detection_error,
     usageRunning: registry?.usage_panel_running, usageUnavailable: registry?.usage_unavailable_reason,
+    defaultAccount: registry?.default_account,
     scheduling: registry?.scheduling || {mode:"balanced",switch_policy:"ask"}, loginNotice: registry?.login_notice, error, load };
 }
 
@@ -84,7 +88,7 @@ function QuotaClock({ accounts, children }) {
     let timer;
     const update = () => {
       clearTimeout(timer);
-      if (document.hidden) return;
+      if (!isWindowVisible()) return;
       const millis = Date.now();
       const seconds = Math.floor(millis / 1000);
       setNow(seconds);
@@ -106,8 +110,8 @@ function QuotaClock({ accounts, children }) {
       if (Number.isFinite(delay)) timer = setTimeout(update, delay * 1000 - millis % 1000);
     };
     update();
-    document.addEventListener("visibilitychange", update);
-    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", update); };
+    const unsubscribe = subscribeWindowVisibility(update);
+    return () => { clearTimeout(timer); unsubscribe(); };
   }, [accounts]);
   return <QuotaTime.Provider value={now}>{children}</QuotaTime.Provider>;
 }
@@ -312,7 +316,7 @@ function AccountNameForm({ profile, busy, perform, change }) {
   </form>;
 }
 
-function ProfileCard({ accountBrowsers, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, cancelDraft, removeAccount, openAccountBrowser, openAccountDesktop, redact }) {
+function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, previewReplacement, cancelDraft, removeAccount, openAccountBrowser, openAccountDesktop, redact }) {
   const tr = useTranslation();
   const [renaming, setRenaming] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
@@ -382,6 +386,7 @@ function ProfileCard({ accountBrowsers, profile, index, total, reorderable, drag
           <button type="button" disabled={busy} onClick={() => setRenaming(false)}>{tr("取消")}</button>
         </form> : <div className="claude-profile-name">
           <h4 title={caption}>{caption}</h4>
+          {isDefault && <span className="claude-profile-plan">{tr("默认账号")}</span>}
           {profile.plan && <span className="claude-profile-plan">{profile.plan}</span>}
           {active > 0 && <span className="claude-profile-active-chip" title={active + " " + tr("个终端仍在运行")}>{active} {tr("运行中")}</span>}
           {!hideNames && <button type="button" className="icon-button claude-profile-edit" disabled={busy} aria-label={tr("修改 {0} 的备注", (displayName))}
@@ -437,9 +442,15 @@ function ProfileCard({ accountBrowsers, profile, index, total, reorderable, drag
       {profile.status === "changed" ? tr("普通终端已换号，此账号暂不参与分配。新身份将单独归档。") : tr("普通终端已退出。要继续使用此账号，请先重新登录原身份。")}
       {active > 0 && " " + tr("原工作终端仍保留首次分配的标签。请重新打开工作会话确认身份。")}
     </p>}
-    {!fromTerminal && !profile.code_unlinked && profile.status === "changed" && <p className="field-help">{tr("请用原账号重新登录。")}</p>}
+    {!fromTerminal && profile.status === "changed" && <div className="claude-rebind-action">
+      <span>{tr("登录身份已改变")}</span>
+      {hideNames ? <span>{tr("请先显示账号名以确认接续账号。")}</span> :
+        <button className="text-button" disabled={busy || !!environment || active > 0}
+          onClick={() => perform(() => previewReplacement(profile))}>{tr("更换绑定账号")}</button>}
+    </div>}
     {profile.status === "duplicate" && <p className="field-help">{tr("同一订阅只参与一次分配。请在此位置登录另一个账号。")}</p>}
-    {profile.desktop_status === "identity_conflict" && <p className="field-help">{desktopStatusTitle}。{tr("请用原账号重新登录。")}</p>}
+    {profile.desktop_status === "identity_conflict" && <p className="field-help">{desktopStatusTitle}。{tr("请在 Desktop 中登录当前绑定的账号。")}</p>}
+    {profile.desktop_import_failed && <p className="field-help">{tr("未能导入 Desktop 会话。原会话已保留。")}</p>}
     <ProfileNotices notices={profile.notices} redact={redact} />
     <div className="claude-profile-actions">
       {accountBrowsers && <button className="quiet-button" disabled={busy || !!environment}
@@ -452,7 +463,7 @@ function ProfileCard({ accountBrowsers, profile, index, total, reorderable, drag
       </button>}
       {fromTerminal ? <span className="claude-profile-source">{tr("普通终端账号")}</span> :
         <button className="quiet-button" disabled={busy || !!environment || active > 0} onClick={() => perform(() => login(profile.id))}>
-          <TerminalSquare size={14} />{profile.status === "ready" ? tr("重新授权 Code") : tr("授权 Code")}</button>}
+          <TerminalSquare size={14} />{profile.status === "ready" || profile.status === "changed" ? tr("重新授权 Code") : tr("授权 Code")}</button>}
       <button type="button" className={`quiet-button claude-config-toggle ${configOpen ? "open" : ""}`} aria-expanded={configOpen} onClick={() => setConfigOpen(!configOpen)}>
         <SlidersHorizontal size={13} />{tr("设置")}
         {hasRoutingConfig && <i className="claude-config-dot" aria-hidden="true" />}
@@ -481,6 +492,8 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
   const { accounts, detected, detectionStatus, detectionError, loginNotice, usageRunning, usageUnavailable, load, error } = store;
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [replacement, setReplacement] = useState(null);
+  const [desktopGuide, setDesktopGuide] = useState(null);
   const [openLoginTerminal, setOpenLoginTerminal] = useState("");
   const [schedulingOpen, setSchedulingOpen] = useState(false);
   const [accountLabel, setAccountLabel] = useState("");
@@ -488,11 +501,15 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
   const nameHidden = namedLogin && store.hideNames;
   const [requestingUsage, setRequestingUsage] = useState(false);
   const manualUsageOnly = Boolean(store.scheduling.manual_usage_only);
+  const windowVisible = useWindowVisibility();
   const [actionError, setActionError] = useState("");
   const [dragState, setDragState] = useState(null);
   const redact = useMemo(() => store.hideNames ? accountRedactor({ accounts, detected,
     values: [[accountLabel, tr("Claude 账号")]] }, tr) : showText, [store.hideNames, accounts, detected, accountLabel, tr]);
   const reorderable = store.scheduling.mode === "sequential" && (accounts?.length || 0) > 1;
+  const codeAccounts = accounts?.filter(a => a.email) || [];
+  const selectedDefault = store.defaultAccount === "auto" || codeAccounts.some(a => a.id === store.defaultAccount)
+    ? store.defaultAccount : "";
   const changeScheduling = (scheduling) => perform(() => load({ action: "scheduling", scheduling }));
   const applyOrder = (order) => {
     perform(() => load({ action: "scheduling", order }));
@@ -555,7 +572,7 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
   useEffect(() => {
     let requested = false, mounted = true;
     const openPanel = () => {
-      if (requested || document.hidden) return;
+      if (requested || !isWindowVisible()) return;
       requested = true;
       const queryUsage = running && !manualUsageOnly;
       setRequestingUsage(queryUsage);
@@ -566,14 +583,14 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
       } else load();
     };
     openPanel();
-    document.addEventListener("visibilitychange", openPanel);
-    return () => { mounted = false; document.removeEventListener("visibilitychange", openPanel); };
+    const unsubscribe = subscribeWindowVisibility(openPanel);
+    return () => { mounted = false; unsubscribe(); };
   }, [load, running, manualUsageOnly]);
   useEffect(() => {
-    if (manualUsageOnly && !checking && !enrollmentID) return;
-    const timer = setInterval(() => { if (!document.hidden) load(undefined, true); }, checking ? 2000 : 12000);
+    if (!windowVisible || (manualUsageOnly && !checking && !enrollmentID)) return;
+    const timer = setInterval(() => load(undefined, true), checking ? 2000 : 12000);
     return () => clearInterval(timer);
-  }, [load, checking, enrollmentID, manualUsageOnly]);
+  }, [load, checking, enrollmentID, manualUsageOnly, windowVisible]);
   const perform = async (operation) => {
     if (busy) return;
     setBusy(true);
@@ -633,6 +650,47 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
       },
     });
   };
+  const previewReplacement = async (profile) => {
+    const next = await api("/claude-accounts", { action: "preview_rebind", id: profile.id });
+    setReplacement(next);
+  };
+  const previous = accounts?.find(a => a.id === replacement?.id && a.status === "changed");
+  const guideDesktop = accountBrowsers && previous?.desktop_instance_id;
+  const importSessions = Boolean(guideDesktop && previous.organization && replacement.importSessions !== false);
+  const destination = desktopGuide && accounts?.find(a => a.id === desktopGuide.id &&
+    a.desktop_instance_id === desktopGuide.desktop_instance_id && a.email === desktopGuide.email &&
+    a.organization === desktopGuide.organization && a.desktop_status !== "ready");
+  useEffect(() => {
+    const next = store.replacement;
+    if (store.hideNames) {
+      setReplacement(null);
+      setDesktopGuide(null);
+    } else if (next && !environment && !enrollmentID && !busy && !replacement && next.identity !== store.promptedReplacement.current) {
+      store.promptedReplacement.current = next.identity;
+      setActionError("");
+      setReplacement(next);
+    }
+  }, [store.hideNames, store.replacement, store.promptedReplacement, environment, enrollmentID, busy, replacement]);
+  const closeReplacement = () => {
+    setReplacement(null);
+    setActionError("");
+  };
+  const confirmReplacement = async () => {
+    const { id, identity } = replacement;
+    try {
+      const updated = await load({ action: "rebind", id, identity, import_desktop_history: importSessions });
+      const target = updated.find(a => a.id === id);
+      if (guideDesktop && target?.desktop_instance_id === guideDesktop && target.desktop_status !== "ready") {
+        setDesktopGuide(target);
+      }
+    } catch (e) {
+      closeReplacement();
+      await load();
+      throw e;
+    }
+    closeReplacement();
+    if (!manualUsageOnly) await load({ action: "refresh", id });
+  };
   const joinDetected = async () => {
     try { await load({ action: "join", identity: detected.identity }); }
     catch (e) {
@@ -641,6 +699,45 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
     }
   };
   return <section className="claude-profiles" aria-label={tr("Claude 账号管理")}>
+    {destination && !store.hideNames && <Modal title={tr("登录原 Desktop")} onClose={() => setDesktopGuide(null)}
+      footer={<>
+        <button onClick={() => setDesktopGuide(null)}>{tr("稍后")}</button>
+        <button className="primary" disabled={busy || !!environment || environmentBusy}
+          onClick={() => perform(async () => {
+            setDesktopGuide(null);
+            await openAccountDesktop(destination, true);
+          })}>{tr("打开 Desktop")}</button>
+      </>}>
+      <div className="modal-body claude-rebind">
+        <strong>{accountCaption(destination, false, tr)}</strong>
+        <p>{tr("Code 已换号。若 Desktop 仍登录着原账号，请先退出，再登录以下账号。")}</p>
+        <bdi>{destination.email}</bdi>
+        <small>{destination.organization}</small>
+      </div>
+    </Modal>}
+    {previous && !store.hideNames && <Modal title={tr("更换绑定账号")} onClose={busy ? undefined : closeReplacement}
+      footer={<>
+        <button disabled={busy} onClick={closeReplacement}>{tr("取消")}</button>
+        <button className="primary" disabled={busy || !!environment || !!enrollmentID || environmentBusy}
+          onClick={() => perform(confirmReplacement)}>{busy ? tr("正在保存…") : tr("确认更换")}</button>
+      </>}>
+      <div className="modal-body claude-rebind">
+        <strong>{accountCaption(previous, false, tr)}</strong>
+        <dl>
+          <dt>{tr("原账号：")}</dt>
+          <dd><bdi>{previous.email}</bdi>{previous.organization && <small>{previous.organization}</small>}</dd>
+          <dt>{tr("新账号")}</dt>
+          <dd><bdi>{replacement.email}</bdi>{replacement.plan && <span className="claude-profile-plan">{replacement.plan}</span>}
+            {replacement.organization && <small>{replacement.organization}</small>}</dd>
+        </dl>
+        <p>{tr("保留实例、终端命令和设置。继续旧会话时，对话历史会发送给新账号。Desktop 需单独登录。")}</p>
+        {guideDesktop && previous.organization && <label className="check-line">
+          <input type="checkbox" checked={importSessions} disabled={busy}
+            onChange={event => setReplacement({ ...replacement, importSessions: event.target.checked })} />
+          {tr("带入原 Desktop 的本地 Code 会话")}
+        </label>}
+      </div>
+    </Modal>}
     <div className="claude-toolbar">
       <div className="claude-toolbar-title">
         <h4>{tr("账号列表")}<span>{visibleProfiles?.length ?? "—"}</span></h4>
@@ -663,6 +760,15 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
     {schedulingOpen && (
       <div className="claude-scheduling-card">
         <div className="claude-scheduling-grid">
+          {codeAccounts.length > 0 && <label>{tr("默认账号")}<InlineSelect aria-label={tr("默认账号")}
+            value={selectedDefault} aria-disabled={busy}
+            onValueChange={id => perform(() => load({ action: "default", id }))}>
+            {!selectedDefault && <option value="" disabled>{tr("选择账号")}</option>}
+            {codeAccounts.map(a => <option key={a.id} value={a.id} disabled={a.status !== "ready" || a.code_unlinked}>
+              {accountCaption(a, store.hideNames, tr)}
+            </option>)}
+            <option value="auto">{tr("自动选择账号")}</option>
+          </InlineSelect></label>}
           <label>{tr("新会话分配")}<InlineSelect aria-label={tr("新会话分配")} value={store.scheduling.mode} aria-disabled={busy}
             onValueChange={mode => changeScheduling({ mode })}>
             <option value="balanced">{tr("均衡分配")}</option><option value="sequential">{tr("按列表顺序优先")}</option>
@@ -725,8 +831,8 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
         {detected && <DetectedProfile key={detected.identity} profile={detected} usageEnvironment={usageEnvironment} busy={busy || environmentBusy || !!environment}
           perform={perform} change={load}
           join={() => perform(joinDetected)} />}
-        {accounts?.map((profile, index) => <ProfileCard accountBrowsers={accountBrowsers} key={profile.id} profile={profile} index={index} total={accounts.length} reorderable={reorderable} dragState={dragState} onDragStart={onDragStart} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} onMove={moveAccount} environment={environment} usageEnvironment={usageEnvironment}
-          busy={busy || environmentBusy || Boolean(enrollmentID)} perform={perform} change={load} login={login} cancelDraft={cancelDraft} removeAccount={removeAccount} openAccountBrowser={openAccountBrowser} openAccountDesktop={openAccountDesktop} redact={redact}
+        {accounts?.map((profile, index) => <ProfileCard isDefault={profile.id === store.defaultAccount} accountBrowsers={accountBrowsers} key={profile.id} profile={profile} index={index} total={accounts.length} reorderable={reorderable} dragState={dragState} onDragStart={onDragStart} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} onMove={moveAccount} environment={environment} usageEnvironment={usageEnvironment}
+          busy={busy || environmentBusy || Boolean(enrollmentID)} perform={perform} change={load} login={login} previewReplacement={previewReplacement} cancelDraft={cancelDraft} removeAccount={removeAccount} openAccountBrowser={openAccountBrowser} openAccountDesktop={openAccountDesktop} redact={redact}
           active={activeCounts.get(profile.id)?.all || 0} defaultActive={activeCounts.get(profile.id)?.fromDefault || 0} />)}
       </QuotaClock>
       {accountBrowsers && (openDefaultDesktop || restoreDefaultDesktop) &&

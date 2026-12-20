@@ -49,7 +49,7 @@ cage claude
 
 `cage login` 会按需启动本机环境，在 Cage 自己的浏览器里打开 **Claude 账号**登录页。只有环境里的 Claude Code 确认授权，终端才提示登录成功。已有有效登录时会直接打开 `claude.ai`。本机工作台处于锁定状态时，在 Cage 窗口解锁，原命令会自动继续。
 
-单独输入 `cage` 可以在任意目录查看帮助。`cage claude` 使用 CLI 当前的默认账号。如果已将一个账号命名为 `sarah`，可用 `cage sarah` 只为这次调用选择它。账号名拼错时，Cage 会提示查看账号列表，提示词留在本机，当前目录也不会被共享。
+单独输入 `cage` 可以在任意目录查看帮助。`cage claude` 使用当前环境的默认账号。如果已将一个账号命名为 `sarah`，可用 `cage sarah` 只为这次调用选择它。账号名拼错时，Cage 会提示查看账号列表，提示词留在本机，当前目录也不会被共享。
 
 在新文件夹中启动 Claude 会把**当前文件夹**加入工作台的共享项目，Claude 的修改会写回本机。关掉终端后仍可在工作台侧栏找到或移除该项目。在已有项目的子目录或其他绑定文件夹运行时，会复用原项目，从当前子目录开始工作。根目录、用户主目录和 Cage 私有目录沿用工作台的共享限制。显式传入的额外目录（如 `--add-dir ../library`）共享到最后一个使用它的命令结束。登录、帮助和状态查询不因当前目录创建项目。
 
@@ -132,8 +132,8 @@ cage claude                           # 仍使用当前默认账号
 
 | 命令 | 用途 |
 | --- | --- |
-| `cage account use 03` | 为后续的 `cage claude` 调用固定账号 03 |
-| `cage account use auto` | 恢复工作台的自动分配 |
+| `cage account use 03` | 将当前环境的默认账号设为 03 |
+| `cage account use auto` | 让后续新会话使用工作台的自动分配规则 |
 | `cage account run 03 -- -p "你好"` | 沿用脚本里的编号或原有选择器，为这次调用选择账号 |
 
 命令行名称可以含中文，也可以用字母、数字及 `-`、`_`、`.`。开头须是字母或数字，名称不能全是数字，也不能与其他账号或 Cage 命令重名。改名后仍可用原编号、固定 ID 或已登记的邮箱运行 `cage account run`。登录凭据留在 Cage 环境里，Claude 使用所选账号的出口和权限设置。一个环境可以同时访问多个已共享项目。[账号分配与会话接续](accounts.md)
@@ -212,6 +212,22 @@ Windows 上建议每个工作区只在创建它的一侧使用。确实需要两
 3. 不要在另一侧对显示为 prunable 的工作区执行 `git worktree prune` 或 `git worktree remove`。
 
 Git 2.48 起可以用 `git worktree add --relative-paths` 或 `worktree.useRelativePaths=true` 写入相对路径，两边路径不同也能共用。但它会给仓库启用 `extensions.relativeWorktrees`，更早的 Git 会拒绝打开整个仓库；当前 Debian 13 环境的 Git 是 2.47，因此在本机开启这一选项后，环境里将无法使用该仓库。环境内的 Git 升级到 2.48 或更新之前，不要对需要在 Cage 中打开的仓库开启它。
+
+## 在普通终端使用 Claude 账号
+
+在 Cage 里新建普通终端，输入 `claude` 即可使用默认账号。需要登录时，输入 `cage login`，在对应的账号浏览器里完成授权。成功后会回到发起登录的终端。如果网页要求复制授权码，点“返回原终端”再粘贴。中途切到其他页面时，工作台会保留你当前的页面。
+
+客机里的 `cage` 命令在普通终端的交互式 Bash 中可用，不会自动传给子脚本。普通终端与本机共用[账号命令](#选择-claude-账号)。例如，默认使用工作账号，偶尔用个人账号处理一个项目，可以这样操作。
+
+```bash
+cage account list
+cage account use work
+claude
+cage personal -p "概括这个项目"
+git diff | cage claude -p "检查改动"
+```
+
+`cage personal` 只影响这次调用。普通终端使用当前目录，保留管道输入、输出和退出码。使用 `claude -c` 或 `claude -r` 恢复会话时优先沿用原账号。启动、停止和更新整个 Cage 环境的命令请在本机运行。升级后先同步环境组件，再新建普通终端。
 
 ## 新建 Claude 终端
 

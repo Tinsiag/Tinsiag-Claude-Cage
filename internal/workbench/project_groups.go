@@ -29,23 +29,30 @@ func (s *Server) readSharedProjects() (sharedProjects, error) {
 }
 
 func (s *Server) projectGroups() ([]projectGroup, error) {
+	_, groups, err := s.projectList()
+	return groups, err
+}
+
+// Build both parts of the workbench response from one projects.json read.
+func (s *Server) projectList() ([]string, []projectGroup, error) {
 	saved, err := s.readSharedProjects()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	paths, err := s.projectPaths()
-	if err != nil {
-		return nil, err
+	paths := s.projectPathsFrom(saved)
+	allowed := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		allowed[path] = true
 	}
-	groups := []projectGroup{}
+	groups := make([]projectGroup, 0, len(saved.Groups))
 	covered := map[string]bool{}
 	for _, group := range saved.Groups {
-		if !slices.Contains(paths, group.Workspace) {
+		if !allowed[group.Workspace] {
 			continue
 		}
 		folders := []string{group.Workspace}
 		for _, folder := range group.Folders {
-			if slices.Contains(paths, folder) && !slices.Contains(folders, folder) {
+			if allowed[folder] && !slices.Contains(folders, folder) {
 				folders = append(folders, folder)
 			}
 		}
@@ -60,7 +67,7 @@ func (s *Server) projectGroups() ([]projectGroup, error) {
 			groups = append(groups, projectGroup{Workspace: path, Name: filepath.Base(path), Folders: []string{path}})
 		}
 	}
-	return groups, nil
+	return paths, groups, nil
 }
 
 func (s *Server) projectFolders(workspace string) ([]string, error) {

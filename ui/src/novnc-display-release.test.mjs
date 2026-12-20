@@ -79,12 +79,35 @@ const Log = await import("../vendor/novnc/core/util/logging.js");
 Log.initLogging("none");
 const { default: RFB } = await import("../vendor/novnc/core/rfb.js");
 
+test("a software-rendered workbench never invokes the H.264 probe while normal viewers still check it", async () => {
+  const probes = [];
+  globalThis.VideoDecoder = { isConfigSupported: async ({ codec }) => {
+    probes.push(codec);
+    return { supported: false };
+  } };
+  try {
+    globalThis.cageNativeBridge = Object.freeze({ allowVideoDecoderProbe: false });
+    const safe = await import("../vendor/novnc/core/util/browser.js?software");
+    assert.equal(safe.supportsWebCodecsH264Decode, false);
+    assert.deepEqual(probes, [], "VideoDecoder may terminate the WebKit process before its promise resolves");
+    globalThis.cageNativeBridge = Object.freeze({ allowVideoDecoderProbe: true });
+    await import("../vendor/novnc/core/util/browser.js?accelerated");
+    delete globalThis.cageNativeBridge;
+    await import("../vendor/novnc/core/util/browser.js?standalone");
+    assert.equal(probes.length, 2);
+  } finally {
+    delete globalThis.VideoDecoder;
+    delete globalThis.cageNativeBridge;
+  }
+});
+
 // A raw channel with the properties noVNC checks. Like a WebSocket, it
 // reports a close asynchronously, whichever side closed it.
 class Channel {
   binaryType = ""; protocol = ""; readyState = "open";
   onerror = null; onmessage = null; onopen = null; onclose = null;
-  send() {}
+  sent = [];
+  send(bytes) { this.sent.push(Uint8Array.from(bytes)); }
   close() {
     if (this.readyState === "closed") return;
     this.readyState = "closed";
@@ -138,6 +161,47 @@ function sendJpeg(channel) {
   assert.equal(image?.complete, false, "the JPEG did not reach the display");
   return image;
 }
+
+test("a paced viewer requests fresh pixels only after presenting the last update", async () => {
+  const { channel, client } = connect(new FakeElement(), { cagePacedUpdates: true });
+  const requests = () => channel.sent.filter(bytes => bytes[0] === 3);
+  const encodings = channel.sent.find(bytes => bytes[0] === 2);
+  const view = new DataView(encodings.buffer);
+  const offers = Array.from({ length: view.getUint16(2) }, (_, i) => view.getInt32(4 + i * 4));
+  assert.ok(!offers.includes(-313), "server must not stream unsolicited updates");
+  assert.equal(requests().length, 1);
+  const first = sendJpeg(channel);
+  await settle();
+  assert.equal(requests().length, 1, "a slow JPEG must not build up a frame backlog");
+  first.decoded(WIDTH, HEIGHT);
+  await settle();
+  assert.deepEqual([...requests().at(1)], [3, 1, 0, 0, 0, 0, ...u16(WIDTH), ...u16(HEIGHT)]);
+  const late = sendJpeg(channel);
+  const done = closed(client);
+  client.disconnect();
+  await done;
+  late.decoded(WIDTH, HEIGHT);
+  await settle();
+  assert.equal(requests().length, 2, "teardown cannot request more work");
+});
+
+test("a background viewer pauses after its outstanding frame and resumes exactly once", async () => {
+  const { channel, client } = connect(new FakeElement(), { cagePacedUpdates: true });
+  const requests = () => channel.sent.filter(bytes => bytes[0] === 3).length;
+  const image = sendJpeg(channel);
+  client.cagePaused = true;
+  image.decoded(WIDTH, HEIGHT);
+  await settle();
+  assert.equal(requests(), 1);
+  client.cagePaused = false;
+  client.cagePaused = true;
+  client.cagePaused = false;
+  assert.equal(requests(), 2);
+  sendJpeg(channel).decoded(WIDTH, HEIGHT);
+  await settle();
+  assert.equal(requests(), 3);
+  client.disconnect();
+});
 
 test("a disconnected viewer releases its framebuffer canvases and ignores a JPEG still decoding (#1727)", async () => {
   for (const cageBrowserDisplay of [false, true]) {

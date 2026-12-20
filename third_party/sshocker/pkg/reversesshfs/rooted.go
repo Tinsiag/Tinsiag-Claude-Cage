@@ -68,6 +68,10 @@ func newRootedServerAt(rwc io.ReadWriteCloser, localPath, exportedPath string, r
 		relay:         newRelay(),
 		now:           time.Now,
 	}
+	if err := h.allowHostMoves(rwc); err != nil {
+		h.Close()
+		return nil, nil, err
+	}
 	for _, n := range readonlyNames {
 		h.foldedNames = append(h.foldedNames, FoldName(n))
 	}
@@ -105,6 +109,9 @@ func (h *rootedHandlers) Close() error {
 // rel maps a request path to a path relative to the root.
 // The result has no "." or ".." component, except "." for the root itself.
 func (h *rootedHandlers) rel(p string) (string, error) {
+	if !h.cloud && !h.rootAtOriginalPath() {
+		return "", errDenied
+	}
 	if !path.IsAbs(p) {
 		p = path.Join(h.rootPath, p)
 	}

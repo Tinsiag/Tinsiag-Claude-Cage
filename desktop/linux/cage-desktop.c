@@ -1152,7 +1152,7 @@ static gboolean start_smoke(gpointer data) {
         "const rendered=window.devicePixelRatio>0&&window.innerWidth>0&&window.innerHeight>0&&!!root&&root.innerText.trim().length>40&&root.querySelectorAll('button').length>3;"
         "const success=rendered&&accountResponse.ok&&account.unlocked===true&&stateResponse.ok&&settingsResponse.ok&&native.supported===false&&update.phase==='manual'&&unauthenticatedBridgeDenied&&storageMarkerMatched;"
         "return {success,nativeBridgeReady:true,authenticated:accountResponse.ok,accountUnlocked:account.unlocked===true,"
-        "workbenchRendered:rendered,workbenchReadyAcknowledged:true,statusReceived:stateResponse.ok,settingsReceived:settingsResponse.ok,unauthenticatedBridgeDenied,"
+        "allowVideoDecoderProbe:bridge.allowVideoDecoderProbe,workbenchRendered:rendered,workbenchReadyAcknowledged:true,statusReceived:stateResponse.ok,settingsReceived:settingsResponse.ok,unauthenticatedBridgeDenied,"
         "storageMarkerMatched,localStoragePersisted:phase==='verify'&&storageMarkerMatched};"
         "}catch(error){return {success:false,stage,errorName:error.name};}", phase, marker);
     webkit_web_view_call_async_javascript_function(app.web, body, -1, NULL, NULL, NULL, NULL, smoke_evaluated, NULL);
@@ -1513,10 +1513,11 @@ static void install_bridge(void) {
         "(()=>{'use strict';window.cageLinuxBridgeInit='injected';if(window!==window.top||location.protocol!=='http:'||location.hostname!=='localhost'||location.port!=='%d')return;"
         "window.cageLinuxBridgeInit='origin-valid';window.cageNativeIMEAvailable=true;window.cageHostDisplayScale=%s;try{"
         "const transport=window.webkit.messageHandlers.cageTransport;const token=%s;"
-        "const cage=Object.freeze({postMessage(request){return transport.postMessage({token,request});}});"
+        "const cage=Object.freeze({allowVideoDecoderProbe:%s,postMessage(request){return transport.postMessage({token,request});}});"
         "Object.defineProperty(window,'cageNativeBridge',{value:cage,writable:false,configurable:false});"
         "window.cageLinuxBridgeInit='ready';}catch(error){window.cageLinuxBridgeInit=error.name;}"
-        "})();", app.port, scale_buf, token);
+        "})();", app.port, scale_buf, token,
+        media_plugins_allow_video_probe(app.software_fallback) ? "true" : "false");
     /* The host allowlist narrows injection; the script and native receiver
      * both enforce the exact controller port. */
     char *origin = g_strdup("http://localhost/*");

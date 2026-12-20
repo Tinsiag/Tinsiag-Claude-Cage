@@ -69,7 +69,8 @@ try {
       assert.deepEqual(state.status.projects,[a,b]);
       await dialog.getByRole("button",{name:"取消",exact:true}).click();
       await project.getByRole("tab",{name:"终端 1",exact:true}).hover();
-      await project.getByRole("button",{name:"关闭终端",exact:true}).click();
+      await project.getByRole("group",{name:"终端 1 的操作"}).locator('[aria-haspopup="menu"]').click();
+      await page.getByRole("menuitem", { name: "关闭终端", exact: true }).click();
       await page.getByRole("dialog").getByRole("button",{name:"关闭终端",exact:true}).click();
       await project.getByRole("button",{name:"课程系统 的操作",exact:true}).click();
       await page.getByRole("menuitem",{name:"编辑项目",exact:true}).click();

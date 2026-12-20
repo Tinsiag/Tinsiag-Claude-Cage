@@ -248,9 +248,9 @@ func TestTabOpenRetriesControllerThatHasNotStarted(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"id":"tab-1"}`))
 	})
-	response := request(s, "POST", "/api/browser/new", s.origin, `{"url":"https://www.bing.com/"}`, true)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "tab-1") {
-		t.Fatalf("tab open did not retry a controller that was still starting: %d %s", response.Code, response.Body.String())
+	response, err := s.browserControlRequest(t.Context(), s.credentials.Token, "POST", "editor", []byte("{}"))
+	if err != nil || !strings.Contains(string(response), "tab-1") {
+		t.Fatalf("tab open did not retry a controller that was still starting: %v %s", err, response)
 	}
 	if requests.Load() != 2 {
 		t.Fatalf("starting controller was tried %d times", requests.Load())
@@ -284,9 +284,9 @@ func TestTabOpenTimeoutIsConcreteAndNotRetried(t *testing.T) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":"Browser command timed out: Target.activateTarget","secret":"secret-token"}`))
 	})
-	response := request(s, "POST", "/api/browser/new", s.origin, `{"url":"https://www.bing.com/"}`, true)
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "浏览器控制暂时无响应") || strings.Contains(response.Body.String(), "secret-token") {
-		t.Fatalf("timeout response: %d %s", response.Code, response.Body.String())
+	response, err := s.browserControlRequest(t.Context(), s.credentials.Token, "POST", "editor", []byte("{}"))
+	if err == nil || !browserControlUnavailable(err) || strings.Contains(err.Error(), "secret-token") {
+		t.Fatalf("timeout response: %v %s", err, response)
 	}
 	if requests.Load() != 1 {
 		t.Fatalf("a command timeout was retried %d times", requests.Load())

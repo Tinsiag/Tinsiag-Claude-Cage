@@ -4,6 +4,14 @@ import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { stopFailedBrowser } from "./browser-launch.mjs";
 
+// Openbox focus can change without a navigation or a tab command.
+export function watchActiveWindow(changed) {
+  const watch = spawn("xprop", ["-root", "-spy", "_NET_ACTIVE_WINDOW"], { stdio: ["ignore", "pipe", "ignore"] });
+  watch.stdout.on("data", () => changed().catch(() => {}));
+  watch.on("error", () => console.error("Window focus notifications unavailable"));
+  return watch;
+}
+
 const allocated = new Set();
 function allocate() {
   // This small range is restricted to the browser UID by browser-session.
@@ -25,7 +33,9 @@ export async function prepareFirefox(profile, language, proxyPort, downloadPath)
     "browser.startup.homepage_override.mstone": "ignore",
     "browser.startup.page": proxyPort ? 0 : 3,
     "browser.sessionstore.resume_from_crash": !proxyPort,
-    "browser.tabs.closeWindowWithLastTab": false,
+    // The desktop controller already replaces the last tab across all
+    // windows. Only the phone's separate session keeps its window alive.
+    "browser.tabs.closeWindowWithLastTab": !proxyPort,
     "browser.tabs.warnOnClose": false,
     "browser.newtabpage.enabled": false,
     "browser.warnOnQuitShortcut": false,
@@ -55,6 +65,8 @@ export async function prepareFirefox(profile, language, proxyPort, downloadPath)
     }),
   };
   if (!proxyPort) {
+    // BiDi's simulated focus leaves the old Openbox window on screen.
+    prefs["focusmanager.testmode"] = false;
     prefs["toolkit.legacyUserProfileCustomizations.stylesheets"] = true;
     await hideFirefoxBars(profile);
   }
@@ -236,6 +248,24 @@ export class Firefox {
       browserContextId: t.userContext === "default" ? undefined : t.userContext,
       windowId: t.clientWindow,
     };
+  }
+  async focusedTab(tabs, activeId) {
+    // X11 can announce the new window before Firefox has focused it.
+    // Only recheck the brief gap with no active window. The caller drops
+    // observations superseded by another focus event or a tab selection.
+    let windowId;
+    for (const delay of [0, 50, 100]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      const { clientWindows } = await this.request("browser.getClientWindows", {});
+      windowId = clientWindows.find(w => w.active)?.clientWindow;
+      if (windowId) break;
+    }
+    if (!windowId || tabs.get(activeId)?.windowId === windowId) return;
+    const candidates = [...tabs.values()].filter(t => t.windowId === windowId);
+    if (candidates.length === 1) return candidates[0].targetId;
+    for (const tab of candidates) {
+      if (await this.evaluate(tab.targetId, 'document.visibilityState === "visible"', 1800)) return tab.targetId;
+    }
   }
   async tree() {
     return (await this.request("browsingContext.getTree", { maxDepth: 0 })).contexts.map((t) =>

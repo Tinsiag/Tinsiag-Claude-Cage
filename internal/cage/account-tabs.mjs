@@ -7,14 +7,16 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { defaultBrowserExecutable, stopFailedBrowser } from "./browser-launch.mjs";
-import { hideFirefoxBars } from "./firefox.mjs";
+import { hideFirefoxBars, watchActiveWindow } from "./firefox.mjs";
 import { isAccountLogin } from "./browser-login.mjs";
 import { accountHistory } from "./browser-history.mjs";
+import { createActivitySignal } from "./browser-wheel.mjs";
 
 const only = process.argv[2] === "browser";
 const profile = join(process.env.HOME, ".mozilla/firefox/default");
 const socket = join(process.env.XDG_RUNTIME_DIR, "tabs.sock");
 const bridge = join(process.env.XDG_RUNTIME_DIR, "extension.sock");
+const displayActivity = createActivitySignal({ path: join(process.env.XDG_RUNTIME_DIR, "activity.sock") });
 const viewers = new Set();
 const run = promisify(execFile);
 let browser, host, state, watch, closing, queue = Promise.resolve();
@@ -124,6 +126,7 @@ const pages = {
 
 async function open(raw) {
   const url = raw && address(raw);
+  displayActivity.acted();
   if (!browser) {
     await hideFirefoxBars(profile);
     const child = browser = spawn(defaultBrowserExecutable, ["--profile", profile, "--new-window", "about:newtab"], { stdio: "ignore" });
@@ -163,6 +166,9 @@ async function open(raw) {
 async function command({ action, id, url }) {
   if (!browser || !foreground) throw new Error();
   if (action === "new") return open(url || "about:newtab");
+  // The workbench header lives outside X11. Its input must wake the
+  // display too, before Firefox starts painting the selected page.
+  displayActivity.acted();
   if (action === "desktop" && !only) {
     const { stdout } = await run("xdotool", ["getactivewindow"]);
     const window = stdout.trim();
@@ -219,6 +225,7 @@ const server = createServer(client => {
 async function shutdown() {
   if (closing) return;
   closing = true;
+  displayActivity.close();
   watch?.kill();
   server.close();
   native.close();
@@ -231,10 +238,7 @@ for (const [listener, path] of [[native, bridge], [server, socket]]) {
   await new Promise(resolve => listener.listen(path, resolve));
   await chmod(path, 0o600);
 }
-if (!only) {
-  watch = spawn("xprop", ["-root", "-spy", "_NET_ACTIVE_WINDOW"], { stdio: ["ignore","pipe","ignore"] });
-  watch.stdout.on("data", () => updateFocus().catch(() => {}));
-}
+if (!only) watch = watchActiveWindow(updateFocus);
 process.on("SIGTERM", shutdown);
 const input = createInterface({ input: process.stdin });
 input.on("line", line => schedule(async () => {

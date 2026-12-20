@@ -178,18 +178,24 @@ int main(void) {
     unsetenv("WEBKIT_DISABLE_DMABUF_RENDERER");
     assert(media_plugins_disable_dmabuf_default(gpu_none) == 0);
     assert(getenv("WEBKIT_DISABLE_DMABUF_RENDERER") == NULL);
+    assert(media_plugins_allow_video_probe(0));
+    assert(!media_plugins_allow_video_probe(1));
     assert(media_plugins_disable_dmabuf_default(gpu_proc) == 1);
     assert(!strcmp(getenv("WEBKIT_DISABLE_DMABUF_RENDERER"), "1"));
+    assert(!media_plugins_allow_video_probe(0));
     assert(media_plugins_disable_dmabuf_default(gpu_proc) == 0);
     unsetenv("WEBKIT_DISABLE_DMABUF_RENDERER");
     assert(media_plugins_disable_dmabuf_default(gpu_sys) == 1);
     assert(setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "0", 1) == 0);
     assert(media_plugins_disable_dmabuf_default(gpu_proc) == 0);
     assert(!strcmp(getenv("WEBKIT_DISABLE_DMABUF_RENDERER"), "0"));
+    assert(media_plugins_allow_video_probe(0));
+    assert(!media_plugins_allow_video_probe(1));
     /* A user without NVIDIA can still ask for it explicitly. */
     assert(setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 1) == 0);
     assert(media_plugins_disable_dmabuf_default(gpu_none) == 0);
     assert(!strcmp(getenv("WEBKIT_DISABLE_DMABUF_RENDERER"), "1"));
+    assert(!media_plugins_allow_video_probe(0));
     unsetenv("WEBKIT_DISABLE_DMABUF_RENDERER");
 
     /* 7. gst-libav host: libgstlibav.so alone triggers isolation, is never

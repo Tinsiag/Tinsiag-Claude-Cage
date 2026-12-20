@@ -22,7 +22,7 @@ test("worktree option sends one typed field and accepts only plain local names",
 });
 
 test("defaultTerminalAccount switches away from auto when refreshed accounts have no assignable candidates", () => {
-  assert.equal(defaultTerminalAccount(null), "auto");
+  assert.equal(defaultTerminalAccount(null), "");
   assert.equal(autoSelectionUnavailable(null), false);
 
   const changedOnly = [{ id: "acc-1", enabled: false, status: "changed" }];
@@ -34,7 +34,7 @@ test("defaultTerminalAccount switches away from auto when refreshed accounts hav
   assert.equal(autoSelectionUnavailable(readyNotEnabled), true);
 
   const eligible = [{ id: "acc-3", enabled: true, status: "ready" }];
-  assert.equal(defaultTerminalAccount(eligible), "auto");
+  assert.equal(defaultTerminalAccount(eligible), "acc-3");
   assert.equal(autoSelectionUnavailable(eligible), false);
 });
 
@@ -66,7 +66,7 @@ test("reconcileTerminalAccount updates untouched auto default after async load o
       accounts: [{ id: "acc-3", enabled: true, status: "ready" }],
       manual: false,
     }),
-    "auto",
+    "acc-3",
   );
 });
 
@@ -86,7 +86,7 @@ test("reconcileTerminalAccount preserves user manual account choice across refre
   // If a manually selected account no longer exists, fall back cleanly.
   assert.equal(
     reconcileTerminalAccount({ account: "removed", accounts: refreshed, manual: true }),
-    "auto",
+    "acc-2",
   );
   // If manual "auto" loses all assignable accounts after refresh, fall back instead of submitting 400.
   assert.equal(
@@ -97,4 +97,11 @@ test("reconcileTerminalAccount preserves user manual account choice across refre
     }),
     "login",
   );
+});
+
+test("global default survives reorder and expiry without opting in to allocation", () => {
+  const accounts = [{ id: "b", enabled: true, status: "ready" }, { id: "a", status: "expired" }];
+  assert.equal(defaultTerminalAccount(accounts, "a"), "a");
+  assert.equal(defaultTerminalAccount(accounts, "auto"), "auto");
+  assert.equal(reconcileTerminalAccount({ accounts, account: "b", manual: false, defaultAccount: "a" }), "a");
 });

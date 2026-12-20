@@ -236,6 +236,77 @@ func TestLocationIPInfoFallbackIsOptIn(t *testing.T) {
 	}
 }
 
+func TestIP2LocationOnlyUsesMeasuredCountryAfterOtherProvidersFail(t *testing.T) {
+	const body = `{"ip":"8.8.8.8","country_code":"US","country_name":"United States","time_zone":"-08:00","region_name":"California","city_name":"Mountain View","asn":"15169","as":"Example"}`
+	for _, tc := range []struct {
+		name, answer string
+		wantCountry  bool
+	}{
+		{"keyless response", body, true},
+		{"wrong IP", strings.Replace(body, "8.8.8.8", "1.1.1.1", 1), false},
+		{"missing country", `{"ip":"8.8.8.8","time_zone":"+01:00"}`, false},
+		{"provider error", `{"error":{"error_message":"private"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hosts []string
+			client := &http.Client{Transport: locationTransport(func(r *http.Request) (*http.Response, error) {
+				hosts = append(hosts, r.URL.Host)
+				if r.URL.Host != "api.ip2location.io" {
+					return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+				}
+				if r.URL.String() != "https://api.ip2location.io/?ip=8.8.8.8" || r.Method != http.MethodGet || len(r.Header) != 0 {
+					t.Fatal("unexpected URL, method or extra request headers")
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.answer))}, nil
+			})}
+			options := LookupOptions{IPInfoFallback: true, IP2LocationFallback: true}
+			loc, err := LookupWithOptions(t.Context(), client, net.ParseIP("8.8.8.8"), options)
+			if !slices.Equal(hosts, []string{"ipwho.is", "api.ip.sb", "ipwhois.app", "get.geojs.io", "ipapi.co", "ipinfo.io", "api.ip2location.io"}) {
+				t.Fatalf("provider order = %v", hosts)
+			}
+			if !tc.wantCountry {
+				if err == nil || loc != (Location{}) || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "8.8.8.8") {
+					t.Fatalf("invalid response accepted or disclosed: %+v %v", loc, err)
+				}
+				return
+			}
+			if err != nil || loc.CountryCode != "US" || loc.IP != "8.8.8.8" || loc.Country != "United States" || loc.Timezone != "" || loc.Network != nil || loc.CheckedAt.IsZero() {
+				t.Fatalf("country lookup = %+v, %v", loc, err)
+			}
+			if state, _ := CheckExitCountry(loc.IP, &loc); state != Passed {
+				t.Fatal("valid country not recognized")
+			}
+			for _, scope := range []string{"region", "city"} {
+				p := Policy{Mode: "dynamic", Scope: scope, CountryCode: "US", Region: "California", City: "Mountain View"}
+				if state, _ := p.Evaluate(loc.IP, &loc); state != Unknown {
+					t.Fatalf("%s policy changed on country-only evidence: %v", scope, state)
+				}
+				if !(Policy{Mode: "dynamic", Scope: scope}).BindMissing(loc).NeedsBinding() {
+					t.Fatalf("incomplete data bound a %s rule", scope)
+				}
+			}
+		})
+	}
+}
+
+func TestEarlierLocationSuccessDoesNotDiscloseIPToIP2Location(t *testing.T) {
+	for _, host := range []string{"ipwho.is", "ipinfo.io"} {
+		client := &http.Client{Transport: locationTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host == "api.ip2location.io" {
+				t.Fatal("queried another provider after a valid response")
+			}
+			if r.URL.Host != host {
+				return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"success":true,"ip":"8.8.8.8","country":"US","country_code":"US","timezone":"America/Los_Angeles"}`))}, nil
+		})}
+		loc, err := LookupWithOptions(t.Context(), client, net.ParseIP("8.8.8.8"), LookupOptions{IPInfoFallback: true, IP2LocationFallback: true})
+		if err != nil || loc.Timezone != "America/Los_Angeles" {
+			t.Fatalf("%s: %v %v", host, loc, err)
+		}
+	}
+}
+
 func TestLocationIPInfoFallbackCannotBindOrFailRegion(t *testing.T) {
 	loc := Location{IP: "8.8.8.8", CountryCode: "US"}
 	for _, scope := range []string{"region", "city"} {

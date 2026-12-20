@@ -341,6 +341,10 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
   visibleRef.current = visible;
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
+  const focusInput = () => {
+    if (visibleRef.current && !hostInput.current && !paused.current && !sessionClosed.current)
+      instance.current?.focus();
+  };
   useEffect(() => {
     setConnected(false);
     setScreenReady(false);
@@ -365,7 +369,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       if (disposed || !visibleRef.current || !focusedRef.current || !isClaudeLoginLink(uri)) return;
       try {
         const tab = await api(`/terminals/${session.id}/login-link`, { url: uri });
-        if (!disposed && visibleRef.current && focusedRef.current) await onLoginTab?.({ ...tab, url: uri });
+        if (!disposed && visibleRef.current && focusedRef.current) await onLoginTab?.(tab);
       } catch (error) { if (!disposed) onStatus(error.message); }
     };
     const terminal = new Terminal({
@@ -397,7 +401,6 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       startupVisible = true;
       clearTimeout(startupTimer);
       setPreparing(false);
-      if (visibleRef.current && focusedRef.current) terminal.focus();
     };
     revealStartup.current = reveal;
     // A stalled launch or login prompt must remain accessible. The output is
@@ -507,7 +510,6 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
         if (disposed || !visibleRef.current) return;
         setScreenReady(true);
         resize();
-        if (startupVisible && focusedRef.current) terminal.focus();
       },
     });
     socket.current = ws;
@@ -619,6 +621,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
     };
     host.addEventListener("copy", onCopy, true);
     onControls?.({
+      focus: focusInput,
       edit(action) {
         if (!visibleRef.current || !focusedRef.current || !box.current?.contains(document.activeElement)) return false;
         if (action === "copy") {
@@ -726,9 +729,11 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
     if (visible) {
       if (socket.current?.readyState !== WebSocket.OPEN) return;
       resizeTerminal.current?.();
-      if (focused && !preparing) instance.current?.focus();
+      // xterm cannot take focus until React has revealed the host. A control
+      // the user focused while waiting for the screen keeps its keyboard input.
+      if (focused && screenReady && !preparing && document.activeElement === document.body) focusInput();
     }
-  }, [visible, focused, preparing, session.host_input]);
+  }, [visible, focused, preparing, screenReady, session.host_input, session.paused]);
   useEffect(() => {
     if (!instance.current) return;
     instance.current.options.theme = terminalTheme(theme, variant);
@@ -737,7 +742,10 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
     resizeTerminal.current?.();
   }, [theme, variant, appearance.codeFontSize]);
   return (
-    <div className={`terminal-view ${visible ? "" : "concealed"}`}>
+    <div className={`terminal-view ${visible ? "" : "concealed"}`} onClick={event => {
+      if (event.target === event.currentTarget || event.target === box.current || event.target === instance.current?.textarea)
+        focusInput();
+    }}>
       {session.workspace_notice && <p className="connection-banner" role="status">{session.workspace_notice}</p>}
       {visible && session.paused && <PausedSession id={session.cli_session_id} request={terminalAccountRequest} onContinued={onContinued} disabled={!connected} />}
       {session.host_input && <p className="connection-banner" role="status">{tr("正在本机终端输入。关闭本机终端后可在这里继续。")}</p>}

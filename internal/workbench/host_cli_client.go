@@ -401,6 +401,34 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 	return HostCLIWithOptions(ctx, config, action, args, HostCLIOptions{}, in, out, errOut)
 }
 
+func parseCLIAccount(action string, args []string) (hostCLIRequest, error) {
+	var selector, name string
+	if action == "run-by-name" {
+		if len(args) == 0 || !cagecmd.ValidAccountName(args[0]) {
+			return hostCLIRequest{}, errors.New("用法：cage <账号名称> [Claude 参数]")
+		}
+		name, args = args[0], args[1:]
+	}
+	if action == "account" {
+		switch {
+		case len(args) == 1 && args[0] == "list":
+			action = "accounts"
+		case len(args) == 2 && args[0] == "use":
+			action, selector = "use-account", args[1]
+		case len(args) == 3 && args[0] == "rename":
+			action, selector, name = "rename-account", args[1], args[2]
+		case len(args) >= 2 && args[0] == "run" && strings.TrimSpace(args[1]) != "":
+			action, selector, args = "run", args[1], args[2:]
+			if len(args) > 0 && args[0] == "--" {
+				args = args[1:]
+			}
+		default:
+			return hostCLIRequest{}, errors.New("用法：cage account list | use <账号或 auto> | run <账号> [--] [Claude 参数] | rename <账号> <新名称>")
+		}
+	}
+	return hostCLIRequest{Action: action, Account: selector, Name: name, Args: args}, nil
+}
+
 func HostCLIWithOptions(ctx context.Context, config, action string, args []string, options HostCLIOptions, in, out, errOut *os.File) (int, error) {
 	if options.CloseOnDisconnect && action != "run" {
 		return 2, errors.New("--cage-close-on-disconnect 只能用于 cage claude")
@@ -422,30 +450,12 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 		action = "start"
 	}
 	rebuild := (action == "start" || action == "login") && slices.Contains(args, "--reset")
-	var selector, name string
-	if action == "run-by-name" {
-		if len(args) == 0 || !cagecmd.ValidAccountName(args[0]) {
-			return 2, errors.New("用法：cage <账号名称> [Claude 参数]")
-		}
-		name, args = args[0], args[1:]
+	parsed, parseErr := parseCLIAccount(action, args)
+	if parseErr != nil {
+		return 2, parseErr
 	}
-	if action == "account" {
-		switch {
-		case len(args) == 1 && args[0] == "list":
-			action = "accounts"
-		case len(args) == 2 && args[0] == "use":
-			action, selector = "use-account", args[1]
-		case len(args) == 3 && args[0] == "rename":
-			action, selector, name = "rename-account", args[1], args[2]
-		case len(args) >= 2 && args[0] == "run" && strings.TrimSpace(args[1]) != "":
-			action, selector, args = "run", args[1], args[2:]
-			if len(args) > 0 && args[0] == "--" {
-				args = args[1:]
-			}
-		default:
-			return 2, errors.New("用法：cage account list | use <账号或 auto> | run <账号> [--] [Claude 参数] | rename <账号> <新名称>")
-		}
-	}
+	action, args = parsed.Action, parsed.Args
+	selector, name := parsed.Account, parsed.Name
 	profile := filepath.Dir(config)
 	if action == "status" && desktopclient.ControllerLockFree(profile) {
 		running, err := controllerVMState(profile)

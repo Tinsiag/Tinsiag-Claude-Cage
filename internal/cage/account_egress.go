@@ -155,14 +155,12 @@ func (m *nodeListeners) close() {
 // settings reaches per-account node checks without restarting the gate. A
 // missing or unreadable file keeps the default providers only.
 func LocationLookupOptions(configPath string) exitpolicy.LookupOptions {
-	var prefs struct {
-		IPInfoFallback bool `json:"location_ipinfo_fallback"`
-	}
+	var prefs exitpolicy.LookupOptions
 	data, err := os.ReadFile(filepath.Join(filepath.Dir(configPath), "workbench.json"))
 	if err != nil || len(data) > 1<<20 || json.Unmarshal(data, &prefs) != nil {
 		return exitpolicy.LookupOptions{}
 	}
-	return exitpolicy.LookupOptions{IPInfoFallback: prefs.IPInfoFallback}
+	return prefs
 }
 
 // NodeLocation records the last verified country and timezone observed for an

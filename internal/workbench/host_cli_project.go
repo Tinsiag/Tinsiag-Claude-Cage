@@ -16,6 +16,8 @@ import (
 // A process holds additional mounts until it exits, including a detached PTY.
 // The current project itself is an ordinary persistent workbench project.
 type hostCLIUse struct {
+	shell       *terminalSession
+	display     string
 	account     string
 	profile     string
 	changesAuth bool
@@ -360,7 +362,7 @@ func (s *Server) activeAccountRuns() map[string]int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for use := range s.hostCLIUses {
-		if use.cancel != nil && use.account != "" {
+		if (use.cancel != nil || use.shell != nil) && use.account != "" {
 			active[use.account]++
 		}
 	}

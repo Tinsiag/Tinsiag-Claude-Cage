@@ -10,7 +10,7 @@ import (
 
 // #1509: an account's standalone browser unlocks its keyring with
 // gnome-keyring-daemon and gdbus, in a guest that never installed Claude
-// Desktop. The base services step must install them when either is missing.
+// Desktop. Firefox also needs xprop for native window focus changes.
 func TestGuestServicesInstallAccountBrowserKeyringTools(t *testing.T) {
 	skipGuestScriptOnWindows(t)
 	bash, err := exec.LookPath("bash")
@@ -31,16 +31,16 @@ func TestGuestServicesInstallAccountBrowserKeyringTools(t *testing.T) {
 	}{
 		{"keyring daemon missing", "gnome-keyring-daemon", true},
 		{"gdbus missing", "gdbus", true},
+		{"window focus monitor missing", "xprop", true},
 		{"all present", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := t.TempDir()
 			tools := map[string]string{
-				// Drops `env NAME=value…` and runs the command.
-				"sudo":    `shift; while case "$1" in *=*) true ;; *) false ;; esac; do shift; done; exec "$@"`,
+				"sudo":    `shift; exec /usr/bin/env "$@"`,
 				"apt-get": `printf '%s\n' "$*" > "$FIXTURE/apt"`,
 			}
-			for _, name := range []string{"ip", "iptables", "Xtigervnc", "openbox", "xrandr", "xdotool", "ibus-daemon", "python3", "gnome-keyring-daemon", "gdbus"} {
+			for _, name := range []string{"ip", "iptables", "Xtigervnc", "openbox", "xrandr", "xprop", "xdotool", "ibus-daemon", "python3", "gnome-keyring-daemon", "gdbus"} {
 				if name != tc.missing {
 					tools[name] = "exit 0"
 				}
@@ -63,7 +63,7 @@ func TestGuestServicesInstallAccountBrowserKeyringTools(t *testing.T) {
 			if installed := err == nil; installed != tc.install {
 				t.Fatalf("apt-get ran=%t, want %t: %s", installed, tc.install, args)
 			}
-			for _, pkg := range []string{" gnome-keyring", " libglib2.0-bin"} {
+			for _, pkg := range []string{" gnome-keyring", " libglib2.0-bin", " x11-utils"} {
 				if tc.install && !strings.Contains(string(args), pkg) {
 					t.Fatalf("install lacks%s: %s", pkg, args)
 				}
@@ -180,7 +180,9 @@ func TestGuestAPTInstallStepsRefreshIndexesAndPreserveStdin(t *testing.T) {
 					"apt-get": `set -eu
 cat >/dev/null
 [ "${DEBIAN_FRONTEND:-}" = noninteractive ]
-[ "${APT_CONFIG:-}" = "$WANT_APT_CONFIG" ]
+[ "$1" = -c ]
+[ "$2" = "$WANT_APT_CONFIG" ]
+shift 2
 [ "$1" = -o ]
 case "$2" in DPkg::Lock::Timeout=*) ;; *) exit 92;; esac
 action=""
@@ -235,7 +237,7 @@ esac`,
 
 				switch sc.name {
 				case "guest-services/base":
-					for _, name := range []string{"ip", "Xtigervnc", "openbox", "xrandr", "xdotool", "ibus-daemon", "python3", "gnome-keyring-daemon", "gdbus"} {
+					for _, name := range []string{"ip", "Xtigervnc", "openbox", "xrandr", "xprop", "xdotool", "ibus-daemon", "python3", "gnome-keyring-daemon", "gdbus"} {
 						tools[name] = "exit 0"
 					}
 					if mode == "already-installed" {

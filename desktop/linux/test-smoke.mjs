@@ -123,6 +123,8 @@ try {
   for (const key of ['success', 'nativeBridgeReady', 'authenticated', 'accountUnlocked', 'workbenchRendered', 'workbenchReadyAcknowledged', 'statusReceived', 'settingsReceived', 'unauthenticatedBridgeDenied', 'localStoragePersisted']) {
     if (evidence[key] !== true) throw new Error(`Native smoke report lacks ${key}.`);
   }
+  if (env.WEBKIT_DISABLE_DMABUF_RENDERER === "1" && evidence.allowVideoDecoderProbe !== false)
+    throw new Error('The workbench may probe hardware video decoding with DMA-BUF disabled.');
   if ((await stat(output + '.png')).size < 1024) throw new Error('Native screenshot is missing or empty.');
   for (const directory of ['webkit', 'webkit/data', 'webkit/cache']) {
     if ((await stat(join(root, 'profile', directory))).mode & 0o077) throw new Error('WebKit profile storage is not private.');

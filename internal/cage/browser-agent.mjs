@@ -1,5 +1,5 @@
 import { spawn, execFile } from "node:child_process";
-import { Firefox, prepareFirefox } from "./firefox.mjs";
+import { Firefox, prepareFirefox, watchActiveWindow } from "./firefox.mjs";
 import { rename, lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -11,9 +11,8 @@ import { auditBrowser, classifyAuditFailure, waitUntilTabOpenSettles } from "./b
 import { defaultBrowserExecutable } from "./browser-launch.mjs";
 import { saveHomepage } from "./browser-homepage.mjs";
 import { BrowserVault } from "./browser-vault.mjs";
-import { LoginBrowser, formatCDPDiagnostic, isClaudeSignIn, magicLinkPage, verificationStatus } from "./browser-login.mjs";
-import { browserCookies, AccountLoginCookies } from "./browser-cookies.mjs";
-import { PhoneHistoryStore, navigationEntry } from "./browser-history.mjs";
+import { formatCDPDiagnostic } from "./browser-login.mjs";
+import { navigationEntry } from "./browser-history.mjs";
 import { BrowserVisibility, rememberOpener, targetAfterClose } from "./browser-visibility.mjs";
 import { BrowserWheel, createActivitySignal, createPointerProbe } from "./browser-wheel.mjs";
 import { nativeInput } from "./native-input.mjs";
@@ -35,34 +34,14 @@ try {
 // Started before Firefox, which then opens at this density.
 const displaySettings = createDisplaySettings({ file: "/home/cage-browser/.cache/display/xsettings.conf", initial: displayScale, initialTheme: browserTheme });
 process.on("exit", () => displaySettings.close());
-const selectionFile = "/home/cage-browser/workbench-state.json";
 const homepageFile = "/home/cage-browser/homepage.json";
-let homeURL = "https://www.bing.com/";
-try {
-  homeURL = checkedURL(JSON.parse(readFileSync(homepageFile, "utf8")).url);
-} catch {}
-let restoreURL = "";
-try {
-  restoreURL = JSON.parse(readFileSync(selectionFile, "utf8")).url || "";
-} catch {}
-function rememberSelection() {
-  const tab = targets.get(activeId);
-  if (tab && !tab.login && !tab.incognito && !tab.routeScoped && !magicLinkPage(tab.url))
-    try {
-      writeFileSync(selectionFile, JSON.stringify({ url: tab.url }), {
-        mode: 0o600,
-      });
-    } catch {}
-}
 const downloadPath = "/home/cage-browser/Downloads";
 mkdirSync(downloadPath, { recursive: true });
-const profile = "/home/cage-browser/.mozilla/firefox/default";
+// This service renders the local editor and performs network checks only.
+const profile = "/home/cage-browser/.mozilla/firefox/editor";
 const startup = new AbortController();
-const settingsURL = "about:blank#preferences";
-const isSettingsTab = tab => tab.url.startsWith(settingsURL + "-");
-const publicURL = tab => isSettingsTab(tab) ? "cage://settings#" + tab.url.slice(settingsURL.length + 1) : magicLinkPage(tab.url) || tab.url;
+const isEditor = t => t?.url?.startsWith("http://127.0.0.1:18080/");
 const documents = new Map(), favicons = new Map();
-const startupHomes = new Set();
 const splitView = null;
 let firefox, activeId = "", ready = false, shuttingDown = false;
 function isBrowserTab(t) {
@@ -74,11 +53,7 @@ let navigation = { id: "", back: false, forward: false }, navigationSequence = 0
 const auditExclusions = new Set();
 const auditCreations = new Set(), deferredTargetInfo = new Map();
 let openingTargets = 0;
-const loginBrowser = new LoginBrowser(cdp, new AccountLoginCookies("/home/cage-browser/LoginProfiles"));
-const historyStore = new PhoneHistoryStore({directory:profile});
-const browserHistory = { request: input => historyStore.request("default",input) };
-const targets = new Map(), sessions = new Map(), homepageRedirects = new Map();
-const isNativeNewTab = url => url === "about:newtab" || url === "about:home";
+const targets = new Map(), sessions = new Map();
 const pointerProbe = createPointerProbe();
 const displayActivity = createActivitySignal({ path: "/home/cage-browser/.cache/display/activity.sock" });
 process.on("exit", () => { pointerProbe.close(); displayActivity.close(); });
@@ -144,26 +119,14 @@ function updateTargetInfo(t) {
   if (!isBrowserTab(t)) return;
   const fresh = !targets.has(t.targetId);
   const previous = targets.get(t.targetId);
-  targets.set(t.targetId, loginBrowser.tab(rememberOpener(t, previous), previous));
-  if (ready && !startupHomes.has(t.targetId) && isNativeNewTab(t.url)) void restoreHomepage(t.targetId).catch(error => console.error("Could not open homepage:", error.message));
+  targets.set(t.targetId, rememberOpener(t, previous));
   if (fresh && !openingTargets) void session(t.targetId).catch(() => {});
-  if (t.targetId === activeId) rememberSelection();
   broadcastState();
   if (!activeId) activeId = t.targetId;
   if (ready && fresh && t.openerId)
     void activate(t.targetId, true).catch(() => {});
   else if (ready && fresh && !openingTargets)
-    void visibility.sync().catch(() => {});
-}
-
-function restoreHomepage(id) {
-  if (homepageRedirects.has(id)) return homepageRedirects.get(id);
-  const pending = mutate(async () => {
-    if (!isNativeNewTab(targets.get(id)?.url)) return;
-    await cdp("Page.navigate", { url: homeURL }, await session(id));
-  }).finally(() => homepageRedirects.delete(id));
-  homepageRedirects.set(id, pending);
-  return pending;
+    void visibility.sync().then(syncWindowFocus).catch(() => {});
 }
 
 async function auditCDP(method, params, ...args) {
@@ -215,14 +178,12 @@ function removeTab(id) {
   const closed = targets.get(id);
   if (!closed) return;
   targets.delete(id);
-  startupHomes.delete(id);
   vault.remove(id);
   sessions.delete(id);
   browserWheel.forget(id);
   favicons.delete(id);
   documents.delete(id);
   uploads.cancelTab(id);
-  void mutate(() => loginBrowser.targetClosed(id)).catch(() => {});
   if (activeId === id) {
     activeId = targetAfterClose(targets,closed);
     if (activeId) void activate(activeId).catch(()=>{});
@@ -273,9 +234,7 @@ async function signal(method,p) {
   if (method==="browsingContext.domContentLoaded" || method==="browsingContext.load")
     vault.event({sessionId:id,method:"Page.frameNavigated",params:{frame:{id}}});
   if (id===activeId) void refreshNavigation();
-  const tab=targets.get(id);
-  if (method==="browsingContext.load" && tab && !tab.login && !tab.routeScoped && !magicLinkPage(tab.url))
-    await historyStore.record("default",tab.url,tab.title);
+
 }
 // systemd restarts the controller after an unexpected error. Record its kind
 // and source line only: error messages can carry page addresses.
@@ -287,15 +246,8 @@ const fatal = kind => error => {
 process.on("uncaughtException", fatal("uncaught exception"));
 process.on("unhandledRejection", fatal("unhandled rejection"));
 async function startDesktop() {
-  const fresh = !existsSync(profile+"/prefs.js");
   await prepareFirefox(profile,process.env.BROWSER_LANG || "en-US",null,downloadPath);
-  if (!existsSync(profile + "/places.sqlite")) {
-    // The old profile remains intact. Its database may be missing, locked or corrupt.
-    await historyStore.importChromium("/home/cage-browser/profile/Default/History").catch(() => {
-      console.warn("旧浏览器历史未能导入，已保留原文件。");
-    });
-  }
-  firefox = await Firefox.start(defaultBrowserExecutable,["--profile",profile,...(fresh ? ["about:blank"] : [])],process.env,startup.signal);
+  firefox = await Firefox.start(defaultBrowserExecutable,["--profile",profile,"about:blank"],process.env,startup.signal);
   firefox.closed.then(()=>process.exit(shuttingDown ? 0 : 1));
   firefox.onSignal = (method,p) => void signal(method,p).catch(()=>{});
 }
@@ -307,7 +259,25 @@ async function session(id) {
   }
   return id;
 }
+let focusRevision = 0;
+async function syncWindowFocus() {
+  const revision = ++focusRevision;
+  const current = targets.get(activeId);
+  if (!ready || !visibility.visible || !current || openingTargets ||
+      ![...targets.values()].some(tab => tab.windowId !== current.windowId)) return;
+  const id = await firefox.focusedTab(targets, activeId);
+  // Do not raise a window in response to a focus notification. A newer
+  // click or a closing window can supersede the asynchronous observation.
+  if (id && revision === focusRevision && targets.has(id) && visibility.visible) selectTab(id);
+}
+function selectTab(id, focus = false) {
+  focusRevision++;
+  activeId = id;
+  void refreshNavigation();
+  broadcastState(focus);
+}
 async function activate(id, focus = false) {
+  focusRevision++;
   if (!targets.has(id)) throw new Error("Tab no longer exists");
   // Restored background tabs may have no live renderer until activated.
   try {
@@ -324,10 +294,7 @@ async function activate(id, focus = false) {
   // A download popup can close during session attachment. Its opener is
   // still active, or targetDestroyed has already selected a live tab.
   if (!targets.has(id)) throw new Error("Tab no longer exists");
-  activeId = id;
-  void refreshNavigation();
-  rememberSelection();
-  broadcastState(focus);
+  selectTab(id, focus);
 }
 function checkedURL(value) {
   if (value === "about:blank") return value;
@@ -336,14 +303,11 @@ function checkedURL(value) {
     if (url.username || url.password) throw new Error("Only HTTP(S) URLs without credentials are accepted");
     return url.href;
   }
-  if (isSettingsTab({url:value})) return value;
   throw new Error("Only HTTP(S) URLs and supported browser pages are accepted");
 }
-async function newTab(url = homeURL, incognito = false) {
-  const address = checkedURL(url);
+async function openEditorTab(address) {
   openingTargets++;
   try {
-    if (incognito) throw new Error("Firefox 仅支持持久浏览器窗口");
     const { targetId } = await cdp("Target.createTarget", {
       url: "about:blank",
       background: false,
@@ -353,25 +317,13 @@ async function newTab(url = homeURL, incognito = false) {
       targets.set(targetId, { targetId, type: "page", url: "about:blank", title: "" });
     await activate(targetId, true);
     await cdp("Page.navigate", { url: address }, await session(targetId), 12000);
+    const tab = targets.get(targetId);
+    if (tab && !isEditor(tab)) tab.url = address;
+    broadcastState(true);
     return { id: targetId };
   } finally {
     openingTargets--;
   }
-}
-async function browserSettings(section = "general") {
-  if (!["general", "appearance", "privacy", "extensions", "about"].includes(section)) throw new Error("设置分类无效");
-  const url = settingsURL + "-" + section;
-  const existing = [...targets.values()].find(isSettingsTab);
-  if (existing) {
-    await cdp("Page.navigate", { url }, await session(existing.targetId));
-    existing.url = url;
-    await activate(existing.targetId, true);
-    return { id: existing.targetId, kind: "browser-settings", title: "设置", url: publicURL(existing) };
-  }
-  const result = await newTab(url);
-  const created = targets.get(result.id);
-  if (created) created.url = url;
-  return { ...result, kind: "browser-settings", title: "设置", url: "cage://settings#" + section };
 }
 async function editor(workspace = config.workspace, reload = false) {
   if (typeof workspace !== "string" || !workspace.startsWith("/")) throw new Error("Invalid workspace");
@@ -411,7 +363,7 @@ async function editor(workspace = config.workspace, reload = false) {
     await cdp("Page.reload", {}, await session(existing.targetId));
     return { id: existing.targetId };
   }
-  return newTab(editorURL);
+  return openEditorTab(editorURL);
 }
 async function restartEditor(workspace) {
   await runFile("/usr/bin/sudo", ["/usr/bin/systemctl", "restart", "code-editor.service"], { timeout: 18000, maxBuffer: 4096 });
@@ -433,7 +385,7 @@ async function tabState() {
     // Firefox can still list a closing popup after contextDestroyed. Only
     // contextCreated and initial discovery may add tabs, never a late snapshot.
     if (!previous) continue;
-    targets.set(t.targetId, loginBrowser.tab(rememberOpener({ ...t, title: previous.title }, previous), previous));
+    targets.set(t.targetId, rememberOpener({ ...t, title: previous.title }, previous));
   }
   await refreshNavigation();
   return publicState();
@@ -455,9 +407,6 @@ async function refreshNavigation() {
   }
 }
 function displayTitle(tab) {
-  if (isSettingsTab(tab)) return "设置";
-  if (tab.login || magicLinkPage(tab.url)) return "账号授权";
-  if (tab.url === "about:blank") return "新标签页";
   const title = tab.title;
   if (
     !title ||
@@ -474,25 +423,20 @@ function displayTitle(tab) {
 }
 function publicState() {
   return {
-    active: activeId,
+    active: isEditor(targets.get(activeId)) ? activeId : "",
     split: splitView,
     back: navigation.id === activeId && targets.has(activeId) && navigation.back,
     forward: navigation.id === activeId && targets.has(activeId) && navigation.forward,
     downloads: downloads.snapshot(),
     uploads: uploads.snapshot(),
-    tabs: [...targets.values()].map((t) => ({
+    tabs: [...targets.values()].filter(isEditor).map((t) => ({
       id: t.targetId,
-      startupHome: startupHomes.has(t.targetId) || undefined,
-      incognito: Boolean(t.incognito),
-      login: Boolean(t.login),
-      emailVerification: t.emailVerification || Boolean(magicLinkPage(t.url)) || undefined,
-      resumeAuthorization: t.resumeAuthorization || undefined,
       title: displayTitle(t),
-      url: publicURL(t),
+      url: t.url,
       document: documents.get(t.targetId) || "",
       favicon: favicons.get(t.targetId) || "",
-      kind: isSettingsTab(t) ? "browser-settings" : t.url.startsWith("http://127.0.0.1:18080/") ? "editor" : "web",
-      workspace: t.url.startsWith("http://127.0.0.1:18080/") ? new URL(t.url).searchParams.get("folder") || config.workspace : undefined,
+      kind: "editor",
+      workspace: new URL(t.url).searchParams.get("folder") || config.workspace,
     })),
   };
 }
@@ -584,6 +528,18 @@ function pasteImage(png) {
   });
 }
 
+// Links from xdg-open can contain authorization parameters. Only the
+// controller can redeem a one-shot handle, never a workbench subscriber.
+const links = new Map();
+function forwardLink(input) {
+  const stream = events.values().next().value;
+  if (!stream || links.size >= 32) throw new Error("No workbench available");
+  const id = randomUUID();
+  const url = checkedURL(input.url);
+  const timer = setTimeout(() => links.delete(id), 30000);
+  links.set(id, { url, account: input.account, desktopPID: input.desktopPID, terminal: input.terminal, timer });
+  stream.write("event: browser-link\ndata: " + JSON.stringify({ id }) + "\n\n");
+}
 let phoneBrowser;
 const server = http.createServer(async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -743,52 +699,33 @@ const server = http.createServer(async (req, res) => {
         try { return await vault.request(input); }
         catch (error) { return { vaultError: error.message }; }
       }
-      const accountHome = input.account && (input.url === "https://claude.ai" || input.url === "https://claude.ai/");
-      if (req.url === "/login-open" || (req.url === "/new" && (input.route || accountHome || isClaudeSignIn(input.url)))) {
-        const external = req.url === "/new" && !isClaudeSignIn(input.url);
-        openingTargets++;
-        try {
-          return await loginBrowser.open(input.login || randomUUID(), input.url, async tab => {
-            targets.set(tab.targetId, loginBrowser.tab(tab));
-            await activate(tab.targetId, true);
-            return session(tab.targetId);
-          }, { private: false, route: input.route, account: input.account, external });
-        } finally {
-          openingTargets--;
-        }
-      }
-      if (req.url === "/login-finish") {
-        await loginBrowser.finish(input.login);
+      if (req.url === "/new" || req.url === "/login-open") {
+        forwardLink(input);
         return { ok: true };
       }
+      if (req.url === "/take-link") {
+        const link = links.get(input.id);
+        if (!link) throw new Error("Expired link");
+        links.delete(input.id);
+        clearTimeout(link.timer);
+        return { url: link.url, account: link.account, desktopPID: link.desktopPID, terminal: link.terminal };
+      }
+      if (req.url === "/login-finish") return { ok: true };
       if (req.url === "/homepage") {
         const url = checkedURL(input.url);
         if (url === "about:blank") throw new Error("Homepage must be an HTTP(S) URL");
         // Attach syncs this preference while outbound traffic is still
         // blocked. Only the post-check startup reload may open the page.
         saveHomepage(homepageFile, url);
-        homeURL = url;
         return { ok: true };
       }
       if (req.url === "/split") {
         if (input.left || input.right) throw new Error("Firefox 不支持双网页分屏");
         return { split:null };
       }
-      if (req.url === "/settings") return browserSettings(input.mode || "general");
-      if (req.url === "/login-status") {
-        const tab = targets.get(input.id);
-        if (!tab || !(tab.emailVerification || magicLinkPage(tab.url))) return {};
-        return verificationStatus(cdp, await session(input.id));
-      }
       if (req.url === "/info") {
         const { product, protocolVersion } = await cdp("Browser.getVersion");
         return { product, protocolVersion };
-      }
-      if (req.url === "/history") return browserHistory.request(input);
-      if (req.url === "/internal-page") {
-        if (input.mode !== "extensions") throw new Error("内部页面无效");
-        const url = "https://addons.mozilla.org/firefox/";
-        return {...await newTab(url),url,kind:"web",title:"Firefox Add-ons"};
       }
       if (req.url === "/visibility") {
         await visibility.set(input.visible);
@@ -809,7 +746,6 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.url === "/resize")
         return resizeDisplay(input.width, input.height, input.scale);
-      if (req.url === "/new") return newTab(input.url || undefined, input.incognito === true);
       if (req.url === "/editor") return editor(input.workspace || config.workspace);
       if (req.url === "/editor-restart") return restartEditor(input.workspace);
       if (req.url === "/ime") {
@@ -821,7 +757,6 @@ const server = http.createServer(async (req, res) => {
       const id = input.id || activeId;
       if (!targets.has(id)) throw new Error("Tab no longer exists");
       switch (req.url) {
-        case "/cookies": return browserCookies(cdp, session, { ...targets.get(id), url: publicURL(targets.get(id)) }, input);
         case "/copy-context": {
           if (!/^[a-f0-9]{32}$/.test(input.context || "") || id !== activeId)
             throw new Error("Copy target changed");
@@ -849,35 +784,12 @@ const server = http.createServer(async (req, res) => {
           await activate(id);
           break;
         case "/close": {
-          if (targets.size === 1) await newTab();
+          if (targets.size === 1) await cdp("Target.createTarget", {url:"about:blank",background:true});
           await cdp("Target.closeTarget",{targetId:id});
           removeTab(id);
           break;
         }
-        case "/navigate":
-          await cdp(
-            "Page.navigate",
-            { url: checkedURL(input.url) },
-            await session(id),
-          );
-          break;
-        case "/resume-authorization":
-          if (!targets.get(input.id)?.resumeAuthorization) throw new Error("授权页面已关闭");
-          await loginBrowser.resumeAuthorization(input.id, session);
-          break;
         case "/reload":
-          if (input.mode === "startup") {
-            if (!startupHomes.delete(id)) break;
-            // Only a first-run blank or a failed homepage is eligible. A
-            // restored sign-in, form or editor must never be resubmitted.
-            const tab = targets.get(id);
-            if (tab.login || tab.routeScoped || tab.incognito) break;
-            const { href, failed } = await firefox.evaluate(id,
-              '({href:location.href,failed:document.documentURI.startsWith("about:neterror")})');
-            if (href === "about:blank" || isNativeNewTab(href) || (href === homeURL && failed))
-              await cdp("Page.navigate", {url:homeURL}, id);
-            break;
-          }
           await cdp("Page.reload", {}, await session(id));
           break;
         case "/back":
@@ -926,18 +838,10 @@ server.listen(18500, "127.0.0.1");
   await startDesktop();
   await cdp("Browser.setDownloadBehavior",{behavior:"allow",downloadPath});
   for (const t of await firefox.tree()) if (isBrowserTab(t)) updateTargetInfo(await firefox.info(t));
-  if (!targets.size) await newTab();
-  else
-    await activate(
-      [...targets.values()].find((t) => t.url === restoreURL)?.targetId ||
-        [...targets.keys()][0],
-    );
-  // Firefox starts before the gate opens. Defer the initial home navigation
-  // until the workbench observes a successful network check.
-  for (const t of targets.values()) {
-    if (isNativeNewTab(t.url) || t.url === homeURL || (t.targetId === activeId && t.url === "about:blank"))
-      startupHomes.add(t.targetId);
-  }
+  const editorTab = [...targets.values()].find(isEditor);
+  if (editorTab) await activate(editorTab.targetId);
+  const watch = watchActiveWindow(syncWindowFocus);
+  process.on("exit", () => watch.kill());
   ready = true;
   broadcastState();
 })().catch(error => {
@@ -950,6 +854,6 @@ process.on("SIGTERM", () => {
   startup.abort();
   server.close();
   void phoneBrowser?.dispose();
-  void loginBrowser.shutdown().finally(() => firefox?.close()).catch(() => {});
+  void firefox?.close().catch(() => {});
   setTimeout(() => process.exit(0), 2000).unref();
 });
