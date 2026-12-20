@@ -149,6 +149,8 @@ jobs:
             fi
             exit 0
           fi
+          # The backquotes below are Markdown, not command substitutions.
+          # shellcheck disable=SC2016
           {
             if [ -n "$CONFLICTS" ]; then
               printf '以下文件与原仓库的更新冲突，需要手动合并：\n\n```\n%s\n```\n\n' "$CONFLICTS"
