@@ -226,6 +226,20 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		}
+		// The operation lock and the ownership checks above also apply to
+		// switching windows. Never re-provision a live shared display just
+		// to raise its Desktop or browser. URL delivery stays on its own path.
+		if (action == "start" || action == "browser") && owner.hasBrowser() && owner.BrowserInstanceID == id {
+			switchCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			out, err := s.guestQuick(switchCtx, accountWindowScript(id, browser))
+			cancel()
+			if err != nil || (len(out) != 0 && string(out) != "cold") {
+				return errors.New("未能切换到所选窗口，请确认应用仍在运行")
+			}
+			if len(out) == 0 {
+				return nil
+			}
+		}
 		if browser {
 			if owner.BrowserRemoved || owner.BrowserInstanceID != id {
 				return errors.New("此账号没有独立浏览器配置")
@@ -237,6 +251,21 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		}
 		return s.changeAccountDesktop(ctx, id, owner, action)
 	})
+}
+
+// A standalone browser needs the normal startup path to become a Desktop.
+// Only an explicitly inactive display falls through. A failed activation
+// must not be reported as a successful launch or replayed as another open.
+func accountWindowScript(id string, browser bool) string {
+	arg := "--show-desktop"
+	if browser {
+		arg = "--stdin </dev/null"
+	}
+	return `run=/run/desktop-` + id + `
+if test -S "$run/account-browser.sock" && test ! -f "$run/browser-only" && systemctl is-active --quiet desktop-` + id + `.service; then
+  exec /usr/bin/python3 -I ` + accountBrowserOpener + ` --account-id ` + id + ` ` + arg + `
+fi
+printf cold`
 }
 
 // accountDesktopCredentials reads the password, whether native input is

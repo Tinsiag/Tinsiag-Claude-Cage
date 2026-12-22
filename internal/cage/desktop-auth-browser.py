@@ -497,14 +497,16 @@ def handoff(address):
 
 
 def activate(pid):
-    # xdotool searches only this account's private X display.
-    try:
-        subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid),
-                        "windowactivate", "%1"], timeout=3,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        # A cold launch can still be waiting for the first window.
-        pass
+    # With --pid alone, xdotool search consumes the next command as its
+    # pattern. Resolve the ID separately on this account's private display.
+    windows = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid)],
+                             timeout=3, capture_output=True).stdout.splitlines()
+    if not windows:
+        raise OSError("No visible window for this application")
+    result = subprocess.run(["xdotool", "windowactivate", "--sync", windows[0],
+                             "getactivewindow", "getwindowpid"], timeout=3, capture_output=True)
+    if result.returncode or result.stdout.strip() != str(pid).encode():
+        raise OSError("Application window did not become active")
 
 
 def serve_account_browser(browser_only):
@@ -535,6 +537,7 @@ def serve_account_browser(browser_only):
             if not children:
                 prepare_profile(profile)
             command = [FIREFOX, *browser_flags(profile), "--new-tab" if children else "--new-window"]
+        already_open = bool(children)
         child = subprocess.Popen([*command, handoff(address)], env=env, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
@@ -544,7 +547,8 @@ def serve_account_browser(browser_only):
         else:
             if code:
                 raise OSError("browser could not open the page")
-        if children and not browser_only:
+        # On cold launch Openbox focuses the new window when it is mapped.
+        if already_open and not browser_only:
             activate(children[0].pid)
 
     # Only an explicit Code login may be resumed. Never write its URL to a

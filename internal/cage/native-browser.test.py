@@ -95,6 +95,70 @@ class NativeBrowser(unittest.TestCase):
     def test_native_firefox(self):
         self.exercise("firefox")
 
+    def test_switch_shared_display(self):
+        from Xlib import X, Xatom, display
+
+        # Stand in for the Desktop process with a real managed window.
+        # The opener must switch both ways without launching another Firefox.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runtime = root / "run"
+            runtime.mkdir(mode=0o700)
+            (runtime / "app-pid").write_text(str(os.getpid()))
+            home = root / "home"
+            home.mkdir()
+            env = dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=str(runtime))
+            wm = subprocess.Popen(["openbox"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(wm.wait, timeout=5)
+            self.addCleanup(wm.terminate)
+            conn = display.Display()
+            self.addCleanup(conn.close)
+            screen = conn.screen()
+            active = conn.intern_atom("_NET_ACTIVE_WINDOW")
+
+            def foreground():
+                prop = screen.root.get_full_property(active, X.AnyPropertyType)
+                return prop.value[0] if prop and len(prop.value) else 0
+
+            self.wait_for(lambda: screen.root.get_full_property(
+                conn.intern_atom("_NET_SUPPORTING_WM_CHECK"), X.AnyPropertyType), wm)
+            window = screen.root.create_window(0, 0, 400, 300, 0, X.CopyFromParent)
+            window.change_property(conn.intern_atom("_NET_WM_PID"), Xatom.CARDINAL, 32, [os.getpid()])
+            window.map()
+            conn.sync()
+
+            def managed():
+                clients = screen.root.get_full_property(conn.intern_atom("_NET_CLIENT_LIST"), X.AnyPropertyType)
+                return clients and window.id in clients.value
+
+            self.wait_for(managed, wm)
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
+            self.addCleanup(server.server_close)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            service = subprocess.Popen([sys.executable, "-I", str(opener), "--serve", "start"], env=env)
+            path = runtime / "account-browser.sock"
+            send = api["send_account_address"]
+            try:
+                self.wait_for(path.exists, service)
+                self.assertEqual(send(path, f"http://127.0.0.1:{server.server_port}/switch"), 0)
+                self.wait_for(lambda: subprocess.call(
+                    ["xdotool", "search", "--onlyvisible", "--name", "^switch anonymous"],
+                    stdout=subprocess.DEVNULL) == 0, service)
+                self.wait_for(lambda: foreground() not in (0, window.id), service)
+                browser = foreground()
+                for _ in range(3):
+                    self.assertEqual(send(path, "", "0" * 24, "--show-desktop"), 0)
+                    self.assertEqual(foreground(), window.id)
+                    self.assertEqual(send(path, ""), 0)
+                    self.assertEqual(foreground(), browser)
+                window.destroy()
+                conn.sync()
+                self.assertNotEqual(send(path, "", "0" * 24, "--show-desktop"), 0)
+            finally:
+                service.terminate()
+                service.wait(timeout=10)
+
     @unittest.skipUnless(os.access(api["CHROME"], os.X_OK), "Chrome plugin is optional")
     def test_native_chrome(self):
         self.exercise("chrome")

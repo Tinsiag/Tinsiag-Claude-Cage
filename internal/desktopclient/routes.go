@@ -49,11 +49,22 @@ func (current EndpointSource) Routes() *DiscoverableMux {
 		case input.RemoteDesktop:
 			scope = TicketRemoteDesktop
 		case input.TrustedView:
+			if s.ClientOnly && !s.windows.register(input.OwnerPID) {
+				http.Error(w, "桌面入口正在退出", http.StatusConflict)
+				return
+			}
 			scope = TicketTrustedView
 		}
 		ticket := s.IssueScopedTicket(scope)
-		JSONReply(w, LaunchResponse{ConfigPath: s.ConfigPath, ClientOnly: s.ClientOnly, DesktopGateway: s.DesktopEntry, SessionID: DesktopSessionID(), URL: s.Origin + "/?launch=" + RandomToken()[:8] + "#" + ticket, Controller: s.Identity})
+		JSONReply(w, LaunchResponse{
+			ConfigPath: s.ConfigPath, ClientOnly: s.ClientOnly, DesktopGateway: s.DesktopEntry,
+			GuardedHandoff: s.DesktopEntry || s.ClientOnly, SessionID: DesktopSessionID(),
+			URL: s.Origin + "/?launch=" + RandomToken()[:8] + "#" + ticket, Controller: s.Identity,
+		})
 	})
+	if current().DesktopEntry {
+		current.handle(mux, "POST /api/desktop-owner", (*Endpoint).registerDesktopOwner)
+	}
 	if s := current(); s.DesktopEntry || s.ClientOnly {
 		current.handle(mux, "POST /api/handoff", (*Endpoint).HandoffEntry)
 	}

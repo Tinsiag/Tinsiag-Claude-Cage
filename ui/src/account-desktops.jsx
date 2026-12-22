@@ -233,16 +233,19 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
       }
       if (action !== "focus") {
         let job = await api(entry(account.id) + "/" + action, url ? { url } : {});
+        // Switching windows in a live display usually takes one round trip.
+        let delay = account.running && (action === "start" || action === "browser") ? 150 : 500;
         while (job.running) {
-          await new Promise((resolve) => setTimeout(resolve, 500));
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          delay = Math.min(delay * 2, 500);
           job = await api("/agent/jobs/" + job.id);
         }
         if (job.error || job.canceled) throw new Error(translate(job.error || "操作已取消"));
       }
       // A cold start assigns a new generation. Mount only that display,
       // otherwise the catalog refresh immediately tears down its first stream.
-      const coldBrowser = action.startsWith("browser") && !account.running;
-      if (coldBrowser) {
+      const coldStart = (action.startsWith("browser") || action === "start") && !account.running;
+      if (coldStart) {
         const next = await refresh();
         account = next?.instances?.find(item => item.id === account.id) || account;
       }
@@ -257,7 +260,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         setPanes((old) => removeDesktopPane(old, account.id));
         if (closingOnly) onHide();
       }
-      if (!coldBrowser) await refresh();
+      if (!coldStart) await refresh();
       if (action !== "stop") focus(account.id);
       return true;
     } catch (e) {

@@ -19,6 +19,7 @@ func Serve(configPath string) error {
 			Token: l.Token, Session: l.Session, Origin: l.Origin, ClientOnly: true,
 			Lifetime: func() context.Context { return life },
 		}
+		s.TrackInitialWindow()
 		g.UIApprovalAsk = s.UIApprovals.Ask
 		defer s.UIApprovals.Close()
 		defer g.Close()

@@ -11,6 +11,7 @@ import (
 // State is private to one local listener. In particular, tickets, approval
 // requests and native actions never follow a connection to another computer.
 type State struct {
+	windows           windowOwners
 	Tickets           sessionTickets
 	UIApprovals       UIApprovalBroker
 	DiagnosticMu      sync.Mutex
@@ -32,8 +33,18 @@ type Endpoint struct {
 	Shutdown                                 func()
 }
 
+type entryHandoff struct {
+	Token  string `json:"token"`
+	Update bool   `json:"update,omitempty"`
+}
+
 func (s *Endpoint) HandoffEntry(w http.ResponseWriter, r *http.Request) {
-	if !s.LauncherAuthenticated(w, r) {
+	input, ok := s.readHandoff(w, r)
+	if !ok {
+		return
+	}
+	if !s.windows.handoff(input.Update) {
+		http.Error(w, windowInUse, http.StatusConflict)
 		return
 	}
 	JSONReply(w, map[string]bool{"stopping": true})
@@ -42,15 +53,22 @@ func (s *Endpoint) HandoffEntry(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Endpoint) LauncherAuthenticated(w http.ResponseWriter, r *http.Request) bool {
-	var input struct {
-		Token string `json:"token"`
-	}
+	_, ok := s.readHandoff(w, r)
+	return ok
+}
+
+func (s *Endpoint) readHandoff(w http.ResponseWriter, r *http.Request) (entryHandoff, bool) {
+	var input entryHandoff
 	if !ReadJSON(w, r, &input) {
-		return false
+		return input, false
 	}
 	if !EqualSecret(input.Token, s.Token) {
 		http.Error(w, "Launcher refused", http.StatusUnauthorized)
-		return false
+		return input, false
 	}
-	return true
+	if input.Update && !s.DesktopEntry && !s.ClientOnly {
+		http.Error(w, "仅桌面连接服务支持此请求", http.StatusBadRequest)
+		return input, false
+	}
+	return input, true
 }

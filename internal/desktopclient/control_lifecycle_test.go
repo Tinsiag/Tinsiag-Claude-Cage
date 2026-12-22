@@ -1,10 +1,17 @@
 package desktopclient
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // A launcher that starts a replacement while a handed-off service exits keeps
@@ -44,4 +51,51 @@ func TestHandedOffControllerExitTimeoutNamesReplacement(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Two windows can both see a free profile before the child publishes its
+// listener. If the first start fails, the second must be able to take over.
+func TestGatewayLaunchWaitsForInFlightStart(t *testing.T) {
+	profile := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		failed := errors.New("start interrupted")
+		var starting atomic.Bool
+		launch := func() {
+			_, err := WorkloadLauncher(nil, nil, nil).DesktopLaunch(profile, true, DesktopOptions{}, func() error {
+				if starting.Swap(true) {
+					t.Error("started two gateways concurrently")
+				}
+				defer starting.Store(false)
+				time.Sleep(time.Second)
+				return failed
+			})
+			if !errors.Is(err, failed) {
+				t.Errorf("could not start after interruption: %v", err)
+			}
+		}
+		var windows sync.WaitGroup
+		windows.Go(launch)
+		windows.Go(launch)
+		windows.Wait()
+	})
+}
+
+func TestGatewayRetiresIfWindowDiesBeforeRegistration(t *testing.T) {
+	child := exec.Command(os.Args[0], "-test.run=^$")
+	if err := child.Run(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAGE_DESKTOP_OWNER_PID", strconv.Itoa(child.Process.Pid))
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan struct{})
+		s := Endpoint{State: &State{}, Shutdown: func() { close(done) }}
+		s.TrackInitialWindow()
+		go s.WatchDesktopOwners(done)
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			close(done)
+			t.Error("gateway outlived its only window")
+		}
+	})
 }

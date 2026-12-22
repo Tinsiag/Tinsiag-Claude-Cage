@@ -113,12 +113,42 @@ func TestHandoffRequiresLauncherSecretAndIdleEnvironment(t *testing.T) {
 	}
 }
 
+func TestDesktopHandoffPreservesOpenWindow(t *testing.T) {
+	s := testServer(t)
+	s.desktopEntry = true
+	stopped := make(chan struct{})
+	s.shutdown = func() { close(stopped) }
+	owner := `{"token":"` + s.token + `","pid":` + strconv.Itoa(os.Getpid()) + `}`
+	register := func() int { return request(s, "POST", "/api/desktop-owner", s.origin, owner, false).Code }
+	if code := register(); code != http.StatusOK {
+		t.Fatalf("register native window: %d", code)
+	}
+	// Older builds ask the running gateway to exit even on session renewal.
+	if w := request(s, "POST", "/api/handoff", s.origin, `{"token":"`+s.token+`"}`, false); w.Code != http.StatusConflict {
+		t.Fatalf("automatic handoff interrupted a live window: %d", w.Code)
+	}
+	if code := register(); code != http.StatusOK {
+		t.Fatalf("original window could not renew: %d", code)
+	}
+	if w := request(s, "POST", "/api/handoff", s.origin, `{"token":"`+s.token+`","update":true}`, false); w.Code != http.StatusOK {
+		t.Fatalf("explicit update refused: %d", w.Code)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("explicit update left the gateway running")
+	}
+	if code := register(); code != http.StatusConflict {
+		t.Fatalf("accepted a window after agreeing to exit: %d", code)
+	}
+}
+
 func TestDesktopRejectsUnknownAndDifferentBuildsWithoutStoppingThem(t *testing.T) {
 	current, err := desktopclient.CurrentController()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"same", "same-version-other-build", "legacy", "other-service"} {
+	for _, kind := range []string{"same", "same-version-other-build", "legacy", "other-service", "old-gateway"} {
 		t.Run(kind, func(t *testing.T) {
 			profile := t.TempDir()
 			lock, err := desktopclient.OpenControllerLock(profile, os.O_CREATE|os.O_RDWR)
@@ -131,7 +161,7 @@ func TestDesktopRejectsUnknownAndDifferentBuildsWithoutStoppingThem(t *testing.T
 			}
 			defer desktopclient.UnlockController(lock)
 			identity := current
-			if kind == "same-version-other-build" {
+			if kind == "same-version-other-build" || kind == "old-gateway" {
 				identity.Build = "different-build"
 			}
 			if kind == "legacy" {
@@ -142,10 +172,10 @@ func TestDesktopRejectsUnknownAndDifferentBuildsWithoutStoppingThem(t *testing.T
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/launch":
-					jsonReply(w, desktopclient.LaunchResponse{URL: origin + "/#ticket", Controller: identity, ClientOnly: kind == "other-service"})
+					jsonReply(w, desktopclient.LaunchResponse{URL: origin + "/#ticket", Controller: identity, ClientOnly: kind == "other-service", DesktopGateway: kind == "old-gateway"})
 				case "/api/handoff":
-					if kind == "other-service" {
-						t.Error("attempted to shut down another service")
+					if kind == "other-service" || kind == "old-gateway" {
+						t.Error("attempted to shut down an unprotected service")
 					}
 					http.Error(w, "busy", 409)
 				case "/api/stop":
@@ -163,6 +193,16 @@ func TestDesktopRejectsUnknownAndDifferentBuildsWithoutStoppingThem(t *testing.T
 				t.Fatal(err)
 			}
 			config := filepath.Join(profile, "config.json")
+			if kind == "old-gateway" {
+				entry, err := workloadLauncher.DesktopLaunch(profile, true, DesktopOptions{}, func() error {
+					t.Fatal("started another gateway")
+					return nil
+				})
+				if entry.URL != "" || (err == nil && entry.Status != "upgrade_pending") {
+					t.Fatal("another build silently took over an old gateway")
+				}
+				return
+			}
 			entry, err := workloadLauncher.Desktop(config, DesktopOptions{})
 			if kind == "other-service" {
 				if err == nil || entry.URL != "" {

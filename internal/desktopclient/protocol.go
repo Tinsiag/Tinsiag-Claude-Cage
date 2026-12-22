@@ -63,6 +63,7 @@ type LaunchResponse struct {
 	ConfigPath     string             `json:"config_path,omitempty"`
 	ClientOnly     bool               `json:"client_only,omitempty"`
 	DesktopGateway bool               `json:"desktop_gateway,omitempty"`
+	GuardedHandoff bool               `json:"guarded_handoff,omitempty"`
 	SessionID      string             `json:"session_id,omitempty"`
 	URL            string             `json:"url"`
 	Controller     ControllerIdentity `json:"controller"`

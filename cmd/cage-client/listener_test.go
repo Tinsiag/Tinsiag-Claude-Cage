@@ -143,6 +143,7 @@ func TestClientListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	consume(native.URL)
+	call("/api/handoff", map[string]string{"token": client.Record.Token}, nil, http.StatusConflict)
 	stream, err := client.HTTP.Get(client.Origin + "/api/client/approvals/events")
 	if err != nil {
 		t.Fatal(err)
