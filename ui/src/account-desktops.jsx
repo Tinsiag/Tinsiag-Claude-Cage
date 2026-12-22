@@ -14,7 +14,6 @@ import {
 import RFB from "../.generated/novnc/core/rfb.js";
 import { api, native, nativeAvailable } from "./api";
 import { AccountIconNumber } from "./agent-icon";
-import { AccountBrowserHeader } from "./account-browser-header";
 import { BrowserUploads } from "./browser-uploads";
 import { ProjectDialog } from "./project-dialog";
 import { sendFiles } from "./file-transfer";
@@ -97,13 +96,6 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   const [expanded, setExpanded] = useState(false);
   const [catalog, setCatalog] = useState(null);
   const [browserWindows, setBrowserWindows] = useState({});
-  const [desktopRequest, setDesktopRequest] = useState(null);
-  const reportWindow = useCallback((id, shown) => {
-    setBrowserWindows(previous => !!previous[id] === shown ? previous : { ...previous, [id]: shown });
-  }, []);
-  const finishRequest = useCallback(request => {
-    setDesktopRequest(previous => previous === request ? null : previous);
-  }, []);
   const [panes, setPanes] = useState([]);
   const [pending, setPending] = useState("");
   const lock = useRef(false);
@@ -145,7 +137,13 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         onDefaultRemovedRef.current?.();
         onHideRef.current?.();
       }
-      setPanes((old) => reconcileAccountDesktopPanes(old, next, Boolean(visibleRef.current)));
+      const previous = panesRef.current;
+      const updated = reconcileAccountDesktopPanes(previous, next, Boolean(visibleRef.current));
+      if (visibleRef.current && previous.length && !updated.length &&
+          previous.every(pane => pane.browser_only && next.redirects?.[pane.id] !== "default")) {
+        onHideRef.current?.();
+      }
+      setPanes(old => old === previous ? updated : reconcileAccountDesktopPanes(old, next, Boolean(visibleRef.current)));
       return next;
     } catch (e) {
       if (g === generation.current && !silent && !(background && e.status === 409)) notifyRef.current(e.message);
@@ -177,13 +175,12 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
     if (lock.current) return;
     // The guest already has a standalone browser window. Only move the
     // workbench viewport; explicit open/URL actions still go through the job.
-    setDesktopRequest(null);
     setPanes([originalDesktop(account)]);
     onShow();
     focus(account.id);
     return true;
   }
-  async function act(account, action, beside = false, create = false, anchor = null) {
+  async function act(account, action, beside = false, create = false, anchor = null, url) {
     if (lock.current) return;
     const unassigned = account.unassigned;
     lock.current = true;
@@ -210,15 +207,13 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         account = accountInstance(await api("/desktop-instances", {account_id: account.id}), catalogRef.current?.accounts);
         setPending(account.id);
       }
-      setDesktopRequest(action === "start" && account.running && account.browser_profile && !account.browser_only
-        ? { id: account.id } : null);
       if (action === "start" && account.id === "default") {
         setPanes((old) => (beside ? addDesktopBeside(old, account, account) : []));
         onShow();
         focus(account.id);
         return true;
       }
-      if (action === "start" && panesRef.current.some(p => p.id === account.id) && account.running && !account.browser_only) {
+      if (action === "start" && panesRef.current.some(p => p.id === account.id) && account.running && !account.browser_profile) {
         onShow(); focus(account.id); return true;
       }
       const showAccount = (old) => {
@@ -230,14 +225,14 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
           : null;
         return addDesktopBeside(old, account, defaultEntry);
       };
-      if (action === "start" && beside && account.running && !account.browser_only) {
+      if (action === "start" && beside && account.running && !account.browser_profile) {
         setPanes(showAccount);
         onShow();
         focus(account.id);
         return true;
       }
       if (action !== "focus") {
-        let job = await api(entry(account.id) + "/" + action, {});
+        let job = await api(entry(account.id) + "/" + action, url ? { url } : {});
         while (job.running) {
           await new Promise((resolve) => setTimeout(resolve, 500));
           job = await api("/agent/jobs/" + job.id);
@@ -251,6 +246,9 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         const next = await refresh();
         account = next?.instances?.find(item => item.id === account.id) || account;
       }
+      setBrowserWindows(previous => ({ ...previous,
+        [account.id]: account.browser_profile && (action.startsWith("browser") || action === "focus"),
+      }));
       if (action !== "stop") {
         setPanes(showAccount);
         onShow();
@@ -299,7 +297,6 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
     expanded,
     catalog: visibleCatalog,
     isBrowser: pane => pane.browser_only || browserWindows[pane.id],
-    desktopRequest, finishRequest, reportWindow,
     panes: visiblePanes,
     pending,
     selectBrowser,
@@ -488,7 +485,7 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
 // DesktopPane shows one Desktop instance's display. A plugin's desktop
 // application uses it too, with its own address and labels.
 export function DesktopPane({
-  account, browserHome, desktopRequest, finishRequest, reportWindow, terminalReturn,
+  account, isBrowser,
   claudeDesktop = false,
   path: instancePath = entry(account.id),
   heading,
@@ -530,12 +527,20 @@ export function DesktopPane({
   const current = useRef({ visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback });
   current.current = { visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback };
   const [message, setMessage] = useState("");
-  const [tabControls, setTabControls] = useState(false);
-  const browserFocused = useRef(false);
-  const reportBrowser = useCallback((id, shown) => {
-    browserFocused.current = shown;
-    reportWindow(id, shown);
-  }, [reportWindow]);
+  useEffect(() => {
+    if (!isBrowser || !focused || !screenVisible) return;
+    const command = event => {
+      const key = { newTab: "t", closeTab: "w" }[event.detail];
+      const client = rfb.current;
+      if (!key || !client) return;
+      event.preventDefault();
+      client.sendKey(0xffe3, "ControlLeft", true);
+      client.sendKey(key.charCodeAt(0), "Key" + key.toUpperCase());
+      client.sendKey(0xffe3, "ControlLeft", false);
+    };
+    window.addEventListener("browser-tab-command", command);
+    return () => window.removeEventListener("browser-tab-command", command);
+  }, [isBrowser, focused, screenVisible]);
   const [sizeError, setSizeError] = useState(false);
   const [connected, setConnected] = useState(false);
   const streamWanted = screenVisible || (background && connected);
@@ -638,18 +643,17 @@ export function DesktopPane({
     };
     const credentials = new AbortController();
     api(path + "/vnc-credentials", undefined, "GET", {}, { signal: credentials.signal })
-      .then(({ password, native_input, display_scale, dynamic_scale, browser_tabs, browser_wheel_divisor }) => {
+      .then(({ password, native_input, display_scale, dynamic_scale, browser_wheel_divisor }) => {
         if (!live) return;
-        setTabControls(Boolean(browser_tabs));
         // The local link can request a fresh frame without a WAN round trip.
         // Keep continuous updates and stronger compression for remote links.
-        const paceFrames = browser_tabs && !isRemoteClient();
+        const paceFrames = account.browser_profile && !isRemoteClient();
         const reuse = paceFrames && (frameFallback.current?.path !== path ||
           frameFallback.current.generation !== account.generation);
         client = new RFB(container, runtimeSocketURL(path + (reuse ? "/vnc?frames=copy" : "/vnc")), {
           credentials: { password },
           cagePacedUpdates: paceFrames,
-          cageWheelDivisor: () => browserFocused.current ? browser_wheel_divisor : 0,
+          cageWheelDivisor: () => browser_wheel_divisor || 0,
         });
         clearHandshake = limitDisplayHandshake(client);
         rfb.current = client;
@@ -727,7 +731,7 @@ export function DesktopPane({
                 : undefined,
               // Legacy plugin displays can still lack an input relay. Never
               // use their clipboard transport for an account's typed text.
-              insertText: native_input || browser_tabs || account.browser_profile || account.browser_only
+              insertText: native_input || account.browser_profile || account.browser_only
                 ? accountTextInput(client, connection.request, committed => live && (committed || current.current.visible))
                 : text => client.cagePasteContent(Promise.resolve({ text }), undefined, valid),
               pasteContent: (content) => client.cagePasteContent(
@@ -758,6 +762,7 @@ export function DesktopPane({
         });
         client.addEventListener("disconnect", () => {
           if (!live) return;
+          rfb.current = null;
           // Older displays may lack shared memory or damage notifications.
           // Reuse the normal reconnect path with Xvnc's own encoder.
           if (reuse) frameFallback.current = { path, generation: account.generation };
@@ -785,9 +790,9 @@ export function DesktopPane({
       input.current = null;
       channel?.dispose();
       keys?.stop();
-      rfb.current = null;
       clearHandshake?.();
-      client?.disconnect();
+      rfb.current?.disconnect();
+      rfb.current = null;
     };
   }, [account.id, account.generation, account.browser_profile, account.browser_only, streamWanted, attempt, instancePath, claudeDesktop]);
   return (
@@ -800,10 +805,6 @@ export function DesktopPane({
       onPointerDownCapture={onFocus}
       onFocusCapture={onFocus}
     >
-      {tabControls && account.browser_profile && <AccountBrowserHeader key={account.generation}
-        id={account.id} browserHome={browserHome} terminalReturn={terminalReturn} desktopRequest={desktopRequest} finishRequest={finishRequest} reportWindow={reportBrowser}
-        path={instancePath} visible={streamWanted} focused={focused && screenVisible} onStatus={onStatus}
-        onClose={account.browser_only ? close : undefined} />}
       {showHeader && !collapsed && (
         <header className={canCollapse ? "desktop-toolbar-collapsible" : undefined}>
           <strong className="account-desktop-title" title={title(account)}>
@@ -909,8 +910,6 @@ export function useRecentBrowsers(key) {
 export const DesktopPanes = forwardRef(function DesktopPanes(
   {
     model,
-    terminalReturn,
-    browserHome,
     ready = true,
     visible,
     windowVisible = true,
@@ -1079,10 +1078,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
           return <DesktopPane
             key={a.browser_only ? browserDisplayKey(a) : a.id}
             background={hidden}
-            account={a} browserHome={browserHome}
-            terminalReturn={terminalReturn?.id === a.id ? terminalReturn : null}
-            desktopRequest={model.desktopRequest?.id === a.id ? model.desktopRequest : null}
-            finishRequest={model.finishRequest} reportWindow={model.reportWindow}
+            account={a} isBrowser={model.isBrowser(a)}
             showHeader={!a.browser_profile}
             toolbarCollapsible={a.number > 0}
             claudeDesktop={!a.browser_only}

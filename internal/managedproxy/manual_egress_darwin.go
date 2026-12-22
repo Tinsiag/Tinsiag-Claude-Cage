@@ -2,12 +2,13 @@ package managedproxy
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"net"
 	"strings"
-	"syscall"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 func manualEgressLinks(ctx context.Context, ifaces []net.Interface) (manualLinks, error) {
@@ -22,7 +23,7 @@ func manualEgressLinks(ctx context.Context, ifaces []net.Interface) (manualLinks
 		if suffix == "" || strings.Trim(suffix, "0123456789") != "" || iface.Flags&net.FlagPointToPoint == 0 || len(iface.HardwareAddr) != 0 {
 			continue
 		}
-		if id := darwinTunnelIdentity(iface.Index); id != "" {
+		if id := darwinTunnelIdentity(iface); id != "" {
 			links[iface.Name] = id
 		}
 	}
@@ -41,30 +42,44 @@ func manualEgressLinks(ctx context.Context, ifaces []net.Interface) (manualLinks
 	return links, nil
 }
 
-// utun numbers are reused. Bind to this link's lifetime, including the
-// kernel's last state change. x/net/route omits that field.
-func darwinTunnelIdentity(index int) string {
-	data, err := syscall.RouteRIB(syscall.NET_RT_IFLIST, index)
-	if err != nil {
+// XNU updates ifi_lastchange when utun records traffic. The creation
+// generation instead survives traffic and changes on interface reuse.
+// It is a boot-local counter, so keep the boot session in the local identity.
+func darwinTunnelIdentity(iface net.Interface) string {
+	generation := darwinInterfaceGeneration(iface.Name)
+	if generation == 0 {
 		return ""
 	}
-	return darwinTunnelIdentityFromRIB(data, index)
+	boot, err := unix.Sysctl("kern.bootsessionuuid")
+	if err != nil || boot == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s-%d-%d", boot, iface.Index, generation)
 }
 
-func darwinTunnelIdentityFromRIB(data []byte, index int) string {
-	// An index-specific NET_RT_IFLIST starts with the link header. Decode
-	// just that header. Following address records may only be aligned to
-	// four bytes and cannot safely be cast to Go routing message structs.
-	var link syscall.IfMsghdr
-	n, err := binary.Decode(data, binary.NativeEndian, &link)
-	if err != nil || int(link.Msglen) < n || int(link.Msglen) > len(data) ||
-		link.Version != syscall.RTM_VERSION || link.Type != syscall.RTM_IFINFO ||
-		int(link.Index) != index || link.Flags&syscall.IFF_POINTOPOINT == 0 {
-		return ""
+func darwinInterfaceGeneration(name string) uint64 {
+	// XNU bsd/sys/sockio.h (sockio_private.h on newer systems):
+	// SIOCGIFGENERATIONID = _IOWR('i', 217, struct ifreq). Both macOS
+	// architectures use a 16-byte name and a 16-byte union.
+	const getGeneration = 0xc02069d9
+	var req struct {
+		name       [unix.IFNAMSIZ]byte
+		generation uint64
+		_          uint64
 	}
-	changed := link.Data.Lastchange
-	if changed.Sec <= 0 {
-		return ""
+	if len(name) >= len(req.name) {
+		return 0
 	}
-	return fmt.Sprintf("%d-%d-%d", index, changed.Sec, changed.Usec)
+	copy(req.name[:], name)
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		return 0
+	}
+	defer unix.Close(fd)
+	unix.CloseOnExec(fd)
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), getGeneration, uintptr(unsafe.Pointer(&req)))
+	if errno != 0 {
+		return 0
+	}
+	return req.generation
 }

@@ -254,18 +254,12 @@ func TestDesktopInstanceResizeHTTP(t *testing.T) {
 	}
 }
 
-func TestDesktopBrowserControlsFollowTheRunningDisplay(t *testing.T) {
+func TestDesktopBrowserKeepsLegacyWheelScale(t *testing.T) {
 	for _, scale := range []string{"", " 1.5", " 2"} {
-		old, ok := accountDesktopCredentials([]byte("abcd12341" + scale))
-		next, valid := accountDesktopCredentials([]byte("abcd12341" + scale + " tabs"))
-		fine, ready := accountDesktopCredentials([]byte("abcd12341" + scale + " tabs fine"))
-		if !ready || fine["browser_tabs"] != true || fine["browser_wheel_divisor"] != cage.BrowserWheelDivisor ||
-			next["browser_wheel_divisor"] != 0 || fine["display_scale"] != old["display_scale"] {
-			t.Fatalf("incorrect Firefox wheel or density for %q", scale)
-		}
-		if !ok || !valid || old["browser_tabs"] == true || next["browser_tabs"] != true ||
-			old["display_scale"] != next["display_scale"] || old["dynamic_scale"] != next["dynamic_scale"] {
-			t.Fatalf("browser controls or density mismatch for %q", scale)
+		regular, ok := accountDesktopCredentials([]byte("abcd12341" + scale))
+		fine, ready := accountDesktopCredentials([]byte("abcd12341" + scale + " fine"))
+		if !ok || !ready || fine["browser_wheel_divisor"] != cage.BrowserWheelDivisor || regular["browser_wheel_divisor"] != 0 || fine["display_scale"] != regular["display_scale"] || fine["dynamic_scale"] != regular["dynamic_scale"] {
+			t.Fatalf("incorrect wheel or density for %q", scale)
 		}
 	}
 }

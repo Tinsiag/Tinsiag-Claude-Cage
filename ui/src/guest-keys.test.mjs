@@ -94,6 +94,55 @@ test("a shortcut takes its symbol from the held Shift, not from the host's spell
   assert.deepEqual(sent.slice(1), [[0x7b, "BracketLeft", true], [0x7b, "BracketLeft", false], [0x2f, "Digit7", true], [0x2f, "Digit7", false]]);
 });
 
+test("Control uses the physical letter on a Cyrillic layout until key release", () => {
+  const { keys, sent } = setup();
+  const ef = 0x06c6; // X11 Cyrillic_ef, the Russian letter ф on KeyA.
+  keys.sendKey(ef, "KeyA");
+  keys.sendKey(...CONTROL, true);
+  keys.sendKey(ef, "KeyA", true);
+  keys.sendKey(...CONTROL, false);
+  keys.sendKey(ef, "KeyA", false);
+  keys.sendKey(0xffe4, "ControlRight", true);
+  keys.sendKey(...SHIFT, true);
+  keys.sendKey(ef, "KeyA");
+  keys.sendKey(...SHIFT, false);
+  assert.deepEqual(sent.filter(([, code]) => code.startsWith("Key")).map(([sym]) => sym),
+    [ef, ef, 0x61, 0x61, 0x41, 0x41]);
+});
+
+test("Control keeps literal Latin shortcuts, dead keys and both AltGr representations", () => {
+  const { keys, sent } = setup();
+  keys.sendKey(...CONTROL, true);
+  keys.sendKey(0x79, "KeyZ"); // German QWERTZ
+  keys.sendKey(0xfe51, "KeyE"); // dead acute
+  for (const alt of [0xffea, 0xfe03]) {
+    keys.sendKey(alt, "AltRight", true);
+    keys.sendKey(0x20ac, "KeyE");
+    keys.sendKey(alt, "AltRight", false);
+  }
+  assert.deepEqual(sent.filter(([, code]) => code.startsWith("Key")).map(([sym]) => sym),
+    [0x79, 0x79, 0xfe51, 0xfe51, 0x20ac, 0x20ac, 0x20ac, 0x20ac]);
+});
+
+test("committed AltGr text stays literal while a subsequent shortcut uses the held modifiers", () => {
+  const { keys, sent } = setup();
+  const alt = [0xffea, "AltRight"];
+  keys.sendKey(...CONTROL, true);
+  keys.sendKey(...alt, true);
+  keys.sendKey(0x40); // accountTextInput sends a confirmed @ without a physical key
+  keys.sendKey(0x61, "KeyA");
+  keys.sendKey(...alt, false);
+  keys.sendKey(...CONTROL, false);
+  const held = new Set(), typed = [];
+  for (const [symbol, , down] of sent) {
+    if (down && symbol < 128) typed.push([symbol, [...held]]);
+    if (down) held.add(symbol);
+    else held.delete(symbol);
+  }
+  assert.deepEqual(typed, [[0x40, []], [0x61, [CONTROL[0], alt[0]]]]);
+  assert.deepEqual([...held], []);
+});
+
 test("typing is sent as the host spelled it", () => {
   const { keys, sent } = setup();
   keys.sendKey(...SHIFT, true);

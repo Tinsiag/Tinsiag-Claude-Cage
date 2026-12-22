@@ -37,11 +37,12 @@ function CheckResult({ label, item, source, onError }) {
     <h4>{tr(label)}</h4>
     {!item ? <p className="footnote">{tr("尚未检查")}</p> : <>
       <p className={item.error ? "error-message" : "about-result-status"}>
-        {item.error
+        {item.retryAt ? tr("更新源请求受限") : item.error
           ? localizeBackendMessage(item.error, tr)
           : tr((source ? sourceMessages : releaseMessages)[item.status])}
       </p>
       {item.retryAt && <p className="footnote">{tr("可于") + " "}{new Date(item.retryAt).toLocaleString(activeInterfaceLanguage())}{" " + tr("后重试")}</p>}
+      {item.retryAt && item.lastSuccessAt && <p className="footnote">{tr("上次成功检查 {0}", new Date(item.lastSuccessAt).toLocaleString(activeInterfaceLanguage()))}</p>}
       {source && item.commit && <p className="about-result-detail">{tr("主分支提交") + " "}<code title={item.commit}>{item.commit.slice(0, 12)}</code></p>}
       {source && item.status === "available" && item.aheadBy > 0 && <p className="footnote">{tr("主分支新增") + " "}{item.aheadBy}{" " + tr("个提交")}</p>}
       {!source && item.version && <p className="about-result-detail">{item.version} · {item.prerelease ? tr("预发行版") : tr("正式版")}</p>}

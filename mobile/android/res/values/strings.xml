@@ -125,4 +125,27 @@
     <string name="update_package_mismatch">安装包的应用或版本不匹配。</string>
     <string name="update_signature_mismatch">安装包签名与当前应用不一致。</string>
     <string name="pick_image">选择图片</string>
+    <string name="task_notifications">任务通知</string>
+    <string name="task_notifications_row">任务通知   ·   %1$s</string>
+    <string name="state_on">已开启</string>
+    <string name="state_off">已关闭</string>
+    <string name="notif_enable_background">后台任务通知</string>
+    <string name="notif_turn_completed_toggle">任务完成提醒</string>
+    <string name="notif_approval_toggle">工具审批提醒</string>
+    <string name="notif_description">连接电脑后，Cage 会在后台保持加密连接，可能增加耗电。通知只显示任务状态，审批需要回到会话中处理。</string>
+    <string name="notif_permission_denied">未授予通知权限，请在系统应用设置中允许 Cage 发送通知。</string>
+    <string name="notif_channel_status">后台监听状态</string>
+    <string name="notif_channel_completed">任务完成提醒</string>
+    <string name="notif_channel_approval">工具审批提醒</string>
+    <string name="notif_status_title">正在接收任务提醒</string>
+    <string name="notif_status_body">已连接的电脑可以发送任务状态</string>
+    <string name="notif_stop_action">停止提醒</string>
+    <string name="notif_turn_completed_title">任务已完成</string>
+    <string name="notif_turn_failed_title">任务执行失败</string>
+    <string name="notif_approval_title">等待工具审批</string>
+    <string name="notif_types">提醒类型</string>
+    <string name="notif_open_system_settings">打开系统通知设置</string>
+    <string name="notif_open_session">点按查看原会话</string>
+    <string name="notif_choose_type">选择至少一种提醒后，才会保持后台连接。</string>
+    <string name="notif_host_unavailable">有电脑无法发送提醒。请检查配对和电脑端版本，再关闭并重新开启任务通知。</string>
 </resources>

@@ -1,35 +1,51 @@
 package managedproxy
 
 import (
-	"encoding/binary"
-	"syscall"
+	"net"
 	"testing"
+	"time"
 )
 
-func TestDarwinTunnelIdentityWithAddressRecords(t *testing.T) {
-	// NET_RT_IFLIST on macOS can place RTM_NEWADDR at byte 132, a valid
-	// four-byte boundary but not an eight-byte boundary for Go pointers.
-	const addressOffset = 132
-	info := syscall.IfMsghdr{
-		Msglen: addressOffset, Version: syscall.RTM_VERSION, Type: syscall.RTM_IFINFO,
-		Flags: syscall.IFF_POINTOPOINT, Index: 8,
-		Data: syscall.IfData{Lastchange: syscall.Timeval32{Sec: 1460, Usec: 320}},
-	}
-	addr := syscall.IfaMsghdr{Msglen: 80, Version: syscall.RTM_VERSION, Type: syscall.RTM_NEWADDR, Index: 8}
-	data := make([]byte, addressOffset+int(addr.Msglen))
-	if _, err := binary.Encode(data, binary.NativeEndian, info); err != nil {
+// A typical user takes at least a second between opening the picker and
+// saving. Reading a live tunnel must not require it to stop carrying traffic.
+func TestDarwinManualTunnelSurvivesPickerDelay(t *testing.T) {
+	nics, err := ListHostNICs(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := binary.Encode(data[addressOffset:], binary.NativeEndian, addr); err != nil {
+	for _, nic := range nics {
+		if nic.TunnelIPv4 == "" {
+			continue
+		}
+		generation := darwinInterfaceGeneration(nic.Name)
+		time.Sleep(1100 * time.Millisecond)
+		current, err := ManualEgressNIC(t.Context(), nic.Selection)
+		link, linkErr := net.InterfaceByName(nic.Name)
+		if linkErr != nil || generation != darwinInterfaceGeneration(nic.Name) ||
+			link.Flags&net.FlagRunning == 0 || routableIPv4(*link) != nic.TunnelIPv4 {
+			t.Skip("the tunnel was reconfigured during this check")
+		}
+		if err != nil || current.Name != nic.Name {
+			t.Fatalf("the selected tunnel is no longer accepted: %v", err)
+		}
+		return
+	}
+	t.Skip("no live IPv4 utun on this Mac")
+}
+
+// Also exercise the macOS ioctl on CI machines with no configured VPN.
+func TestDarwinInterfaceGeneration(t *testing.T) {
+	first := darwinInterfaceGeneration("lo0")
+	if first == 0 || first != darwinInterfaceGeneration("lo0") {
+		t.Fatal("cannot identify the same live interface twice")
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := darwinTunnelIdentityFromRIB(data, 8); got != "8-1460-320" {
-		t.Fatalf("tunnel with assigned address got identity %q", got)
-	}
-	if got := darwinTunnelIdentityFromRIB(data, 9); got != "" {
-		t.Fatalf("accepted another interface's identity %q", got)
-	}
-	if got := darwinTunnelIdentityFromRIB(data[:syscall.SizeofIfMsghdr], 8); got != "" {
-		t.Fatalf("accepted incomplete link information %q", got)
+	for _, iface := range ifaces {
+		if iface.Name != "lo0" && darwinInterfaceGeneration(iface.Name) == first {
+			t.Fatal("two live interfaces returned the same creation generation")
+		}
 	}
 }

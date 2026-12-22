@@ -306,6 +306,10 @@ func TestMobileCLIThroughRelayAndSSH(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	admin := strings.Repeat("q", 48)
+	// Exercise the UI-managed pairing proof on the real local transport.
+	proof := randomToken()
+	s.phones.slots = []*phoneSlot{{roomCtx: ctx, roomProof: proof}}
+	b.SetPhoneRoom(proof)
 	service, err := relay.New(relay.Config{AdminToken: admin})
 	if err != nil {
 		t.Fatal(err)
@@ -343,11 +347,7 @@ func TestMobileCLIThroughRelayAndSSH(t *testing.T) {
 		legacyJSON, _ := json.Marshal(legacy)
 		web := httptest.NewUnstartedServer(nil)
 		origin := "http://" + web.Listener.Addr().String()
-		assets, err := filepath.Abs("web")
-		if err != nil {
-			t.Fatal(err)
-		}
-		handler, entry, err := mobilelink.NewBrowser(origin, assets, client)
+		handler, entry, err := mobilelink.NewBrowser(origin, mobileTestAssets(t), client)
 		if err != nil {
 			web.Listener.Close()
 			t.Fatal(err)
@@ -390,6 +390,24 @@ func TestMobileCLIThroughRelayAndSSH(t *testing.T) {
 	}
 	id := uuid.NewString()
 	path := "sessions/" + id
+	var cursor mobilelink.NotificationCursor
+	readEvents := func() []mobilelink.TaskEvent {
+		t.Helper()
+		read, done := context.WithTimeout(ctx, 3*time.Second)
+		defer done()
+		reply, err := client.Do(read, http.MethodGet, cursor.Path(), nil)
+		if err != nil || reply.Status != http.StatusOK {
+			t.Fatalf("notification poll failed: %v %v", reply, err)
+		}
+		events, err := cursor.Read(reply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return events
+	}
+	if events := readEvents(); len(events) != 0 {
+		t.Fatal("a new phone should not replay old notifications")
+	}
 	api("POST", "sessions", map[string]string{"id": id, "workspace": s.profile}, 403)
 	// Seed a historical headless record; new requests always create shared
 	// terminals, covered by TestSharedTerminalConversation.
@@ -416,6 +434,9 @@ func TestMobileCLIThroughRelayAndSSH(t *testing.T) {
 		return mobileTurn{}
 	}
 	pending := wait(func(t mobileTurn) bool { return t.Approval != nil })
+	if events := readEvents(); len(events) != 1 || events[0].SessionID != id || events[0].Kind != "approval_requested" {
+		t.Fatalf("missing approval notification: %+v", events)
+	}
 	if pending.Approval.Tool != "Bash" || !strings.Contains(string(pending.Approval.Input), "mobile-approved.txt") {
 		t.Fatal("incorrect approval details")
 	}
@@ -433,6 +454,9 @@ func TestMobileCLIThroughRelayAndSSH(t *testing.T) {
 	api("POST", path+"/approval", action, 200)
 	api("POST", path+"/approval", action, 409)
 	wait(func(t mobileTurn) bool { return t.Status == "completed" && t.Text == "isolated tool completed" })
+	if events := readEvents(); len(events) != 1 || events[0].SessionID != id || events[0].Kind != "turn_completed" || events[0].Status != "completed" {
+		t.Fatalf("missing completion after reconnect: %+v", events)
+	}
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "approved" {
 		t.Fatal("approved tool did not perform requested operation")
 	}

@@ -265,6 +265,10 @@
   height: 34px;
   font-size: var(--s-sm);
 }
+.settings-page .settings-row #browser-home {
+  flex: 1 1 0;
+  min-width: 0;
+}
 .settings-page .settings-row-inline {
   flex: none;
   display: inline-flex;

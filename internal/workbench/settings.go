@@ -123,6 +123,7 @@ func (s *Server) prepareEnvironment() error {
 type Settings = controlapi.Settings
 type Location struct {
 	IP                       string                       `json:"ip"`
+	Source                   string                       `json:"source,omitempty"`
 	Country                  string                       `json:"country"`
 	CountryCode              string                       `json:"country_code"`
 	Region                   string                       `json:"region"`

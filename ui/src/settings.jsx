@@ -133,6 +133,14 @@ export function SettingsPanel({
     [staticDraftOffer, setStaticDraftOffer] = useState(false),
     [jobId, setJobId] = useState(""),
     [submitting, setSubmitting] = useState(false);
+  const [browserPrefs, setBrowserPrefs] = useState(null);
+  useEffect(() => {
+    if (section !== "keyboard") return;
+    let active = true;
+    api("/browser/preferences").then(value => { if (active) setBrowserPrefs(value); })
+      .catch(error => { if (active) setError(error.message); });
+    return () => { active = false; };
+  }, [section]);
   const homeChanged = draft.browser_home_url !== current.browser_home_url;
   const localMacVM = Boolean(status.local_vm_storage) && !isRemoteClient() && getClientContext().server_platform === "darwin";
   const settingsSnapshot = (value) => {
@@ -383,6 +391,7 @@ export function SettingsPanel({
                           <>
                             <code>{currentLoc.ip}</code>
                             {currentLoc.timezone && <span>{currentLoc.timezone}</span>}
+                            {currentLoc.source && <span>{currentLoc.source}</span>}
                             {currentLoc.checked_at && (
                               <span>
                                 {new Date(currentLoc.checked_at).toLocaleTimeString(document.documentElement.lang, {
@@ -734,7 +743,29 @@ export function SettingsPanel({
                 <div className="settings-card">
                   <LanguageSettings row />
                   <div className="settings-row">
-                    <label htmlFor="browser-home">{tr("新标签页地址")}</label>
+                    <div className="settings-row-copy">
+                      <strong>{tr("账号浏览器")}</strong>
+                      <small>{tr(browserPrefs?.chrome_available
+                        ? "关闭对应账号的浏览器和 Desktop 后生效。两种浏览器分别保留登录状态。"
+                        : "启用 Google Chrome 插件并安装应用后可切换。")}</small>
+                    </div>
+                    <div className="settings-segmented" role="group" aria-label={tr("账号浏览器")}>
+                      {["firefox", "chrome"].map(engine => <button type="button" key={engine}
+                        disabled={busy || !browserPrefs || (engine === "chrome" && !browserPrefs.chrome_available)}
+                        aria-pressed={browserPrefs?.browser_engine === engine}
+                        onClick={async () => {
+                          if (engine === browserPrefs.browser_engine) return;
+                          setSubmitting(true);
+                          try {
+                            const result = await api("/browser/preferences", { browser_engine: engine });
+                            setBrowserPrefs(previous => ({ ...previous, ...result }));
+                          } catch (error) { setError(error.message); }
+                          finally { setSubmitting(false); }
+                        }}>{engine === "chrome" ? "Chrome" : "Firefox"}</button>)}
+                    </div>
+                  </div>
+                  <div className="settings-row">
+                    <label htmlFor="browser-home">{tr("启动主页")}</label>
                     <input id="browser-home" type="url" disabled={busy} value={draft.browser_home_url || ""}
                       onChange={event => update("browser_home_url", event.target.value)} />
                     {homeChanged && <button type="button" disabled={busy} onClick={async () => {

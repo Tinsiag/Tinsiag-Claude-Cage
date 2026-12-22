@@ -84,7 +84,9 @@ func (s *Server) serveMobileDesktopUpload(w http.ResponseWriter, r *http.Request
 	slot := p.matchPhoneLocked(r)
 	var state *phoneSurfaceState
 	var room context.Context
+	var profile string
 	if slot != nil {
+		profile = slot.peer()
 		state = p.surfaceForSlot(phoneDesktop, slot)
 		room = slot.roomCtx
 	}
@@ -119,7 +121,7 @@ func (s *Server) serveMobileDesktopUpload(w http.ResponseWriter, r *http.Request
 		return
 	}
 	b := state.session
-	if b == nil || b.ctx.Err() != nil || b.id != sessionID {
+	if !b.acceptsInput(sessionID, profile, epoch) {
 		http.Error(w, "Claude Desktop 会话已结束，请重新打开", http.StatusGone)
 		return
 	}

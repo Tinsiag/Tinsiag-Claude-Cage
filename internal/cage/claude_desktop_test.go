@@ -295,7 +295,7 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 	}
 
 	fresh, initial, _, _ := runCase("https://claude.ai/login")
-	if initial != "" || strings.Contains(strings.Join(fresh, " "), "--lang=") {
+	if strings.Contains(initial, "intl.") || strings.Contains(strings.Join(fresh, " "), "--lang=") {
 		t.Fatalf("default Firefox locale was overridden: %v %v", fresh, initial)
 	}
 	args, prefs, cageKeys, tz := runCase("https://claude.ai/oauth/authorize?state=test")
@@ -309,8 +309,8 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 	if tz != "Asia/Tokyo" {
 		t.Fatalf("TZ not preserved: %q", tz)
 	}
-	if prefs != "" {
-		t.Fatalf("unexpected Firefox preferences: %s", prefs)
+	if prefs != initial || !strings.Contains(prefs, `user_pref("browser.sessionstore.resume_from_crash", false);`) {
+		t.Fatalf("login changed the browser startup preferences: %s", prefs)
 	}
 	// Sign-in must not create any disposable profile.
 	matches, _ := filepath.Glob(filepath.Join(runtimeDir, "login-*"))

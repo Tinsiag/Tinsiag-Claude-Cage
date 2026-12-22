@@ -7,9 +7,21 @@ for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
   let clipboard = { png }, reads = 0, release, fail = false;
   const { page, browser, state, errors } = await createWorkbench({
     mockWebSockets: false,
-    beforeNavigate: page => page.addInitScript(platform => {
-      Object.defineProperty(navigator, "platform", { value: platform });
-    }, platform),
+    beforeNavigate: async page => {
+      await page.routeWebSocket("**/api/**", socket => {
+        if (!socket.url().includes("/terminals/")) return socket.close();
+        socket.onMessage(message => { const value = JSON.parse(message); if (value.type === "input") inputs.push(value.data); });
+        socket.send(JSON.stringify({ type: "cli-startup", pending: false }));
+        socket.send(Buffer.from("\x1b[?2004hClaude image paste\r\n> "));
+      });
+      await page.addInitScript(platform => {
+        Object.defineProperty(navigator, "platform", { value: platform });
+      }, platform);
+      await page.route("**/api/claude-accounts*", route => route.fulfill({ json: {
+        accounts: [{ id: "work", label: "work", status: "ready", enabled: true }],
+        default_account: "work",
+      } }));
+    },
     nativeRequest: request => {
       if (request.action === "clipboardReadContent") { reads++; return clipboard; }
     },
@@ -22,7 +34,7 @@ for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
   try {
     await page.route("**/api/terminals", route => {
       if (route.request().method() !== "POST") return route.fallback();
-      const terminal = { id: "claude-image", kind: "claude", title: "Claude 1", workspace: state.settings.workspace };
+      const terminal = { id: "claude-image", kind: "claude", cli_session_id: "fixture-cli", cli_starting: false, title: "Claude 1", workspace: state.settings.workspace };
       state.terminals = [terminal];
       return route.fulfill({ json: terminal });
     });
@@ -33,12 +45,6 @@ for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
       await route.fulfill(fail ? { status: 502, contentType: "text/plain", body: "测试：图片传递失败" }
         : { json: { path: "/guest/attachments/image-test.png" } });
     });
-    await page.routeWebSocket("**/api/**", socket => {
-      if (!socket.url().includes("/terminals/")) return socket.close();
-      socket.onMessage(message => { const value = JSON.parse(message); if (value.type === "input") inputs.push(value.data); });
-      socket.send(Buffer.from("\x1b[?2004hClaude image paste\r\n> "));
-    });
-    await page.reload();
     await page.getByRole("button", { name: "启动 Cage 环境", exact: true }).click();
     await page.getByRole("button", { name: "新建终端", exact: true }).first().click();
     await page.getByRole("menuitem", { name: /Claude/ }).first().click();

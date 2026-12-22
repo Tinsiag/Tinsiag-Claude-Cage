@@ -20,11 +20,12 @@ try {
   );
   await page.goto(origin + "/remote-input-smoke");
   await page.evaluate(async () => {
-    const [{ default: RFB }, { default: Keyboard }, { installRemoteInput }] =
+    const [{ default: RFB }, { default: Keyboard }, { installRemoteInput }, { guestKeys }] =
       await Promise.all([
         import("/.generated/novnc/core/rfb.js"),
         import("/.generated/novnc/core/input/keyboard.js"),
         import("/src/remote-input.js"),
+        import("/src/guest-keys.mjs"),
       ]);
     const container = document.querySelector("#remote");
     const rfb = new EventTarget();
@@ -103,6 +104,7 @@ try {
       install,
       installWindowsDesktop() {
         Object.defineProperty(navigator, "platform", { configurable: true, value: "Win32" });
+        rfb.sendKey = guestKeys(rfb.sendKey.bind(rfb)).sendKey;
         window.cageNativeIMEAvailable = false;
         this.syncs = 0;
         Object.assign(options, {
@@ -126,8 +128,12 @@ try {
         this.input = install();
         rfb.focus();
       },
-      installNative() {
+      installNative({ windows = false } = {}) {
         this.input.dispose();
+        if (windows) {
+          Object.defineProperty(navigator, "platform", { configurable: true, value: "Win32" });
+          options.mode = () => "native";
+        }
         this.compositions.length = 0;
         this.nativeRequests = [];
         window.cageNativeIMEAvailable = true;
@@ -483,6 +489,34 @@ try {
   assert.deepEqual((await page.evaluate(() => probe.compositions)).map(({mode})=>mode), ["begin","update","commit"]);
   assert.deepEqual(await texts(), ["？"], "native direct punctuation is committed exactly once");
   assert.deepEqual((await keys()).map(({sym})=>sym), [63,63], "native ASCII punctuation keeps the key path without needing a DOM default action");
+  // Win32 sends physical codes without a DOM location. The host can consume
+  // Win+Space and its releases while the native editor keeps focus (#1830).
+  await page.evaluate(() => probe.installNative({ windows: true }));
+  await page.waitForFunction(() => probe.nativeRequests.some(value => value.operation === "activate"));
+  for (const [code, sym] of [["MetaLeft", 0xffeb], ["MetaRight", 0xffec]]) {
+    await clear();
+    await page.evaluate(code => {
+      const owner = probe.nativeRequests.find(value => value.operation === "activate").owner;
+      const emit = detail => window.dispatchEvent(new CustomEvent("cage-native-input", { detail: { owner, ...detail } }));
+      emit({ kind: "keydown", key: "Meta", code, metaKey: true });
+      for (const kind of ["keydown", "keyup"]) emit({ kind, key: "Backspace", code: "Backspace", metaKey: false });
+    }, code);
+    assert.deepEqual(await keys(), [
+      { sym, down: 1 }, { sym, down: 0 }, { sym: 0xff08, down: 1 }, { sym: 0xff08, down: 0 },
+    ], code + " must release the correct native key before Backspace");
+  }
+  for (const [code, key, sym] of [
+    ["ShiftRight", "Shift", 0xffe2], ["ControlRight", "Control", 0xffe4],
+    ["AltRight", "Alt", 0xffea], ["NumpadEnter", "Enter", 0xff8d], ["ArrowRight", "ArrowRight", 0xff53],
+  ]) {
+    await clear();
+    await page.evaluate(({ code, key }) => {
+      const owner = probe.nativeRequests.find(value => value.operation === "activate").owner;
+      for (const kind of ["keydown", "keyup"])
+        window.dispatchEvent(new CustomEvent("cage-native-input", { detail: { owner, kind, key, code } }));
+    }, { code, key });
+    assert.deepEqual(await keys(), [{ sym, down: 1 }, { sym, down: 0 }], code + " must keep its native location");
+  }
   await page.getByLabel("本机地址栏").focus();
   await page.waitForFunction(() => probe.nativeRequests.some(value => value.operation === "deactivate"));
   await clear();
@@ -502,7 +536,7 @@ try {
   assert.deepEqual(await keys(), []);
   await page.evaluate(() => probe.installWindowsDesktop());
   // Desktop receives Cyrillic key values with Latin physical codes (#1829).
-  for (const [key, code, sym] of [["с", "KeyC", 0x63], ["м", "KeyV", 0x76]]) {
+  for (const [key, code, sym] of [["с", "KeyC", 0x63], ["м", "KeyV", 0x76], ["ф", "KeyA", 0x61], ["я", "KeyZ", 0x7a]]) {
     await page.keyboard.down("Control");
     await target.evaluate((node, { key, code }) => {
       for (const type of ["keydown", "keyup"])
@@ -549,7 +583,7 @@ try {
       "real noVNC keyboard and RFB encoding",
       "left and right Option word editing, selection, held chords and interrupted paste",
           "modifier release on blur, native deactivation, hide and queued transfer failure",
-          "Desktop Cyrillic clipboard shortcuts and a lost Windows key release",
+          "Desktop Cyrillic copy, paste, select all, undo and a lost Windows key release",
           "Shift+Enter and native modifier recovery",
           "English input",
           "fullwidth question mark and punctuation",

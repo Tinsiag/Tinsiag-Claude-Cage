@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Compare a local email handoff with stock Chromium. No real login or debugging port.
+"""Compare a local email handoff with stock Firefox ESR. No real login or debugging port.
 
 In a disposable Debian guest with an en_US.UTF-8 locale and a private display:
 dbus-run-session -- xvfb-run -a python3 -I scripts/account-browser-email-smoke.py
@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 opener = Path(__file__).resolve().parents[1] / "internal/cage/desktop-auth-browser.py"
 send = runpy.run_path(str(opener))["send_account_address"]
-chromium = shutil.which("chromium")
+firefox = shutil.which("firefox-esr")
 events = queue.Queue()
 
 
@@ -95,13 +95,14 @@ def browser(home, mode, first):
     env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime), LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
     options = dict(cwd=home, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if mode == "native":
-        process = subprocess.Popen([chromium, first], **options)
+        command = [firefox, "--profile", str(home)]
+        process = subprocess.Popen([*command, first], **options)
     else:
         process = subprocess.Popen(["/usr/bin/python3", "-I", opener, "--serve", mode], **options)
 
     def open_tab(url):
         if mode == "native":
-            subprocess.run([chromium, url], timeout=10, check=True, **options)
+            subprocess.run([*command, "--new-tab", url], timeout=10, check=True, **options)
         elif send(socket, url):
             raise RuntimeError(f"{mode} could not open a tab")
 
@@ -123,11 +124,12 @@ def browser(home, mode, first):
 def handoff(root, mode):
     home = root / mode
     if mode == "start":
-        # Cover a Desktop upgrading an old single-language profile, as
-        # well as a standalone account browser starting with no preferences.
-        prefs = home / ".config/chromium/Default/Preferences"
+        prefs = home / ".mozilla/firefox/default/user.js"
         prefs.parent.mkdir(parents=True)
-        prefs.write_text('{"intl":{"accept_languages":"en-US","selected_languages":"en-US"}}')
+        prefs.write_text('user_pref("browser.startup.page", 0);\n'
+                         'user_pref("network.trr.mode", 5);\n'
+                         'user_pref("intl.locale.requested", "en-US");\n'
+                         'user_pref("intl.accept_languages", "en-US,en");\n')
     with browser(home, mode, origin + "/login") as open_tab:
         ready = receive("/ready")
         if mode == "browser":
@@ -149,8 +151,8 @@ def handoff(root, mode):
 
 
 if __name__ == "__main__":
-    if not chromium or not os.getuid() or not __debug__:
-        raise SystemExit("Run as a regular user with Chromium and Python assertions enabled")
+    if not firefox or not os.getuid() or not __debug__:
+        raise SystemExit("Run as a regular user with Firefox ESR and Python assertions enabled")
     with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
         origin = f"http://127.0.0.1:{server.server_port}"
         threading.Thread(target=server.serve_forever, daemon=True).start()

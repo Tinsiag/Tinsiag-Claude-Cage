@@ -52,19 +52,19 @@ test("macOS keeps Cmd shortcuts in terminal and browser", () => {
   assert.deepEqual(resolveWorkbenchShortcut(cmd("w"), ctx), { type: "close-tab" });
   assert.deepEqual(resolveWorkbenchShortcut(cmd("t"), ctx), { type: "new-page" });
   assert.deepEqual(resolveWorkbenchShortcut(cmd("o"), ctx), { type: "open-project" });
-  assert.deepEqual(resolveWorkbenchShortcut(cmd("y"), ctx), { type: "show-history" });
+  assert.deepEqual(resolveWorkbenchShortcut(cmd("y"), ctx), null);
   assert.deepEqual(resolveWorkbenchShortcut(cmd(","), ctx), { type: "open-settings" });
   assert.equal(resolveWorkbenchShortcut(ctrl("w"), ctx), null);
   assert.equal(resolveWorkbenchShortcut(ctrl("d"), ctx), null);
 });
 
-test("browser on Windows keeps Ctrl+T/W/L/D/H/Shift+O and rejects Shift variants where unintended", () => {
+test("Windows workbench keeps its own shortcuts and leaves native browser commands alone", () => {
   const ctx = { isMac: false, hasCurrentTab: true, switchTabCount: 2 };
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("t"), ctx), { type: "new-page" });
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("w"), ctx), { type: "close-tab" });
-  assert.deepEqual(resolveWorkbenchShortcut(ctrl("l"), ctx), { type: "focus-address" });
-  assert.deepEqual(resolveWorkbenchShortcut(ctrl("d"), ctx), { type: "add-favorite" });
-  assert.deepEqual(resolveWorkbenchShortcut(ctrl("h"), ctx), { type: "show-history" });
+  assert.deepEqual(resolveWorkbenchShortcut(ctrl("l"), ctx), null);
+  assert.deepEqual(resolveWorkbenchShortcut(ctrl("d"), ctx), null);
+  assert.deepEqual(resolveWorkbenchShortcut(ctrl("h"), ctx), null);
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("O", { shiftKey: true }), ctx), { type: "show-favorites" });
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("N", { shiftKey: true }), ctx), null);
   assert.equal(resolveWorkbenchShortcut(ctrl("D", { shiftKey: true }), ctx), null);

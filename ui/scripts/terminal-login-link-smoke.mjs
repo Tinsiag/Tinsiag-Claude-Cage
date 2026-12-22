@@ -32,7 +32,7 @@ for (const [format, base] of [
     assert.equal(opened.length, 0);
     await page.mouse.down();
     await page.mouse.up();
-    await page.getByRole("tab", { name: /账号授权/ }).waitFor();
+    await page.locator(".browser-lane:visible").waitFor();
     assert.deepEqual(opened, [{ url }]);
     assert.equal(page.context().pages().length, 1);
     assert.deepEqual(errors, []);
@@ -54,7 +54,7 @@ try {
   state.active = "cli-login";
   state.status.host_cli_browser = { id: "from-terminal", tab: "cli-login" };
   await groups.waitFor({ state: "hidden" });
-  await page.getByRole("tab", { name: /Claude/, selected: true }).waitFor();
+  await page.locator(".browser-lane:visible").waitFor();
   await settings.click();
   await groups.waitFor();
   await page.waitForResponse(response => new URL(response.url()).pathname === "/api/browser/tabs");
@@ -63,7 +63,7 @@ try {
   state.active = "cli-auth";
   state.status.host_cli_browser = { id: "new-authorization" };
   await groups.waitFor({ state: "hidden" });
-  await page.getByRole("tab", { name: /账号授权/, selected: true }).waitFor();
+  await page.locator(".browser-lane:visible").waitFor();
   assert.equal(page.context().pages().length, 1);
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }
@@ -75,11 +75,6 @@ for (const kind of ["shell", "claude"]) {
   const id = "1234567890abcdef12345678";
   const display = await startDisplay(process.env.CAGE_UI_URL || "http://127.0.0.1:5198", {
     sharedClipboard: true,
-    onTabs(_id, send) {
-      send(Buffer.from(JSON.stringify({ active: "auth", tabs: [{ id: "auth", kind: "web",
-        title: "授权", url: "https://claude.com/" }] }) + "\n"));
-      return () => {};
-    },
   });
   const instance = { id, account_id: id, label: "项目", number: 1, generation: 3,
     browser_profile: true, browser_only: true, running: true };
@@ -98,7 +93,7 @@ for (const kind of ["shell", "claude"]) {
       await page.route("**/api/desktop-instances", route =>
         route.fulfill({ json: { supported: true, instances: [instance], accounts: [], redirects: {} } }));
       await page.route("**/api/desktop-instances/*/vnc-credentials", route =>
-        route.fulfill({ json: { native_input: false, display_scale: 1, browser_tabs: true } }));
+        route.fulfill({ json: { native_input: false, display_scale: 1 } }));
       await page.route("**/api/terminals", route => {
         if (route.request().method() !== "POST") return route.fallback();
         const terminal = { id: "source", kind, generation: 2, title: "原终端", workspace: state.settings.workspace };

@@ -62,11 +62,13 @@ for (const platform of ["darwin", "windows", "linux"]) {
     await about.getByText("未记录", { exact: true }).waitFor();
 
     await page.clock.install();
-    result = { ...result, source: { status: "current", commit: "a".repeat(40) }, release: { status: "failed", error: "更新源请求受限，请稍后重试", retryAt: new Date(Date.now()+120000).toISOString() } };
+    result = { ...result, source: { status: "current", commit: "a".repeat(40) }, release: { status: "failed", error: "更新源请求受限，请稍后重试", retryAt: new Date(Date.now()+120000).toISOString(), lastSuccessAt: "2026-01-10T01:02:03Z" } };
     await about.getByRole("button", { name: "检测更新", exact: true }).click();
     await about.getByText("已与主分支同步", { exact: true }).waitFor();
     await about.getByRole("button", { name: "等待重试", exact: true }).waitFor();
     assert.ok(await about.getByRole("button", { name: "等待重试", exact: true }).isDisabled());
+    assert.equal(await about.getByText(/上次成功检查.*2026/).count(), 1);
+    assert.equal(await about.getByText("已是最新发行版（含预发行）", { exact: true }).count(), 0);
     await page.clock.fastForward(121000);
     await about.getByRole("button", { name: "检测更新", exact: true }).waitFor();
     assert.equal(checks, 4, "cooldown must not schedule automatic checks");
@@ -74,6 +76,7 @@ for (const platform of ["darwin", "windows", "linux"]) {
     await about.getByRole("button", { name: "检测更新", exact: true }).click();
     await about.getByText("当前构建与主分支存在分叉，请核对差异", { exact: true }).waitFor();
     await about.getByText("当前版本高于最新发行版", { exact: true }).waitFor();
+    assert.equal(await about.getByText(/上次成功检查/).count(), 0);
     assert.equal(await page.evaluate(() => document.querySelector(".settings-content").scrollWidth > document.querySelector(".settings-content").clientWidth), false);
     assert.deepEqual(errors, []);
     console.log(`PASS: ${platform} About version, manual source/release checks, prerelease, native links, partial failure, unknown commit, cooldown, retry`);

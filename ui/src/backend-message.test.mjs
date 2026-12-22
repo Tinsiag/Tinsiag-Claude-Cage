@@ -249,3 +249,13 @@ test("browser control failures during tab open are localized once per code", () 
     }
   }
 });
+
+test("country disagreement preserves both samples and labels them by check", () => {
+  const settings = "ipwho.is · SG · 2026-12-19T10:00:00Z", network = "IP.SB · US · 2026-12-19T10:05:00Z";
+  const raw = `检测出口超出允许的国家或地区。同一出口 IP 的定位结果不同（设置检测 ${settings}，联网检查 ${network}）`;
+  assert.equal(localizeBackendMessage(raw, formatMessage), raw);
+  const catalog = JSON.parse(read("./locales/ru.json"));
+  const result = localizeBackendMessage(raw, (source, ...values) => formatMessage(catalog[source] ?? source, ...values));
+  assert.ok(result.includes(settings) && result.includes(network));
+  assert.doesNotMatch(result, /\p{Script=Han}/u);
+});

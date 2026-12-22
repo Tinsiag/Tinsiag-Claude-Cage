@@ -125,4 +125,27 @@
     <string name="update_package_mismatch">Приложение или версия в пакете не совпадает с ожидаемыми.</string>
     <string name="update_signature_mismatch">Подпись пакета не совпадает с подписью установленного приложения.</string>
     <string name="pick_image">Выбрать изображение</string>
+    <string name="task_notifications">Уведомления о задачах</string>
+    <string name="task_notifications_row">Уведомления о задачах   ·   %1$s</string>
+    <string name="state_on">Вкл.</string>
+    <string name="state_off">Выкл.</string>
+    <string name="notif_enable_background">Фоновые уведомления</string>
+    <string name="notif_turn_completed_toggle">Завершение задач</string>
+    <string name="notif_approval_toggle">Запросы подтверждения</string>
+    <string name="notif_description">Cage сохраняет зашифрованное соединение с компьютером в фоне. Это может увеличить расход заряда. В уведомлениях виден только статус. Подтверждайте действия в сеансе.</string>
+    <string name="notif_permission_denied">Разрешение на уведомления не выдано. Включите его в настройках приложения Android.</string>
+    <string name="notif_channel_status">Статус фонового мониторинга</string>
+    <string name="notif_channel_completed">Завершение задач</string>
+    <string name="notif_channel_approval">Запросы подтверждения</string>
+    <string name="notif_status_title">Уведомления о задачах включены</string>
+    <string name="notif_status_body">Подключённые компьютеры могут отправлять статус задач</string>
+    <string name="notif_stop_action">Остановить</string>
+    <string name="notif_turn_completed_title">Задача завершена</string>
+    <string name="notif_turn_failed_title">Ошибка выполнения задачи</string>
+    <string name="notif_approval_title">Ожидается подтверждение действия</string>
+    <string name="notif_types">Типы уведомлений</string>
+    <string name="notif_open_system_settings">Открыть системные настройки уведомлений</string>
+    <string name="notif_open_session">Нажмите, чтобы открыть сеанс</string>
+    <string name="notif_choose_type">Выберите хотя бы один тип уведомлений для работы в фоне.</string>
+    <string name="notif_host_unavailable">Один из компьютеров не может отправлять уведомления. Проверьте сопряжение и версию Cage на компьютере, затем выключите и снова включите уведомления.</string>
 </resources>

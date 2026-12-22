@@ -794,7 +794,9 @@ func (s *Server) readClaudeReportForSubject(ctx context.Context, id, subject, co
 	}
 	data, stderr, err := s.guestControlWithStderr(ctx, command)
 	if err != nil {
-		probeErr := classifyAccountProbeError(err, stderr)
+		// If the deadline stops a running SSH client, Wait returns its exit
+		// error. Keep the deadline too so the login panel can explain it.
+		probeErr := classifyAccountProbeError(errors.Join(ctx.Err(), err), stderr)
 		diagnostics.Log("warn", "accounts", fmt.Sprintf("guest account report exec failed: exit=%d err=%v stderr=%q", probeErr.exitCode, err, sanitizeAccountNetworkStderr(stderr)))
 		return snapshot, probeErr
 	}

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -46,9 +47,10 @@ func TestDesktopAppResizeScriptReachesTheAppDisplay(t *testing.T) {
 	}
 	t.Setenv("CAGE_RESIZE_FIXTURE", root)
 	write(filepath.Join(bin, "systemctl"), "#!/bin/sh\necho \"$*\" >> \"$CAGE_RESIZE_FIXTURE/units\"\ncat \"$CAGE_RESIZE_FIXTURE/main-pid\"\n", 0o700)
-	write(filepath.Join(bin, "sudo"), "#!/bin/sh\necho \"$*\" >> \"$CAGE_RESIZE_FIXTURE/sudo\"\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n", 0o700)
+	// Application units share our namespaces and must work without nsenter.
+	write(filepath.Join(bin, "sudo"), "#!/bin/sh\nexit 1\n", 0o700)
 	write(filepath.Join(bin, "xrandr"), "#!/bin/sh\necho \"$DISPLAY $XAUTHORITY $*\" >> \"$CAGE_RESIZE_FIXTURE/modes\"\n", 0o700)
-	write(filepath.Join(root, "main-pid"), "4242\n", 0o600)
+	write(filepath.Join(root, "main-pid"), strconv.Itoa(os.Getpid())+"\n", 0o600)
 	// As Xtigervnc -displayfd and linux-app-desktop.sh leave them.
 	write(filepath.Join(run, "display"), "5\n", 0o600)
 	write(filepath.Join(run, "xsettings.conf"), "Gtk/DecorationLayout \":\"\n", 0o600)
@@ -72,9 +74,6 @@ func TestDesktopAppResizeScriptReachesTheAppDisplay(t *testing.T) {
 	}
 	if modes := read(filepath.Join(root, "modes")); !strings.Contains(modes, ":5 "+run+"/Xauthority --output VNC-0 --mode mode-1000x800") {
 		t.Fatalf("size not applied on the application's display: %q", modes)
-	}
-	if entered := read(filepath.Join(root, "sudo")); !strings.HasPrefix(entered, "-n nsenter --target 4242 ") {
-		t.Fatalf("mode commands did not run beside the application: %q", entered)
 	}
 
 	write(filepath.Join(root, "main-pid"), "0\n", 0o600)

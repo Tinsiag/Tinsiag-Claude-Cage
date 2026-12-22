@@ -445,3 +445,10 @@ test("interactive authorization needs the current request and the original live 
       assert.equal(loginDestination(pending, [current], { ...view, ...change }), "");
   }
 });
+
+test("closing a native browser's last window removes just its stopped display", () => {
+  const browser = { id: "browser", running: true, browser_only: true };
+  const catalog = { instances: [instanceA, { ...browser, running: false, browser_only: false }] };
+  assert.deepEqual(reconcileAccountDesktopPanes([browser, instanceA], catalog), [instanceA]);
+  assert.deepEqual(reconcileAccountDesktopPanes([browser], catalog), []);
+});

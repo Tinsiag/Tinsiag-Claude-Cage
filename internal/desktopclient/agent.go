@@ -148,8 +148,8 @@ func (target AgentTarget) Operations() []AgentOperation {
 		}
 		post("tailscale."+action, "Run the same Tailscale action as the workbench", "/api/tailscale/"+action, schema)
 	}
-	get("browser.preferences.get", "Read the browser homepage", "/api/browser/preferences")
-	post("browser.preferences.set", "Apply and persist the browser homepage with the same rollback as the UI", "/api/browser/preferences", object(map[string]string{"browser_home_url": "string"}))
+	get("browser.preferences.get", "Read the browser homepage, effective browser and Chrome availability", "/api/browser/preferences")
+	post("browser.preferences.set", "Set the startup homepage or select firefox or chrome for the next account browser session", "/api/browser/preferences", object(map[string]string{"browser_home_url": "string", "browser_engine": "string"}))
 	get("browser.tabs", "Read browser tabs and state", "/api/browser/tabs")
 	for _, action := range []string{"settings", "cookies", "history", "extensions", "internal-page", "info", "new", "activate", "close", "navigate", "back", "forward", "reload", "editor", "editor-restart", "split"} {
 		post("browser."+action, "Use the browser's existing workbench action", "/api/browser/"+action, from(controlapi.BrowserInput{}))

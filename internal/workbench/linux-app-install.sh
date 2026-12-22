@@ -232,6 +232,12 @@ PLACE
       # Chromium-based applications need their sandbox helper set up as root.
       sudo find "$release" -maxdepth 3 -type f -name chrome-sandbox -exec chmod 4755 {} +
       program=$(python3 -I -c 'import json,sys;print(json.loads(sys.argv[1])[0])' "$app_command")
+      # A relative alias stays with this release. Switching current back to
+      # the previous one must leave its original command and files intact.
+      if [[ -n $app_archive_launcher && ! -e $release/$program && ! -L $release/$program &&
+            -f $release/$app_archive_launcher && ! -L $release/$app_archive_launcher && -x $release/$app_archive_launcher ]]; then
+        sudo ln -s -- "$app_archive_launcher" "$release/$program"
+      fi
       sudo test -x "$release/$program" || { echo '新版本中没有插件声明的启动程序，已保留原版本。' >&2; sudo rm -rf "$release"; exit 1; }
       sudo ln -sfn "releases/$release_version" "$root/current.new"
       sudo mv -Tf "$root/current.new" "$root/current"

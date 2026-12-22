@@ -1,6 +1,6 @@
 // Shared Firefox WebDriver BiDi transport. Each display owns its process and profile.
 import { spawn } from "node:child_process";
-import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
+import { mkdir, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { stopFailedBrowser } from "./browser-launch.mjs";
 
@@ -67,8 +67,6 @@ export async function prepareFirefox(profile, language, proxyPort, downloadPath)
   if (!proxyPort) {
     // BiDi's simulated focus leaves the old Openbox window on screen.
     prefs["focusmanager.testmode"] = false;
-    prefs["toolkit.legacyUserProfileCustomizations.stylesheets"] = true;
-    await hideFirefoxBars(profile);
   }
   const file = join(profile, "user.js");
   await writeFile(
@@ -79,22 +77,6 @@ export async function prepareFirefox(profile, language, proxyPort, downloadPath)
     { mode: 0o600 },
   );
   await rename(file + ".next", file);
-}
-
-// Only profiles displayed with a workbench header use this stylesheet.
-export async function hideFirefoxBars(profile) {
-  const dir = join(profile, "chrome");
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const path = join(dir, "userChrome.css");
-  const rule = "#TabsToolbar, #nav-bar, #PersonalToolbar { visibility: collapse !important; }";
-  const old = await readFile(path, "utf8").catch(error => {
-    if (error.code !== "ENOENT") throw error;
-    return "";
-  });
-  if (!old.includes(rule)) {
-    await writeFile(path + ".next", old + "\n" + rule + "\n", { mode: 0o600 });
-    await rename(path + ".next", path);
-  }
 }
 
 export class Firefox {

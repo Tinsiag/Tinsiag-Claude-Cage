@@ -243,7 +243,7 @@ func queryLocation(ctx context.Context, client *http.Client, provider locationPr
 	if len(country) != 2 || country[0] < 'A' || country[0] > 'Z' || country[1] < 'A' || country[1] > 'Z' {
 		return Location{}, errors.New("缺少有效国家或地区")
 	}
-	loc := Location{IP: address.String(), Country: v.CountryName, CountryCode: country, CheckedAt: time.Now()}
+	loc := Location{IP: address.String(), Country: v.CountryName, CountryCode: country, Source: provider.name, CheckedAt: time.Now()}
 	if loc.Country == "" {
 		loc.Country = v.Country
 	}
@@ -278,7 +278,7 @@ func queryLocation(ctx context.Context, client *http.Client, provider locationPr
 	loc.Region, loc.RegionCode, loc.City = v.Region, v.RegionCode, v.City
 	loc.Network = decodeNetwork(v.networkResponse, v.Connection)
 	if loc.Network != nil {
-		loc.Network.Source = provider.name
+		loc.Network.Source = loc.Source
 	}
 	return loc, nil
 }

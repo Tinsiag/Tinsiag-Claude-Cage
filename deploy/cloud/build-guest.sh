@@ -114,10 +114,11 @@ if [[ -n "${CAGE_DEBIAN_MIRROR:-}" ]]; then
 fi
 CLAUDE_CAGE_CONFIG="$cage_stage/profile/config.json" "$cage_binary" container-install-script tools > "$cage_stage/install-tools.sh"
 CLAUDE_CAGE_CONFIG="$cage_stage/profile/config.json" "$cage_binary" container-install-script services > "$cage_stage/install-services.sh"
-engine exec --interactive --user cage --workdir /home/cage "$cage_container_id" bash -l \
-  < "$cage_stage/install-tools.sh" > "$cage_stage/tools.log" 2>&1
-engine exec --interactive --user cage --workdir /home/cage "$cage_container_id" zsh -l \
-  < "$cage_stage/install-services.sh" > "$cage_stage/services.log" 2>&1
+# Both generated installers use Bash, including the shared APT functions.
+for step in tools services; do
+  engine exec --interactive --user cage --workdir /home/cage "$cage_container_id" bash -l \
+    < "$cage_stage/install-$step.sh" > "$cage_stage/$step.log" 2>&1
+done
 # The host copies its current container helper at startup. Do not freeze
 # another copy of the build machine's server into the saved image.
 

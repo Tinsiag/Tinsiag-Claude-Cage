@@ -1,5 +1,4 @@
 import { InlineSelect } from "./inline-select";
-import { shortcut } from "./platform.mjs";
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -17,7 +16,8 @@ import { useTranslation } from "./interface-language.mjs";
 
 // The saved page is primary, folder context secondary, management actions quiet.
 // Reuse paper/strong/muted/line tokens, 8/12/16px spacing and existing modal forms.
-export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, menu = false, returnFocusRef }) {
+export function BrowserFavorites({ onOpen }) {
+  const target = useRef();
   const tr = useTranslation();
   const [data, setData] = useState(null);
   const [open, setOpen] = useState(false);
@@ -27,21 +27,9 @@ export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, men
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const search = useRef();
-  const toggle = useRef();
+  const returnFocus = useRef();
   const savingRef = useRef(false);
   const state = useRef();
-  const favorite = data?.items.find((item) => item.url === current?.url);
-  let canSave = false;
-  try {
-    const url = new URL(current?.url);
-    canSave =
-      current?.kind === "web" &&
-      ["http:", "https:"].includes(url.protocol) &&
-      !url.username &&
-      !url.password;
-  } catch {
-    /* Browser internal pages cannot be bookmarked. */
-  }
   const load = async () => {
     try {
       setData(await api("/favorites"));
@@ -50,37 +38,20 @@ export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, men
       setError(e.message);
     }
   };
-  const addCurrent = () => {
-    if (!canSave || !data) return;
-    setError("");
-    setEditor({
-      kind: "item",
-      ...(favorite || {
-        title: current.title || current.url,
-        url: current.url,
-        folder_id: "",
-      }),
-    });
-  };
-  const show = () => {
-    setOpen(true);
-    void load();
-  };
-  state.current = { open, editor, addCurrent, show, shortcuts };
+  state.current = { open, editor };
   useEffect(() => {
-    void load();
-  }, []);
-  useEffect(() => {
-    const add = () => state.current.shortcuts && state.current.addCurrent();
-    const show = () => state.current.shortcuts && state.current.show();
+    const show = event => {
+      target.current = event.detail;
+      returnFocus.current = document.activeElement;
+      setOpen(true);
+      void load();
+    };
     const close = () => {
       if (!state.current.editor && !savingRef.current) setOpen(false);
     };
-    document.addEventListener("cage-add-favorite", add);
     document.addEventListener("cage-show-favorites", show);
     document.addEventListener("cage-close-modal", close);
     return () => {
-      document.removeEventListener("cage-add-favorite", add);
       document.removeEventListener("cage-show-favorites", show);
       document.removeEventListener("cage-close-modal", close);
     };
@@ -101,9 +72,9 @@ export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, men
     document.addEventListener("keydown", key);
     return () => {
       document.removeEventListener("keydown", key);
-      (returnFocusRef?.current || toggle.current)?.focus();
+      returnFocus.current?.focus();
     };
-  }, [open, returnFocusRef]);
+  }, [open]);
   const mutation = async (body) => {
     const next = await api("/favorites", body);
     setData(next);
@@ -171,34 +142,6 @@ export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, men
   const selectedFolder = data?.folders.find((item) => item.id === folder);
   return (
     <>
-      <div className="favorites-actions">
-        {current && <button
-          className={`${menu ? "browser-menu-item" : "icon-button"} favorite-star ${favorite ? "saved" : ""}`}
-          role={menu ? "menuitem" : undefined}
-          aria-label={favorite ? tr("编辑此页收藏") : tr("收藏此页")}
-          title={`${favorite ? tr("编辑此页收藏") : tr("收藏此页")} ${shortcut("⌘D")}`}
-          disabled={!canSave || !data}
-          onClick={(event) => {
-            event.currentTarget.focus();
-            addCurrent();
-          }}
-        >
-          <Star size={17} fill={favorite ? "currentColor" : "none"} />
-          {menu && <span>{favorite ? tr("编辑此页收藏") : tr("收藏此页")}</span>}
-        </button>}
-        <button
-          ref={toggle}
-          className={menu ? "browser-menu-item" : "icon-button"}
-          role={menu ? "menuitem" : undefined}
-          aria-label={tr("收藏夹")}
-          title={`${tr("收藏夹")} ${shortcut("⌘⇧O")}`}
-          aria-expanded={open}
-          onClick={() => (open ? setOpen(false) : show())}
-        >
-          <Folder size={17} />
-          {menu && <span>{tr("收藏夹")}</span>}
-        </button>
-      </div>
       {open &&
         createPortal(
           <>
@@ -216,6 +159,9 @@ export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, men
             >
               <header>
                 <h2>{tr("收藏夹")}</h2>
+                <button disabled={!data || saving} onClick={() => setEditor({
+                  kind: "item", title: "", url: "", folder_id: selectedFolder?.id || "",
+                })}>{tr("添加收藏")}</button>
                 <button
                   className="icon-button"
                   aria-label={tr("新建收藏夹")}
@@ -311,11 +257,11 @@ export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, men
                   <div className="favorite-row" key={item.id}>
                     <button
                       className="favorite-link"
-                      disabled={!ready || saving}
+                      disabled={saving}
                       title={item.url}
                       onClick={() =>
                         run(async () => {
-                          if (await onOpen(item.url)) setOpen(false);
+                          if (await onOpen(item.url, target.current)) setOpen(false);
                         })
                       }
                     >

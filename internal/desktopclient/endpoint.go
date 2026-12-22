@@ -16,6 +16,7 @@ type State struct {
 	DiagnosticMu      sync.Mutex
 	diagnosticReports eventBudget
 	agentNativeQueue  agentNativeQueue
+	aboutChecks       appupdate.AboutChecks
 }
 
 type Endpoint struct {

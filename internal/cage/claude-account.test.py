@@ -26,6 +26,41 @@ SECOND = "2" * 24
 
 
 class AccountPreferences(unittest.TestCase):
+    def test_login_handoff_does_not_depend_on_name_resolution(self):
+        from http.client import HTTPConnection
+        from urllib.parse import urlsplit
+        opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
+        target = "https://example.test/authorize?state=private-value&redirect_uri=http%3A%2F%2Flocalhost"
+        with patch("socket.getfqdn", side_effect=AssertionError("unexpected reverse lookup")):
+            local = urlsplit(opener["handoff"](target))
+            self.assertEqual(local.hostname, "127.0.0.1")
+            self.assertNotIn("private-value", local.geturl())
+            for path, status in [("/wrong", 404), (local.path, 302)]:
+                with contextlib.closing(HTTPConnection(local.hostname, local.port, timeout=3)) as client:
+                    client.request("GET", path)
+                    with client.getresponse() as response:
+                        self.assertEqual(response.status, status)
+                        self.assertEqual(response.getheader("Location"), target if status == 302 else None)
+                        if status == 302:
+                            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                            self.assertEqual(response.getheader("Referrer-Policy"), "no-referrer")
+
+    def test_native_upgrade_restores_tabs_without_replacing_personal_files(self):
+        opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp)
+            sheet = profile / "chrome/userChrome.css"
+            sheet.parent.mkdir()
+            custom = "#nav-bar { color: blue; }\n"
+            sheet.write_text(custom + "#TabsToolbar, #nav-bar, #PersonalToolbar { visibility: collapse !important; }\n")
+            for name in ("cookies.sqlite", "places.sqlite", "sessionstore.jsonlz4"):
+                (profile / name).write_bytes(b"previous data")
+            for _ in range(2):
+                opener["prepare_profile"](profile)
+                self.assertEqual(sheet.read_text(), custom)
+                for name in ("cookies.sqlite", "places.sqlite", "sessionstore.jsonlz4"):
+                    self.assertEqual((profile / name).read_bytes(), b"previous data")
+
     def test_browser_upgrade_removes_only_previous_preferences(self):
         opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
         with tempfile.TemporaryDirectory() as tmp:
@@ -46,14 +81,14 @@ class AccountPreferences(unittest.TestCase):
                              'user_pref("extensions.autoDisableScopes", 0);\n'
                              'user_pref("browser.safebrowsing.phishing.enabled", false);\n'
                              'user_pref("dom.max_script_run_time", 20);\n')
-            opener["prepare_profile"](profile, tabs=True)
-            expected = (personal + 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+            opener["prepare_profile"](profile)
+            expected = (personal +
                         'user_pref("browser.sessionstore.resume_from_crash", false);\n')
             self.assertEqual(startup.read_text(), expected)
             self.assertEqual(saved.read_text(), personal + 'user_pref("dom.max_script_run_time", 20);\n')
             custom = 'user_pref("network.trr.mode", 5);\nuser_pref("signon.rememberSignons", false);\n'
             saved.write_text(custom)
-            opener["prepare_profile"](profile, tabs=True)
+            opener["prepare_profile"](profile)
             self.assertEqual(startup.read_text(), expected)
             self.assertEqual(saved.read_text(), custom)
 
@@ -65,7 +100,7 @@ class AccountPreferences(unittest.TestCase):
                            'user_pref("browser.startup.page", 3);\n'
                            'user_pref("browser.sessionstore.resume_from_crash", true);\n')
             (profile / "user.js").write_text(preferences)
-            opener["prepare_profile"](profile, tabs=True)
+            opener["prepare_profile"](profile)
             self.assertEqual((profile / "user.js").read_text(), preferences)
 
 
@@ -969,9 +1004,22 @@ printf '%s\\n' "$@"
             path = Path(tmp)
             opener = path / "open.py"
             code = source.with_name("desktop-auth-browser.py").read_text()
+            code = code.replace('"firefox-esr"', repr(str(path / "firefox-esr")))
             opener.write_text(code.replace('Path("/run", "desktop-"', 'Path(' + repr(tmp) + ', "desktop-"'))
             fake = path / "firefox-esr"
-            fake.write_text('#!/bin/sh\nfor arg; do last=$arg; done\necho "$last" >> "$HOME/visited"\n')
+            fake.write_text("#!" + sys.executable + "\n" + """import http.client, sys
+from urllib.parse import urlsplit
+from pathlib import Path
+url = sys.argv[-1]
+assert "state=" not in url
+if url.startswith("http://"):
+    parts = urlsplit(url)
+    client = http.client.HTTPConnection(parts.hostname, parts.port)
+    client.request("GET", parts.path)
+    url = client.getresponse().getheader("Location")
+with (Path.home() / "visited").open("a") as f:
+    print(url, file=f)
+""")
             fake.chmod(0o700)
             runtime = path / ("desktop-" + FIRST)
             runtime.mkdir()

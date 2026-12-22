@@ -454,9 +454,14 @@ try {
   await fire("offline");
   await desktop.waitFor({state:"detached"});
   await fire("pagehide");
+  // The previous viewer expired while suspended. Its replacement may
+  // still be starting when the first read reaches the original computer.
+  desktopStartupReads = 0;
+  frame.document = "desktop-reconnected";
   await fire("online");
   await fire("pageshow");
   await desktop.waitFor();
+  assert.ok(desktopStartupReads >= 2, "a pending view must resume through frame reads");
   desktopFrameFailure = 503;
   await page.getByRole("button",{name:"重新读取画面",exact:true}).waitFor();
   desktopFrameFailure = 0;

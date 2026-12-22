@@ -56,6 +56,7 @@ import {
   restoreChainRoute,
   sanitizeRelayHopAfterExitChange,
   savedHopsFromProxy,
+  routeWithImportedExit,
   appliedRouteSourceErrors,
   serializeHopsForAPI,
   singleHopFromRoute,
@@ -94,7 +95,7 @@ function usageLabel(raw) {
     .filter(Boolean)
     .join(" · ");
 }
-export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupState, initializing = false }) {
+export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupState, initializing = false, importing = false, importedExitID = "" }) {
   const tr = useTranslation();
   const windowVisible = useWindowVisibility();
   const [proxy, setProxy] = useState(null),
@@ -105,6 +106,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     [regionsExpanded, setRegionsExpanded] = useState(false),
     [regionsOverflow, setRegionsOverflow] = useState(false),
     [collapsedRegions, setCollapsedRegions] = useState({}),
+    [nodesExpanded, setNodesExpanded] = useState(false),
     [form, setForm] = useState(null),
     [mode, setMode] = useState("url"),
     [error, setError] = useState(""),
@@ -511,7 +513,8 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
   };
   const savedHops = savedHopsFromProxy(proxy);
   const savedRouteMeta = Array.isArray(proxy?.route_hops) ? proxy.route_hops : [];
-  const route = routeDraft ?? savedHops;
+  const importedRoute = importing ? routeWithImportedExit(proxy, importedExitID) : savedHops;
+  const route = routeDraft ?? (importing && preferredMode === "single" ? singleHopFromRoute(importedRoute) : importedRoute);
   const routeChanged = !hopsEqual(route, savedHops);
   const allNodes = sources.flatMap((s) =>
     s.nodes.map((n) => ({ ...n, source: s.name, sourceID: s.id })),
@@ -538,7 +541,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
   const activeRouteTest = visibleRouteTestResult(routeTest, routeTestKey, routeChanged);
   const routeValidation = validateRouteHops(route, sources, usableIDs);
   const routeValid = routeValidation.valid;
-  const sourceDirty = initializing && (nodeChanged || isSourceFormDirty(form, mode, manual, sources));
+  const sourceDirty = (initializing || importing) && (nodeChanged || isSourceFormDirty(form, mode, manual, sources));
   const effectiveChain = route.length > 1 || (allNodes.length === 0 && preferredMode === "chain");
   const setupProgress = setupGuideProgress({
     usableNodeCount: usableNodes.length,
@@ -563,7 +566,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     return () => onDirty?.(false);
   }, [onDirty, routeChanged, sourceDirty, nodeChanged]);
   useEffect(() => {
-    if (!initializing || !onSetupState) return;
+    if (!onSetupState) return;
     onSetupState({
       blockReason: setupProgress.blockReason,
       sourceDirty,
@@ -571,6 +574,9 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
       active,
       chainMode: setupProgress.effectiveChain,
       selectedName: selected?.name || "",
+      selectedID: proxy?.selected || "",
+      networkOpen: Boolean(proxy?.network_open),
+      busy,
     });
   }, [
     initializing,
@@ -581,6 +587,9 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     routeChanged,
     active,
     selected?.name,
+    proxy?.selected,
+    proxy?.network_open,
+    busy,
   ]);
   // If the user selected chain mode before importing any nodes, keep them in
   // 2-hop relay + exit mode as soon as the first nodes arrive.
@@ -669,6 +678,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
   };
   const isChainMode = route.length > 1;
   const updateExitHop = (id) => {
+    if (importedExitID) return;
     const exitIdx = route.length - 1;
     let nextRoute = route.map((current, i) => (i === exitIdx ? nodeHop(id) : current));
     nextRoute = sanitizeRelayHopAfterExitChange(nextRoute, id);
@@ -735,6 +745,8 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     : baseNodes;
   const showRegionBar = regionGroups.length > 1;
   const showGroupedList = !activeRegion && regionGroups.length > 1;
+  const visibleNodes = importing && !nodesExpanded ? nodes.slice(0, 6) : nodes;
+  const visibleRegionGroups = groupNodesByRegion(visibleNodes);
   const measurable = nodes.filter((node) => !node.blocked_reason);
   const firstMissingHop = routeValidation.firstInvalidHop;
   const hop0EligibleVisible = isChainMode
@@ -777,7 +789,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     const isDraftExit = !n.blocked_reason && n.id === draftExitID;
     const inAnyTransit = !n.blocked_reason && transitCandidateSets.some((set) => set.has(n.id));
     const isLiveRelay = !routeChanged && active && proxy.running && savedActiveRelayIDs.has(n.id);
-    if (!isChainMode) {
+    if (!isChainMode && !importedExitID) {
       const isSavedExit = active && n.id === proxy.selected;
       const roleBadge = !routeChanged && isSavedExit
         ? { text: tr("当前出口"), tone: "is-exit" }
@@ -877,7 +889,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
               </button>
             );
           })}
-          <button
+          {!importedExitID && <button
             type="button"
             className={`proxy-node-push-btn is-exit${isDraftExit ? " is-active" : ""}`}
             disabled={busy || Boolean(n.blocked_reason) || !proxy.core_available}
@@ -888,7 +900,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
           >
             {isDraftExit && <Check size={12} aria-hidden="true" />}
             <span>{isDraftExit ? tr("出口") : tr("设为出口")}</span>
-          </button>
+          </button>}
         </div>
         {renderDelayButton(n)}
       </div>
@@ -1168,7 +1180,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
   );
   return (
     <div className={`proxy-manager${initializing ? " proxy-manager--setup" : ""}`}>
-      {!initializing && (
+      {!initializing && !importing && (
         <div className="section-title">
           <div className="proxy-heading">
             <h3>{tr("内置代理")}</h3>
@@ -1188,9 +1200,9 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
         </div>
       )}
       {setupStepsStrip}
-      {!initializing && getClientContext().mode === "local" && <LocalConfigImport busy={busy} onImport={id => updateSource("import-local", { id })} />}
-      {!initializing && helpSection}
-      {(!initializing || needsMigration) && (
+      {!initializing && !importing && getClientContext().mode === "local" && <LocalConfigImport busy={busy} onImport={id => updateSource("import-local", { id })} />}
+      {!initializing && !importing && helpSection}
+      {(!initializing && !importing || needsMigration) && (
         <div className="proxy-summary">
           <Server size={22} />
           <div>
@@ -1224,7 +1236,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
           </span>}
         </div>
       )}
-      {!initializing && active && status.location && (
+      {!initializing && !importing && active && status.location && (
         <p className="field-help">
           {tr("最近检测出口：{0}。联网是否放行以工作台检查状态为准。", `${status.location.ip} · ${status.location.country} ${status.location.city}`.trim())}
         </p>
@@ -1234,7 +1246,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
           {tr("安装包缺少随附代理核心，请重新构建或安装完整 Cage 应用。")}
         </div>
       )}
-      {!initializing && (
+      {!initializing && !importing && (
         <p className="field-help">
           {tr("仅允许经节点转发的 IPv4 TCP 和 DNS；公网 UDP、IPv6、ICMP 持续阻断。切换会关闭旧网络连接并重新检查出口。")}
         </p>
@@ -1413,7 +1425,9 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                             </span>
                           )}
                         </div>
-                        {final ? (
+                        {final && importedExitID ? (
+                          <div id={`proxy-hop-${index}`} className="proxy-imported-exit">{routeName(importedExitID)}</div>
+                        ) : final ? (
                           <>
                             <InlineSelect
                               id={`proxy-hop-${index}`}
@@ -1527,7 +1541,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                       {tr("添加中转")}
                     </button>
                   )}
-                  {canSwapTwoHopRoute(route) && (
+                  {!importedExitID && canSwapTwoHopRoute(route) && (
                     <button
                       type="button"
                       disabled={busy}
@@ -1886,7 +1900,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
           ) : (
             <div className="proxy-node-list">
               {showGroupedList ? (
-                regionGroups.map((group) => {
+                visibleRegionGroups.map((group) => {
                   const collapsed = Boolean(collapsedRegions[group.code]);
                   const regionEligible = isChainMode
                     ? group.nodes.filter((n) => !n.blocked_reason && !n.relay_required && !hop0Claimed.has(n.id))
@@ -1944,12 +1958,23 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                   );
                 })
               ) : (
-                nodes.map(renderNodeRow)
+                visibleNodes.map(renderNodeRow)
               )}
               {!nodes.length && (
                 <p className="field-help">{tr("没有符合搜索条件的节点。")}</p>
               )}
             </div>
+          )}
+          {importing && nodes.length > 6 && (
+            <button
+              type="button"
+              className="text-button proxy-node-toggle"
+              aria-expanded={nodesExpanded}
+              onClick={() => setNodesExpanded((expanded) => !expanded)}
+            >
+              {nodesExpanded ? tr("收起显示") : tr("展开显示")}
+              <ChevronDown size={14} className={nodesExpanded ? "rotated" : ""} />
+            </button>
           )}
         </>
       )}

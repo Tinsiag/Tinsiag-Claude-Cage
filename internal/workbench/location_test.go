@@ -471,3 +471,81 @@ func TestLocationFallbacksFollowIndependentPreferences(t *testing.T) {
 		})
 	}
 }
+
+// A successful settings preview must not become evidence for granting network
+// access. It can, however, explain a later disagreement for the same address.
+func TestExitCheckExplainsLocationDisagreement(t *testing.T) {
+	s := testServer(t)
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ExitPolicy = cage.ExitPolicy{Mode: "dynamic", Scope: "country", CountryCode: "SG"}
+	draft := settingsView(cfg, s.preferences)
+	s.preferences.EgressInterface = "unavailable"
+	start, probe := startPreflightProxy, probeEnvironmentLocation
+	t.Cleanup(func() { startPreflightProxy, probeEnvironmentLocation = start, probe })
+	startPreflightProxy = func(context.Context, string, managedproxy.Store, string) (*managedproxy.PreflightProxy, error) {
+		return &managedproxy.PreflightProxy{Endpoint: "socks5://127.0.0.1:9988"}, nil
+	}
+	ip := "8.8.8.8"
+	lookup := func(primary bool) Location {
+		client := &http.Client{Transport: browserTransport(func(r *http.Request) (*http.Response, error) {
+			if primary {
+				return locationResponse(200, `{"success":true,"ip":"8.8.8.8","country_code":"SG","country":"Singapore","timezone":{"id":"Asia/Singapore"}}`), nil
+			}
+			if r.URL.Host == "ipwho.is" {
+				return locationResponse(503, ""), nil
+			}
+			return locationResponse(200, backupLocationJSON), nil
+		})}
+		loc, err := lookupLocation(t.Context(), client, net.ParseIP(ip), exitpolicy.LookupOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return loc
+	}
+	preview := lookup(true)
+	preview.CheckedAt = time.Now().Add(-10 * time.Minute)
+	probeEnvironmentLocation = func(context.Context, cage.Config, Preferences) (Location, error) { return preview, nil }
+	body, _ := json.Marshal(draft)
+	w := request(s, "POST", "/api/settings/probe", s.origin, string(body), true)
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"source":"ipwho.is"`) {
+		t.Errorf("missing location provider without ASN: %s", w.Body.String())
+	}
+	if s.location != nil || len(s.locations) != 0 {
+		t.Fatal("draft changed the live location cache")
+	}
+	live := lookup(false)
+	s.locations = map[string]Location{ip: live}
+	for range 2 {
+		state, message := s.checkExitPolicy(t.Context(), cfg, ip)
+		if state != cage.CheckFailed || strings.Contains(message, ip) {
+			t.Fatalf("unexpected decision: %s %s", state, message)
+		}
+		for _, want := range []string{"同一出口 IP", "ipwho.is", "SG", "IP.SB", "US", preview.CheckedAt.Format("15:04:05"), live.CheckedAt.Format("15:04:05")} {
+			if !strings.Contains(message, want) {
+				t.Fatalf("missing %q in %q", want, message)
+			}
+		}
+	}
+	// The network check may use an earlier, still valid cached lookup.
+	live.CheckedAt = preview.CheckedAt.Add(-time.Minute)
+	s.locations[ip] = live
+	if state, msg := s.checkExitPolicy(t.Context(), cfg, ip); state != cage.CheckFailed || !strings.Contains(msg, "IP.SB") {
+		t.Fatalf("cached sample: %s %s", state, msg)
+	}
+	cfg.ExitPolicy.CountryCode = "US"
+	if state, msg := s.checkExitPolicy(t.Context(), cfg, ip); state != cage.CheckPassed || strings.Contains(msg, "ipwho.is") {
+		t.Fatalf("preview changed the approved decision: %s %s", state, msg)
+	}
+	cfg.ExitPolicy.CountryCode = "SG"
+	live.IP = "1.1.1.1"
+	s.locations[live.IP] = live
+	if state, msg := s.checkExitPolicy(t.Context(), cfg, live.IP); state != cage.CheckFailed || strings.Contains(msg, "ipwho.is") {
+		t.Fatalf("unrelated sample: %s %s", state, msg)
+	}
+}

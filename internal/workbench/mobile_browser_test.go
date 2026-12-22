@@ -29,7 +29,7 @@ func pairedHostRequest(s *Server, method, path, body string) *httptest.ResponseR
 
 // Called with a real QR enrollment, relay tunnel, TLS peer and authenticated
 // workbench. Guest HTTP responses and the X display effect use bounded fixtures.
-func testPairedBrowser(t *testing.T, ctx context.Context, s *Server, phone *mobilelink.Client, gate *cage.EgressGate) {
+func testPairedBrowser(t *testing.T, ctx context.Context, s *Server, phone *mobilelink.Client, gate *cage.EgressGate, reconnect func() *mobilelink.Client) *mobilelink.Client {
 	t.Helper()
 	s.phones.mu.Lock()
 	profile := s.phones.peerLocked()
@@ -41,6 +41,7 @@ func testPairedBrowser(t *testing.T, ctx context.Context, s *Server, phone *mobi
 	const blockedHome = "http://127.0.0.1/private"
 	openedURLs := make(chan string, 6)
 	const frameTag = "b542cd94286a2489bc2df1241b043c76"
+	window := strings.Repeat("b", 64)
 	var opens, desktopFrames atomic.Int32
 	var desktopVisible atomic.Bool
 	s.desktopDisplayUpdate = func(show bool) error { desktopVisible.Store(show); return nil }
@@ -117,7 +118,11 @@ func testPairedBrowser(t *testing.T, ctx context.Context, s *Server, phone *mobi
 			if desktopFrames.Add(1) == 1 {
 				return &http.Response{StatusCode: 409, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
 			}
-			body = fmt.Sprintf(`{"id":%q,"document":"test","window":"desktop","image":"ZGVza3RvcA==","width":390,"height":640}`, id)
+			document := "test"
+			if input.ExpectedWindow == window {
+				document = "reconnected"
+			}
+			body = fmt.Sprintf(`{"id":%q,"document":%q,"window":"desktop","image":"ZGVza3RvcA==","width":390,"height":640,"window_ref":%q,"quality":"standard","requested_pixel_ratio":2}`, id, document, window)
 			if desktopDensity.Load() {
 				body = strings.TrimSuffix(body, "}") + `,"pixel_ratio_control":true,"action_frame_control":true,"pixel_ratio":3.5,"requested_pixel_ratio":3.5}`
 			}
@@ -166,6 +171,21 @@ func testPairedBrowser(t *testing.T, ctx context.Context, s *Server, phone *mobi
 	screen("GET", id+"/frame", "", 425)
 	if !strings.Contains(screen("GET", id+"/frame", "", 200), "ZGVza3RvcA==") {
 		t.Fatal("wrong guest display")
+	}
+	// Suspending the native app actually closes the tunnel. Its first read
+	// in the new room must restore the same window with fresh input tokens.
+	s.phones.mu.Lock()
+	room := s.phones.slots[0].roomCtx
+	s.phones.mu.Unlock()
+	phone.Close()
+	select {
+	case <-room.Done():
+	case <-ctx.Done():
+		t.Fatal("old relay room stayed active")
+	}
+	phone = reconnect()
+	if out := screen("GET", id+"/frame", "", 200); !strings.Contains(out, `"document":"reconnected"`) || strings.Contains(out, "window_ref") {
+		t.Fatal("missing guarded frame after replacing the paired room")
 	}
 	// A phone waits for the normal desktop startup job, then attaches with
 	// its original viewport and no separate account profile.
@@ -298,4 +318,5 @@ func testPairedBrowser(t *testing.T, ctx context.Context, s *Server, phone *mobi
 	case <-ctx.Done():
 		t.Fatal("capture survived account lock")
 	}
+	return phone
 }

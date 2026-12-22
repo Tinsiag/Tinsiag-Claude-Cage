@@ -106,11 +106,29 @@ internal static class NativeInputTests
                 }
             }
 
+            var neutral = new byte[256];
+            // Windows can consume the key-up in Win+Space. Make sure the next
+            // command reports the current modifier state to the workbench.
+            foreach (var (key, code) in new[] { (Keys.LWin, "MetaLeft"), (Keys.RWin, "MetaRight") })
+            {
+                var win = new byte[256];
+                win[(int)key] = 0x80;
+                if (!SetKeyboardState(win)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                events.Clear();
+                down.Invoke(input, [new KeyEventArgs(key)]);
+                if (!SetKeyboardState(neutral)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                down.Invoke(input, [new KeyEventArgs(Keys.Back)]);
+                up.Invoke(input, [new KeyEventArgs(Keys.Back)]);
+                Check(events.Count == 3 && Equals(events[0]["code"], code) && Equals(events[0]["metaKey"], true) &&
+                    Equals(events[1]["key"], "Backspace") && Equals(events[1]["metaKey"], false) &&
+                    Equals(events[2]["kind"], "keyup") && Equals(events[2]["metaKey"], false),
+                    "missing Windows release must not turn Backspace into a shortcut");
+                up.Invoke(input, [new KeyEventArgs(key)]);
+            }
+
             // Dead-key followed by a non-combining letter emits two WM_CHARs under the same KeyDown:
             // the first goes through Key() and the second must emit committed text so it is not dropped,
             // while normal auto-repeat (with intervening KeyDown) still emits keydown events.
-            var neutral = new byte[256];
-            if (!SetKeyboardState(neutral)) throw new Win32Exception(Marshal.GetLastWin32Error());
             events.Clear();
             down.Invoke(input, [new KeyEventArgs(Keys.T)]);
             press.Invoke(input, [new KeyPressEventArgs('^')]);

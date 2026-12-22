@@ -130,19 +130,19 @@ try {
   assert.equal(initial.data.vm_running, false);
   assert.equal(initial.data.ready, false);
 
-  const preference = await submit({ action: 'clientPreferences', operation: 'set', values: { 'cage-sidebar-collapsed': 'true', 'cage-browser-tab-layout': '"vertical"', 'cage.audio': '{"muted":true,"volume":0.25}' } });
+  const preference = await submit({ action: 'clientPreferences', operation: 'set', values: { 'cage-sidebar-collapsed': 'true', 'cage.audio': '{"muted":true,"volume":0.25}' } });
   const saved = await completed(preference);
   assert.equal(saved.status, 'completed');
   assert.equal(saved.result.reload_required, true);
   await page.waitForFunction(previous => Number(sessionStorage.getItem('agent-native-browser-boots')) > previous, boot);
   await page.locator('.app.sidebar-collapsed').waitFor();
   assert.equal(await page.getByRole('complementary', { name: '项目与终端' }).count(), 0, 'The real workbench did not apply sidebar state after reload.');
-  assert.deepEqual(await page.evaluate(() => ({ sidebar: localStorage.getItem('cage-sidebar-collapsed'), layout: localStorage.getItem('cage-browser-tab-layout'), audio: localStorage.getItem('cage.audio') })), { sidebar: 'true', layout: '"vertical"', audio: '{"muted":true,"volume":0.25}' });
+  assert.deepEqual(await page.evaluate(() => ({ sidebar: localStorage.getItem('cage-sidebar-collapsed'), audio: localStorage.getItem('cage.audio') })), { sidebar: 'true', audio: '{"muted":true,"volume":0.25}' });
 
   const read = await completed(await submit({ action: 'clientPreferences', operation: 'get' }));
   assert.equal(read.status, 'completed');
   assert.equal(read.result.values['cage-sidebar-collapsed'], 'true');
-  assert.equal(read.result.values['cage-browser-tab-layout'], '"vertical"');
+  assert.equal(read.result.values["cage-browser-tab-layout"], undefined);
 
   const biometric = await completed(await submit({ action: 'accountDevice', operation: 'enable', kind: 'biometric' }));
   assert.equal(biometric.status, 'failed');

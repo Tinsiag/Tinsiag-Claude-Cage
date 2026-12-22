@@ -214,7 +214,9 @@ try {
   assert.equal(await menu.getByRole("menuitem", { name: "查询出口 IP" }).count(), 0);
   const navBox = await navigation.locator(".browser-nav").boundingBox();
   const bounds = await menu.boundingBox();
-  assert(Math.abs(navBox.x - bounds.x) < 1 && Math.abs(navBox.width - bounds.width) < 1);
+  assert(Math.abs(rowBox.x + rowBox.width / 2 - bounds.x) < 1);
+  assert(bounds.x + bounds.width <= viewport.width && bounds.y + bounds.height <= viewport.height);
+  assert.equal(await menu.getByRole("menuitem", { name: "收藏夹" }).count(), 1);
   assert.equal(await menu.getByRole("menuitem", { name: /重命名|删除实例|打开 claude/ }).count(), 0);
   assert.equal(await menu.getByRole("menuitem", { name: "默认浏览器" }).count(), 0);
   if (process.env.BROWSER_MENU_CAPTURE) await page.screenshot({ animations: "disabled", path: process.env.BROWSER_MENU_CAPTURE, clip: { x: 0, y: 0, width: Math.ceil(navBox.x + navBox.width + 14), height: Math.ceil(bounds.y + bounds.height + 44) } });
@@ -296,7 +298,7 @@ try {
   await choose("返回 Code 授权页");
   await choose("取消授权");
   await accountPage.getByRole("button", { name: "添加账号", exact: true }).waitFor();
-  assert.deepEqual(actions, ["browser-claude", "second-login", "second-login", "second-owner", "second-start", "browser-claude", "code-login", "browser-resume"]);
+  assert.deepEqual(actions, ["browser-claude", "second-login", "second-login", "second-owner", "second-start", "second-start", "browser-claude", "code-login", "browser-resume"]);
   await row.click();
   await checkBrowserArea(pane);
   await navigation.getByRole("button", { name: "Claude 账号管理", exact: true }).click();

@@ -48,6 +48,8 @@
 .archived-session + .archived-session { border-top: 1px solid var(--line); }
 .archived-session-row { display: flex; align-items: center; gap: 16px; min-height: 42px; }
 .archived-session-title { min-width: 0; flex: 1; display: grid; gap: 5px; }
+.archived-session-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+.archived-session-worktree { color: var(--muted); font-size: 12px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; overflow-wrap: anywhere; max-width: 100%; }
 .archived-sessions .archived-session-title h4 { margin: 0; font-size: 15px; font-weight: 550; overflow-wrap: anywhere; line-height: 1.5; }
 .archived-session-title time, .archive-note { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; line-height: 1.5; }
 .archived-session-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex: none; }
@@ -59,6 +61,7 @@
   padding: 7px 12px; background: transparent; color: inherit; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 13px; }
 .archive-button:hover { background: var(--selected); }
 .archive-confirm { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 9px; font-size: 14px; line-height: 1.6; }
+.archive-confirm-list { max-height: min(28vh, 14em); overflow: auto; overflow-wrap: anywhere; margin: 0; padding-inline-start: 18px; display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
 .archive-delete, .archive-error { color: var(--danger, var(--error, #b54137)); }
 .phone-workspace .archive-button { min-height: 44px; }
 .mobile-session-settings .archive-page-title { display: block; font-size: 20px; }

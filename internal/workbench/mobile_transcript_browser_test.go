@@ -17,6 +17,16 @@ import (
 	"github.com/google/uuid"
 )
 
+// Exercise the same bundle that mobile/build.sh ships on both phones.
+func mobileTestAssets(t *testing.T) string {
+	t.Helper()
+	assets, err := filepath.Abs("../../mobile/.build/resources/mobile-ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return assets
+}
+
 func TestMobileTranscriptInBrowser(t *testing.T) {
 	if os.Getenv("CAGE_TEST_MOBILE_BROWSER") == "" {
 		t.Skip("set CAGE_TEST_MOBILE_BROWSER after building the phone UI; needs ffmpeg")
@@ -26,9 +36,7 @@ func TestMobileTranscriptInBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writePrivate(filepath.Join(s.profile, "environment.json"), map[string]string{"directory": project}); err != nil {
-		t.Fatal(err)
-	}
+	s.preferences.Workspace = project
 	if out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=24", "-t", "2", "-c:v", "libx264", "-qp", "0", "-movflags", "+faststart", filepath.Join(project, "demo.mp4")).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -93,11 +101,7 @@ func TestMobileTranscriptInBrowser(t *testing.T) {
 	defer phone.Close()
 	web := httptest.NewUnstartedServer(nil)
 	defer web.Close()
-	assets, err := filepath.Abs("../../mobile/.build/resources/mobile-ui")
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler, entry, err := mobilelink.NewBrowser("http://"+web.Listener.Addr().String(), assets, phone)
+	handler, entry, err := mobilelink.NewBrowser("http://"+web.Listener.Addr().String(), mobileTestAssets(t), phone)
 	if err != nil {
 		t.Fatal(err)
 	}

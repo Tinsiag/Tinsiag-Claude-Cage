@@ -72,6 +72,15 @@ export function savedHopsFromProxy(proxy) {
   return [nodeHop("")];
 }
 
+// An imported account brings its exit, while this machine owns the relays.
+// Single-node mode has no relays; its old exit must not become a transit hop.
+export function routeWithImportedExit(proxy, exitID) {
+  const saved = savedHopsFromProxy(proxy);
+  const relays = saved.length > 1 ? saved.slice(0, -1) : [relayHop()];
+  const exit = exitID || saved.at(-1).node_id;
+  return sanitizeRelayHopAfterExitChange([...relays, nodeHop(exit)], exit);
+}
+
 // Sources of the applied route whose last update failed. A rejected update
 // keeps the old nodes, so the route itself stays valid; the reason belongs next
 // to the route it protects (#1574).

@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { createWorkbench } from "./workbench-fixture.mjs";
 
-const { browser, page, state, errors } = await createWorkbench({
-  beforeNavigate: async (page) => page.addInitScript(() => {
-    const timeout = window.setTimeout.bind(window);
-    const interval = window.setInterval.bind(window);
-    window.setTimeout = (callback, delay, ...args) => timeout(callback, delay === 5000 ? 40 : delay, ...args);
-    window.setInterval = (callback, delay, ...args) => interval(callback, delay === 5000 ? 40 : delay, ...args);
-  }),
+const { browser, page, errors } = await createWorkbench({
+  beforeNavigate: async (page, state) => {
+    state.status.vm_running = state.status.ready = true;
+    await page.addInitScript(() => {
+      const timeout = window.setTimeout.bind(window);
+      const interval = window.setInterval.bind(window);
+      window.setTimeout = (callback, delay, ...args) => timeout(callback, delay === 5000 ? 40 : delay, ...args);
+      window.setInterval = (callback, delay, ...args) => interval(callback, delay === 5000 ? 40 : delay, ...args);
+    });
+  },
 });
 let requests = 0, pending = 0, maximum = 0;
 await page.route("**/api/claude-desktop", async (route) => {
@@ -30,8 +33,6 @@ const visible = (value) => page.evaluate((value) => {
   window.dispatchEvent(new Event("cage-window-visibility"));
 }, value);
 try {
-  state.status.vm_running = state.status.ready = true;
-  await page.reload();
   await page.getByRole("button", { name: "Claude Desktop", exact: true }).click();
   await page.getByRole("button", { name: "下载并安装", exact: true }).waitFor();
   await waitFor(() => requests >= 3);

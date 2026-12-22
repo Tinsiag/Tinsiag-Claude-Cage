@@ -88,6 +88,7 @@ type Server struct {
 	desktopOnboardingReleased                        bool
 	ready                                            bool
 	location                                         *Location
+	lastSettingsProbe                                *Location // diagnostics only, never used for policy evaluation
 	exitProbeError                                   string
 	locationError                                    string
 	networkIntentError                               string
@@ -96,6 +97,7 @@ type Server struct {
 	terminals                                        terminalManager
 	notifications                                    notificationHub
 	companion                                        companionHub
+	mobileNotifications                              mobileNotificationHub
 	mobileCLI                                        mobileCLIStore
 	conversationMu                                   sync.Mutex
 	conversationDiscovered                           conversationDiscovery       // guarded by conversationMu
@@ -781,6 +783,13 @@ func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	// A preview may use an unsaved interface. Never put it in the live
+	// location cache or let a late reply overwrite a more recent preview.
+	s.mu.Lock()
+	if s.lastSettingsProbe == nil || loc.CheckedAt.After(s.lastSettingsProbe.CheckedAt) {
+		s.lastSettingsProbe = &Location{IP: loc.IP, CountryCode: loc.CountryCode, Source: loc.Source, CheckedAt: loc.CheckedAt}
+	}
+	s.mu.Unlock()
 	loc.IPClassification = exitpolicy.LookupIPClassification(r.Context(), filepath.Join(s.profile, "IP2PROXY.BIN"), loc.IP)
 	jsonReply(w, loc)
 }
@@ -800,6 +809,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	s.launchRequest(w, r, kind, func() error {
 		s.mu.Lock()
 		v.Preferences.BrowserHomeURL = s.preferences.BrowserHomeURL
+		v.Preferences.BrowserEngine = s.preferences.BrowserEngine
 		s.mu.Unlock()
 		return s.applyWithOptions(v, true, saveStaticDraft)
 	})

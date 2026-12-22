@@ -2,41 +2,12 @@ import assert from "node:assert/strict";
 import { createWorkbench } from "./workbench-fixture.mjs";
 import { startDisplay } from "./rfb-wire-fixture.mjs";
 
-let updateTab, onReload, showTabs;
 const requests = new Map();
 const display = await startDisplay(process.env.CAGE_UI_URL || "http://127.0.0.1:5198", {
   onFrameRequest(path) {
     requests.set(path, (requests.get(path) || 0) + 1);
   },
-  onTabs(id, send) {
-    const item = instances.find(entry => entry.id === id);
-    showTabs = active => send(Buffer.from(JSON.stringify({
-      tabs: [id, "second", "third"].map(key => ({ id: key, kind: "web", url: item.url, title: key })), active,
-    }) + "\n"));
-    updateTab = props => send(Buffer.from(JSON.stringify({
-      tabs: [{ id, kind: "web", url: item.url, ...props }], active: id,
-    }) + "\n"));
-    const snapshot = Buffer.from(JSON.stringify({
-      tabs: [{ id, kind: "web", title: item.label + " · 示例网页", url: item.url }], active: id,
-    }) + "\n");
-    send(snapshot.subarray(0, snapshot.indexOf("页") + 1));
-    send(snapshot.subarray(snapshot.indexOf("页") + 1));
-    return raw => {
-      const command = { instance: id, ...JSON.parse(raw.toString()) };
-      if (command.action === "history") {
-        const row = { url: item.url + "read", title: item.label + "阅读记录", lastVisitTime: Date.now() };
-        const items = row.title.includes(command.history.query) ? [row] : [];
-        send(Buffer.from(JSON.stringify({ requestId: command.requestId, history: { items } }) + "\n"));
-      } else if (command.action === "reload") onReload(command);
-      else {
-        commands.push(command);
-        if (command.action === "navigate") {
-          item.url = command.url;
-          send(Buffer.from(JSON.stringify({ tabs: [{ id, kind: "web", url: item.url }], active: id }) + "\n"));
-        }
-      }
-    };
-  },
+
 });
 const instances = ["1234567890abcdef12345678", "1234567890abcdef12345679", "1234567890abcdef1234567a"].map((id, i) => ({
   id, account_id: String(i + 1).repeat(24), number: i + 1, label: ["个人", "工作", "测试"][i], generation: 1,
@@ -46,10 +17,15 @@ const instances = ["1234567890abcdef12345678", "1234567890abcdef12345679", "1234
 const accounts = instances.map(({ account_id: id, label, number }) => ({ id, label, number }));
 let registered = true;
 const starts = [];
-const commands = [];
+const favorites = [];
 const { page, browser, errors, state } = await createWorkbench({
   url: display.url, mockWebSockets: false,
+  favoritesRequest: () => ({ json: { folders: [], items: [{ id: "saved", title: "旧收藏", url: instances[0].url }] } }),
   beforeNavigate: async (page, state) => {
+    await page.route("**/api/desktop-instances/*/browser-new", route => {
+      favorites.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
+      return route.fulfill({ json: { running: false } });
+    });
     state.status.vm_running = state.status.ready = state.status.account_desktops_supported = true;
     await page.route("**/api/desktop-instances", route => route.fulfill({ json: {
       supported: true, instances: registered ? instances : instances.slice(1), accounts, redirects: {},
@@ -70,7 +46,7 @@ const { page, browser, errors, state } = await createWorkbench({
       running: false, error: "浏览器未能打开，请检查 Firefox 和环境网络。",
     }}));
     await page.route("**/api/desktop-instances/*/vnc-credentials",
-      route => route.fulfill({ json: { native_input: false, display_scale: 1, browser_tabs: true } }));
+      route => route.fulfill({ json: { native_input: false, display_scale: 1 } }));
   },
 });
 try {
@@ -85,8 +61,7 @@ try {
     await pane.locator("canvas").waitFor();
     await pane.locator(".account-desktop-message").waitFor({ state: "hidden" });
     assert.equal(await page.locator(".account-desktop-pane:visible").count(), 1);
-    await pane.locator(".browser-headers").waitFor();
-    assert.equal(await pane.locator(".address-bar input").inputValue(), instances[i].url);
+    assert.equal(await pane.locator(".address-bar, .browser-tabs, .browser-headers").count(), 0);
     return pane.locator("canvas").elementHandle();
   }
   const original = await select(0);
@@ -117,39 +92,11 @@ try {
   console.log({ scroll, wheelPresses: display.stats.wheelPresses });
   assert.ok(display.stats.wheelPresses > 1, "continuous wheel input did not reach the display");
   assert.ok(scroll.changes >= 10 && scroll.maxGapMs < 500, "display stalled during sustained wheel input");
-  const pane = page.locator(".account-desktop-pane:visible");
-  const size = await pane.locator("canvas").boundingBox();
-  updateTab({ loading: true });
-  await pane.getByText("正在连接…", { exact: true }).first().waitFor();
-  updateTab({ failure: "netTimeout" });
-  const notice = pane.getByRole("alert");
-  await notice.getByText("连接超时").waitFor();
-  assert.equal(await pane.locator(".address-bar input").inputValue(), instances[0].url);
-  assert.deepEqual(await pane.locator("canvas").boundingBox(), size);
-  const reload = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Missing reload command")), 3000);
-    onReload = command => { clearTimeout(timer); resolve(command); };
-  });
-  await notice.getByRole("button", { name: "重新加载网页" }).click();
-  assert.deepEqual(await reload, { instance: instances[0].id, id: instances[0].id, action: "reload" });
-  updateTab({ title: "恢复成功" });
-  await notice.waitFor({ state: "hidden" });
-  showTabs(instances[0].id);
-  const second = pane.getByRole("tab", { name: "second" });
-  await second.hover();
-  await page.mouse.down();
-  await assertCommand("second");
-  await page.mouse.up();
-  // Hold back Firefox's reply until both shortcuts have been pressed.
-  await page.keyboard.press("Control+Tab");
-  await page.keyboard.press("Control+Tab");
-  await assertCommand(instances[0].id);
-  assert.deepEqual(commands.splice(0).map(c => c.id), ["second", "third", instances[0].id]);
-  updateTab({ title: "恢复成功" });
-  async function assertCommand(id) {
-    const deadline = Date.now() + 2000;
-    while (commands.at(-1)?.id !== id && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
-    assert.deepEqual(commands.at(-1), { instance: instances[0].id, action: "select", id });
+  await page.evaluate(() => window.cageWorkbenchAction("newTab"));
+  await page.evaluate(() => window.cageWorkbenchAction("closeTab"));
+  await page.waitForTimeout(100);
+  for (const key of ["t", "w"]) {
+    assert.deepEqual(display.stats.keys.filter(k => k.symbol === key.charCodeAt(0)).map(k => k.down), [true, false]);
   }
   await page.locator(".account-desktop-screen textarea").focus();
   await page.keyboard.down("ArrowLeft");
@@ -157,35 +104,11 @@ try {
   await page.keyboard.up("ArrowLeft");
   assert.ok(!(await original.isVisible()));
   const shown = page.locator(".account-desktop-pane:visible");
-  const menu = shown.getByRole("button", { name: "浏览器菜单" });
-  const before = await shown.locator("canvas").boundingBox();
-  await menu.press("ArrowDown");
-  await shown.getByRole("menuitem", { name: "管理 Cookie" }).waitFor();
-  assert.deepEqual(await shown.locator("canvas").boundingBox(), before);
-  await page.keyboard.press("Escape");
-  assert.ok(await menu.evaluate(node => document.activeElement === node));
-  if (process.env.CAGE_TEST_CAPTURE) await page.screenshot({ path: process.env.CAGE_TEST_CAPTURE,
-    clip: { x: 0, y: 0, width: 1280, height: 216 } });
-  await shown.getByRole("button", { name: "新建网页" }).click();
-  await page.evaluate(() => window.cageWorkbenchAction("closeTab"));
-  await page.keyboard.press("Control+l");
-  await shown.locator(".address-bar input:focus").waitFor();
-  await page.keyboard.type("https://account.invalid/");
-  await page.keyboard.press("Enter");
-  assert.deepEqual(commands.map(c => [c.instance, c.id, c.action]), ["new", "close", "navigate"].map(a => [instances[1].id, instances[1].id, a]));
-  assert.equal(commands[0].url, state.settings.browser_home_url);
-  assert.equal(commands[2].url, "https://account.invalid/");
-  await menu.click();
-  await shown.getByRole("menuitem", { name: "浏览历史" }).click();
-  const history = page.getByRole("dialog", { name: "浏览历史" });
-  await history.getByText("工作阅读记录").waitFor();
-  assert.deepEqual(await shown.locator("canvas").boundingBox(), before);
-  await history.getByRole("textbox").fill("个人");
-  await history.getByText("没有匹配的历史记录").waitFor();
-  await history.getByRole("textbox").fill("工作");
-  await history.getByText("工作阅读记录").click();
-  await history.waitFor({ state: "hidden" });
-  assert.deepEqual(commands.at(-1), { instance: instances[1].id, action: "new", id: instances[1].id, url: instances[1].url + "read" });
+  await nav.getByRole("button", { name: "#02 工作", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "收藏夹" }).click();
+  await page.getByText("旧收藏", { exact: true }).click();
+  await page.getByRole("dialog", { name: "收藏夹" }).waitFor({ state: "hidden" });
+  assert.deepEqual(favorites, [["/api/desktop-instances/" + instances[1].id + "/browser-new", { url: instances[0].url }]]);
   assert.deepEqual(display.stats.keys.filter(k => k.symbol === 0xff51).map(k => k.down), [true, false],
     "the previous account must release held keys on switch");
   await page.evaluate(id => document.addEventListener("click", () => {
@@ -203,17 +126,6 @@ try {
   assert.equal(starts.length, 0, "selecting a running browser launched another job");
   assert.equal(display.stats.connections, 2, "switching back reconnected the display");
   assert.ok(await original.isVisible(), "the original canvas was discarded");
-  await page.keyboard.press(await page.evaluate(() => /Mac/i.test(navigator.platform)) ? "Meta+y" : "Control+h");
-  await history.getByText("个人阅读记录").waitFor();
-  assert.equal(await history.getByText("工作阅读记录").count(), 0);
-  await page.keyboard.press("Escape");
-  await history.waitFor({ state: "hidden" });
-  assert.ok(await menu.evaluate(node => document.activeElement === node));
-  await shown.locator(".address-bar input").fill("个人阅读");
-  const suggestions = shown.getByRole("listbox", { name: "地址栏建议" });
-  await suggestions.getByText("个人阅读记录").waitFor();
-  assert.equal(await suggestions.getByText("工作阅读记录").count(), 0);
-  await page.keyboard.press("Escape");
   await shown.locator("canvas").click();
   await page.waitForFunction(() => document.activeElement.closest(".account-desktop-pane[data-focused=true] .account-desktop-screen") !== null);
   // Work for longer than the former 5s window, then return via a third account.
@@ -254,9 +166,12 @@ try {
   assert.equal(starts.length, 2);
   assert.ok(starts[0].endsWith("/" + instances[0].id + "/browser"));
   assert.equal(display.stats.connections, 4);
-  assert.deepEqual(errors, []);
   // A transient transport failure can use the standard encoder for recovery.
   // Once that connection has drawn, the next session must be eligible again.
+  page.on("console", message => {
+    // The browser reports the forced socket loss. Viewer errors are unexpected.
+    if (message.type() === "error" && message.text().includes("RFB")) errors.push(message.text());
+  });
   const path = "/api/desktop-instances/" + instances[0].id + "/vnc";
   for (const expected of [null, "copy"]) {
     const next = page.waitForEvent("websocket", ws => new URL(ws.url()).pathname === path);
@@ -264,6 +179,7 @@ try {
     assert.equal(new URL((await next).url()).searchParams.get("frames"), expected);
     await page.locator("#desktop-pane-" + instances[0].id + " .account-desktop-message").waitFor({ state: "hidden" });
   }
+  assert.deepEqual(errors, [], "display recovery must release the previous viewer cleanly");
 } finally {
   await browser.close();
   await display.close();

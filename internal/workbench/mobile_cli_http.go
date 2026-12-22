@@ -10,6 +10,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 )
 
 func (s *Server) mobileCLIRoutes(mux desktopclient.RouteRegistrar) {
@@ -25,6 +26,7 @@ func (s *Server) mobileCLIRoutes(mux desktopclient.RouteRegistrar) {
 	mux.HandleFunc("POST /api/cli/sessions/{id}/restore", s.mobileRestoreSession)
 	mux.HandleFunc("POST /api/cli/sessions/{id}/purge", s.mobilePurgeSession)
 	mux.HandleFunc("GET /api/mobile/cli/projects", s.mobileProjects)
+	mux.HandleFunc("GET "+mobilelink.NotificationPath, s.mobileNotificationPoll)
 	mux.HandleFunc("GET /api/mobile/cli/sessions", s.mobileSessions)
 	mux.HandleFunc("POST /api/mobile/cli/sessions", s.mobileNewSession)
 	mux.HandleFunc("GET /api/mobile/cli/sessions/{id}", s.mobileSessionView)
