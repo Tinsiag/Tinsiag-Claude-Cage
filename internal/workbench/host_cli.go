@@ -49,6 +49,8 @@ type hostCLIEvent struct {
 	Code       int
 	Message    string
 	Cols, Rows uint16
+	// Session names the terminal in a "terminal" event, for uploads to it.
+	Session string `json:",omitempty"`
 }
 
 type hostCLIConn struct {
@@ -572,7 +574,7 @@ func serveHostCLITerminal(ctx context.Context, c *hostCLIConn, t *terminalSessio
 	}
 	sub := t.subscribe()
 	defer sub.Close()
-	if err := c.event(hostCLIEvent{Type: "terminal"}); err != nil {
+	if err := c.event(hostCLIEvent{Type: "terminal", Session: t.id}); err != nil {
 		return err
 	}
 	if len(sub.History) > 0 {

@@ -71,6 +71,8 @@ cage claude mcp --help                # 查看 Claude 的 MCP 子命令
 
 脚本可读取 Claude 的标准输出、标准错误和退出码。流式输出用 `-p --output-format stream-json --verbose`。遇到需要人工授权的状态时，脚本返回错误，提示写入标准错误。关闭本机交互终端后，仍在运行的会话可从工作台接回。如果希望终端断开时一并结束这次交互会话，可把 `--cage-close-on-disconnect` 写在 `cage claude` 后的第一个位置，例如 `cage claude --cage-close-on-disconnect -c`。终端关闭、断开连接或输入结束时，Cage 只结束这条命令启动的 Claude，同时运行的其他会话不受影响，已结束的会话和输出记录仍留在工作台。该选项不会传给 Claude；写在其他位置或 `--` 之后时，按 Claude 参数原样传递。`-p` 和管道调用本来就随连接结束。若要用 Claude 自带的 `--bg` 启动长期任务，请将长期需要的额外目录加入工作台的项目绑定。
 
+在 `cage claude` 的交互会话里可以直接粘贴本机截图：复制图片后按 `Ctrl+V`，终端占用该按键时改按 `Alt+V`。Cage 把图片保存到环境的附件目录，并在光标处插入路径。只有按下粘贴键时才读取本机剪贴板，剪贴板里没有图片时按键照常交给 Claude Code。图片上限为 20 MB、4000 万像素。Linux 主机需要安装 `wl-clipboard`（Wayland）或 `xclip`（X11）。传递失败的原因会在会话结束后显示。
+
 ### 后台服务与运行环境
 
 | 命令 | 用途 |

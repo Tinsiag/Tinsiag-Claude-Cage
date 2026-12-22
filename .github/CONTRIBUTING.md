@@ -66,6 +66,7 @@ Issue 按涉及的主机系统带有三个标签：`macOS 主机`、`Windows 主
 | 窗口位置与外观 | — | `desktop/Cage.swift` | `WindowLayout.cs`、`WindowChrome.cs` | `cage-desktop.c` |
 | 输入法与按键转发 | `ui/src/remote-input.js` | `desktop/NativeInput.swift`、`MacKeyboard.swift` | `desktop/windows/NativeInput.cs` | `desktop/linux/native-input.h` |
 | 剪贴板 | `internal/workbench/shared_clipboard.go` | `desktop/Cage.swift` | `desktop/windows/SharedClipboard.cs` | `cage-desktop.c` |
+| 主机终端粘贴图片 | `internal/workbench/host_cli_image.go` | `host_cli_image_unix.go`（osascript） | `host_cli_image_windows.go` | `host_cli_image_unix.go`（wl-paste、xclip） |
 | 应用更新 | `internal/appupdate`、`cmd/cage/update_native.go` | `desktop/Updates.swift`、`UpdateInstaller.swift` | `AppUpdater.cs`、`UpdateInstaller.cs`、`UpdateRecovery.cs` | `internal/appupdate/package_linux.go` |
 | 安装、卸载与打包 | — | `scripts/build-app.sh`、`package-macos.sh` | `packaging/windows/Cage.nsi`、`installation-files.ps1` | `scripts/build-linux.sh`、`package-linux.sh`、`packaging/linux` |
 | 终端 | `internal/workbench/terminal*.go` | `terminal_unix.go` | `terminal_windows.go`（ConPTY） | `terminal_unix.go` |

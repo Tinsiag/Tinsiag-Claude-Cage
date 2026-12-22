@@ -664,6 +664,7 @@ func cliExchange(ctx context.Context, controller *desktopclient.Controller, in h
 	}
 	var restore func()
 	var inputDone chan struct{}
+	var paste *cliImagePaste
 	defer func() {
 		cancel()
 		_ = ws.Close()
@@ -677,6 +678,10 @@ func cliExchange(ctx context.Context, controller *desktopclient.Controller, in h
 		}
 		if restore != nil {
 			restore()
+		}
+		if paste != nil && paste.err != nil {
+			// The program owned the screen when this happened.
+			fmt.Fprintln(stderr, "上次图片粘贴失败："+HostCLIDiagnostic(paste.err.Error()))
 		}
 	}()
 	// A raw console does not return to column 0 on LF.
@@ -764,9 +769,16 @@ func cliExchange(ctx context.Context, controller *desktopclient.Controller, in h
 			}
 			inputDone = make(chan struct{})
 			pipe := e.Type == "ready"
+			// Services that predate image pasting send no session.
+			if !pipe && filterOut && e.Session != "" {
+				paste = &cliImagePaste{enabled: display.bracketed.Load, clipboard: hostClipboardImage,
+					upload: func(ctx context.Context, img []byte) (string, error) {
+						return uploadCLIImage(ctx, controller, e.Session, img)
+					}}
+			}
 			go func() {
 				defer close(inputDone)
-				err := pumpCLIInput(ctx, stdin, func(data []byte) error {
+				send := func(data []byte) error {
 					if err := c.send(websocket.BinaryMessage, data); err != nil || !pipe {
 						return err
 					}
@@ -776,7 +788,12 @@ func cliExchange(ctx context.Context, controller *desktopclient.Controller, in h
 					case <-ctx.Done():
 						return ctx.Err()
 					}
-				})
+				}
+				forward := send
+				if paste != nil {
+					forward = func(data []byte) error { return paste.filter(ctx, data, send) }
+				}
+				err := pumpCLIInput(ctx, stdin, forward)
 				if ctx.Err() != nil {
 					return
 				}

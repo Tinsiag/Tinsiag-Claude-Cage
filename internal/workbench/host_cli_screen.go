@@ -3,7 +3,9 @@ package workbench
 import (
 	"bytes"
 	"encoding/base64"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
@@ -29,6 +31,8 @@ type cliScreen struct {
 	pending []byte
 	invalid bool
 	oscDrop bool
+	// bracketed follows the program's paste mode for the input goroutine.
+	bracketed atomic.Bool
 }
 
 const cliOSCLimit = 512
@@ -159,6 +163,9 @@ func (p *cliScreen) filter(chunk []byte, history bool) []byte {
 		case '[':
 			if b >= 0x40 && b <= 0x7e {
 				if !p.invalid && safeCLICSI(p.csi, b, history) {
+					if modes, private := strings.CutPrefix(string(p.csi), "?"); private && slices.Contains(strings.Split(modes, ";"), "2004") {
+						p.bracketed.Store(b == 'h')
+					}
 					out = append(out, 0x1b, '[')
 					out = append(out, p.csi...)
 					out = append(out, b)
