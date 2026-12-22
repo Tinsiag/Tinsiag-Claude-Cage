@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 
 // A bounded RFB display over real browser WebSockets. Playwright's WebSocket
 // replacement lacks the prototype properties checked by the shipped noVNC.
-export async function startDisplay(upstream, { frameInterval = 50, sharedClipboard = false, stallFirstHandshake = false, onCredentials, onUpload, onTabs, onFrameRequest } = {}) {
+export async function startDisplay(upstream, { frameInterval = 50, sharedClipboard = false, stallFirstHandshake = false, onCredentials, onUpload, onInput, onFrameRequest } = {}) {
   const stats = { connections: 0, closed: 0, frames: 0, wheelPresses: 0, clipboardConnections: 0, clipboardUpdates: [], keys: [] };
   const sockets = new Set();
   const viewerSockets = new Map();
@@ -27,19 +27,19 @@ export async function startDisplay(upstream, { frameInterval = 50, sharedClipboa
     proxy.on("error", () => { res.writeHead(502); res.end(); });
   });
   server.on("upgrade", (req, socket) => {
-    const shared = sharedClipboard && new URL(req.url,upstream).pathname === "/api/clipboard";
-    const terminal = sharedClipboard && /^\/api\/terminals\/[^/]+\/stream$/.test(new URL(req.url, upstream).pathname);
-    const tabs = onTabs && /^\/api\/desktop-instances\/([a-f0-9]{24})\/browser-tabs$/.exec(new URL(req.url, upstream).pathname);
-    if (!tabs && !shared && !terminal && !["/api/vnc", "/api/claude-desktop/vnc", "/api/desktop-instances/1234567890abcdef12345678/vnc", "/api/desktop-instances/1234567890abcdef12345679/vnc", "/api/desktop-instances/1234567890abcdef1234567a/vnc", "/api/desktop-apps/qa/editor/vnc"].includes(new URL(req.url, upstream).pathname)) { socket.destroy(); return; }
-    sockets.add(socket);
     const url = new URL(req.url, upstream);
+    const shared = sharedClipboard && url.pathname === "/api/clipboard";
+    const terminal = sharedClipboard && /^\/api\/terminals\/[^/]+\/stream$/.test(url.pathname);
+    const input = onInput && /^\/api\/desktop-instances\/([a-f0-9]{24})\/input$/.exec(url.pathname);
+    if (!input && !shared && !terminal && !["/api/vnc", "/api/claude-desktop/vnc", "/api/desktop-instances/1234567890abcdef12345678/vnc", "/api/desktop-instances/1234567890abcdef12345679/vnc", "/api/desktop-instances/1234567890abcdef1234567a/vnc", "/api/desktop-apps/qa/editor/vnc"].includes(url.pathname)) { socket.destroy(); return; }
+    sockets.add(socket);
     if (url.pathname.endsWith("/vnc")) {
       viewerSockets.set(url.pathname, socket);
       socket.on("close", () => {
         if (viewerSockets.get(url.pathname) === socket) viewerSockets.delete(url.pathname);
       });
     }
-    if (!tabs) stats.connections++;
+    if (!input) stats.connections++;
     const key = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${key}\r\n\r\n`);
     const send = (payload, opcode = 2) => {
@@ -52,7 +52,7 @@ export async function startDisplay(upstream, { frameInterval = 50, sharedClipboa
       if (header.length === 10) header.writeBigUInt64BE(BigInt(length), 2);
       socket.write(Buffer.concat([header, payload]));
     };
-    const tabCommand = tabs && onTabs(tabs[1], send);
+    const inputCommand = input && onInput(input[1], send);
     const sharedWrite = value => send(Buffer.from(JSON.stringify(value)),1);
     const terminalWrite = text => send(Buffer.from(text));
     if (terminal) terminalWriters.add(terminalWrite);
@@ -168,7 +168,7 @@ export async function startDisplay(upstream, { frameInterval = 50, sharedClipboa
         wire = wire.subarray(offset + maskBytes + length);
         if (opcode === 8) { send(payload, 8); socket.end(); return; }
         if (opcode === 9) send(payload, 10);
-        if (tabCommand && opcode === 2) tabCommand(payload);
+        if (inputCommand && (opcode === 1 || opcode === 2)) inputCommand(payload);
         else if (shared && opcode === 1) {
           const value = JSON.parse(payload.toString());
           stats.clipboardUpdates.push(value);
@@ -177,9 +177,9 @@ export async function startDisplay(upstream, { frameInterval = 50, sharedClipboa
       }
     });
     socket.on("error", () => {});
-    socket.on("close", () => { clearInterval(timer); displays.delete(resize); framebufferWriters.delete(sendPixelRect); clipboardWriters.delete(clipboard); sharedWriters.delete(sharedWrite); terminalWriters.delete(terminalWrite); sharedSockets.delete(socket); sockets.delete(socket); stats.closed++; });
+    socket.on("close", () => { clearInterval(timer); displays.delete(resize); framebufferWriters.delete(sendPixelRect); clipboardWriters.delete(clipboard); sharedWriters.delete(sharedWrite); terminalWriters.delete(terminalWrite); sharedSockets.delete(socket); sockets.delete(socket); if (!input) stats.closed++; });
     if (terminal) terminalWrite("Terminal clipboard ready\r\n$ ");
-    else if (!tabs && !shared && !(stallFirstHandshake && stats.connections === 1)) send(Buffer.from("RFB 003.008\n"));
+    else if (!input && !shared && !(stallFirstHandshake && stats.connections === 1)) send(Buffer.from("RFB 003.008\n"));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {

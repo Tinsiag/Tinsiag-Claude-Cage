@@ -50,7 +50,8 @@ func TestAccountDesktopResizeScriptReachesTheInstanceDisplay(t *testing.T) {
 	write(filepath.Join(bin, "sudo"), "#!/bin/sh\necho \"$*\" >> \"$CAGE_RESIZE_FIXTURE/sudo\"\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n", 0o700)
 	write(filepath.Join(bin, "xrandr"), "#!/bin/sh\necho \"$DISPLAY $XAUTHORITY $*\" >> \"$CAGE_RESIZE_FIXTURE/modes\"\n", 0o700)
 	write(filepath.Join(bin, "xsettingsd"), "#!/bin/sh\ntrap 'echo reload >> \"$CAGE_RESIZE_FIXTURE/reloads\"' HUP\nwhile :; do sleep 1 & wait $!; done\n", 0o700)
-	write(filepath.Join(root, "main-pid"), "4242\n", 0o600)
+	// Outside the Linux PID range, so the holder cannot share our namespaces.
+	write(filepath.Join(root, "main-pid"), "42424242\n", 0o600)
 	write(filepath.Join(run, "display"), "3\n", 0o600)
 	resize := func(scale string) (string, error) {
 		t.Helper()
@@ -80,8 +81,17 @@ func TestAccountDesktopResizeScriptReachesTheInstanceDisplay(t *testing.T) {
 	if modes := read(filepath.Join(root, "modes")); !strings.Contains(modes, ":3 "+run+"/Xauthority --output VNC-0 --mode mode-1000x800") {
 		t.Fatalf("size not applied on the instance display: %q", modes)
 	}
-	if entered := read(filepath.Join(root, "sudo")); !strings.HasPrefix(entered, "-n nsenter --target 4242 --mount --net --setuid ") {
+	if entered := read(filepath.Join(root, "sudo")); !strings.HasPrefix(entered, "-n nsenter --target 42424242 --mount --net --setuid ") {
 		t.Fatalf("mode commands did not enter the instance's namespaces: %q", entered)
+	}
+
+	// A rootless container cannot re-enter even its own namespaces. Its
+	// already reachable display must still receive the new window size.
+	write(filepath.Join(root, "main-pid"), strconv.Itoa(os.Getpid())+"\n", 0o600)
+	write(filepath.Join(bin, "sudo"), "#!/bin/sh\necho 'Operation not permitted' >&2\nexit 1\n", 0o700)
+	write(filepath.Join(root, "modes"), "", 0o600)
+	if output, err := resize(""); err != nil || !strings.Contains(read(filepath.Join(root, "modes")), ":3 "+run+"/Xauthority --output VNC-0 --mode mode-1000x800") {
+		t.Fatalf("shared display was not resized: %q %v", output, err)
 	}
 
 	manager := exec.Command(filepath.Join(bin, "xsettingsd"))

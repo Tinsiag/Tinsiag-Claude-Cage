@@ -3,7 +3,7 @@ title: 故障排查
 description: 从你看到的现象开始，检查原因、恢复使用，再收集足够的诊断信息。
 group: 设置与维护
 order: 11
-keywords: 错误 失败 白屏 断网 137 OOM 代理 账号 配对 SSH 损坏 超时 下载 日志 旧环境
+keywords: 错误 失败 白屏 断网 137 OOM 代理 账号 配对 SSH 损坏 超时 下载 日志 旧环境 邮件登录 magic link 出口 IP
 ---
 先核对当前主机、Cage 版本和报错原文。操作结果不确定时先读取最新状态，再决定重试。不要用清空个人目录、删除虚拟磁盘或重建账户作为常规排障手段。
 
@@ -118,9 +118,18 @@ keywords: 错误 失败 白屏 断网 137 OOM 代理 账号 配对 SSH 损坏 �
 | --- | --- |
 | 人机验证框空白或加载报错 | 记下错误码。Cloudflare Turnstile 的 `200500` 表示验证组件未能加载，可检查浏览器或网络过滤日志中是否有对 `challenges.cloudflare.com` 的拦截记录。[Turnstile 错误码](https://developers.cloudflare.com/turnstile/troubleshooting/client-side-errors/error-codes/) |
 | 手动完成验证后又回到验证框 | 保持同一网络出口，在另一款受支持的最新版浏览器中打开站点登录首页作对照。若只有一个浏览器出现循环，检查它的 JavaScript 设置、扩展和缓存；若两边都循环，记录发生时间、浏览器版本和错误码，联系站点支持。[Cloudflare 验证排障](https://developers.cloudflare.com/cloudflare-challenges/troubleshooting/challenge-solve-issues/) |
+| 点击邮件中的登录链接后，Claude 提示“Couldn’t complete sign-in” | 保留原浏览器和 Cookie，先[核对网络出口](#点击邮件链接后无法登录)。 |
 | 已返回 Claude 页面，随后出现地区或账号停用提示 | 保留 Claude 页面上的原始提示和出现时间，向 Claude 官方支持核实地区或账号状态。 |
 
 Cloudflare 验证页的 Ray ID 可帮助站点支持定位请求。公开 Issue 和截图中请遮盖完整 Ray ID，仅在联系站点官方支持时提供。
+
+### 点击邮件链接后无法登录
+
+即使 Cage 显示“外网已放行”、节点延迟正常，**出口 IP 的质量仍可能影响 Claude 登录**。一次实测中，同一账号在原出口多次登录失败，更换出口后登录成功。测试时浏览器配置也有变化，单凭这条报错无法确定服务端拒绝登录的原因。
+
+1. 在“设置 → 网络与代理”点击“验证出口”，核对实际公网 IP 是否符合预期。使用[链式代理](network.md#通过中转连接住宅出口)时，重点核对最终出口，仅更换中转节点可能不会改变公网 IP。
+2. 如需对比另一条可用网络，先确认出口已变化。保持账号、浏览器和 Cookie 不变，重新请求登录邮件，在同一账号浏览器中打开最新链接。从请求邮件到完成登录，请使用同一出口。
+3. 如果仍然失败，记录报错原文和发生时间，联系 Claude 官方支持。反馈时请隐去登录链接、验证码、Cookie 和代理凭据。
 
 ## 浏览器、Desktop 或文件上传异常
 

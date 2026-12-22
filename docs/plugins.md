@@ -358,6 +358,13 @@ Cage 界面会按当前软件界面语言自动展示插件的名称与说明（
 | `ui/notify` | `{"message","tone"?:"info"或"error"}` | `{}`。不超过 500 个字符 |
 | `ui/setState` | `{"state":<任意 JSON>}` | `{}`。序列化后不超过 64 KiB，超过时返回 -32002。下次 `ui/initialize` 时在 `state` 里取回。状态保存在当前窗口，不跨设备同步 |
 | `ui/resize` | `{"width"?,"height"?}` | 调整 `floating` 浮窗的宽高（宽度钳位到 `220`–`720`，高度钳位到 `80`–`720`，并返回生效的尺寸）；非浮窗视图仅校验并返回钳位值 |
+| `ui/configureNetwork` | `{"exitNodeID"?:"已导入的节点 ID"}` | 在当前插件页显示工作台网络配置界面。默认沿用当前中转；单节点线路没有中转。提供 `exitNodeID` 时固定使用该出口。用户应用配置并通过联网检查后可继续，返回 `{"configured":true}`；返回预览或关闭页面时为 `false`。不接受节点凭据 |
+
+支持网络配置入口的工作台会在 `ui/initialize` 结果中返回 `capabilities.configureNetwork: true`。插件应先检查此能力。网络配置与账号数据导入分开处理：应用网络会影响当前环境的所有账号，返回预览不会撤销已应用的配置。插件在继续写入账号数据前仍应核实当前出口和联网状态。
+
+环境包的登录数据按应用分别恢复。Claude Code 的 `claudeAiOauth` 写入目标账号的独立配置目录，登录身份由官方 CLI 检查；账号的默认目录及其他账号保持原样。Claude Desktop 的应用登录存储、Cookie 和可迁移密钥放入目标账号的私有目录。首次打开 Desktop 时，在该账号已解锁的密钥环中恢复密钥，通过应用的本地调试管道设置 Cookie，正常退出保存后再以普通模式启动。不会开放调试端口。
+
+Desktop 的可迁移密钥支持带 `label`、字符串映射 `attributes`、`secretBase64` 和 `contentType` 的 Secret Service 记录，也支持带 `service`、`account` 和 `secret` 的密码记录。Cookie 使用环境包的 `portableDesktopState.cookies`；应用存储使用 `.config/Claude/` 下的登录相关文件。缺少授权、授权数据已写入、等待首次启动恢复和恢复失败必须分别显示。保存授权数据不代表上游已确认其有效；包内没有提供的授权不能从浏览器登录状态推断。
 
 `theme.tokens` 是工作台当前主题的颜色，名称为 `paper`、`ink`、`strong`、`muted`、`line`、`chrome`、`hover`、`selected`、`accent`、`link`、`focus`、`input`、`button`、`button-ink`、`success`、`danger`。值是 CSS 颜色，主题未定义的名称不会出现。
 

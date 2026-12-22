@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SESSION_PREVIEW_LIMIT, TERMINAL_LIMIT, endedTerminalTargets, liveTerminalCount, previewSessionRows, projectSessionRows, runningTerminalTargets, sessionKey, terminalCounts, terminalResultMatches, unassignedTerminalTabs } from "./session-order.mjs";
+import { SESSION_PREVIEW_LIMIT, TERMINAL_LIMIT, endedTerminalTargets, liveTerminalCount, previewSessionRows, projectSessionRows, runningTerminalTargets, sessionKey, terminalCounts, terminalResultMatches, groupProjectSessions } from "./session-order.mjs";
 
 const sessions = [
   { id: "one", title: "第一段", pinned: true },
@@ -154,9 +154,10 @@ test("terminals outside every project folder stay reachable", () => {
     { id: "page", kind: "web", workspace: "/p/gone" },
   ];
   const groups = [{ workspace: "/p/one", folders: ["/p/one", "/p/extra"] }];
-  assert.deepEqual(unassignedTerminalTabs(tabs, ["/p/one"], groups).map(tab => tab.id), ["terminal:removed"]);
-  assert.deepEqual(unassignedTerminalTabs(tabs, []).map(tab => tab.id), ["terminal:in", "terminal:grouped", "terminal:removed"]);
-  const rows = projectSessionRows(unassignedTerminalTabs(tabs, ["/p/one"], groups), [], {}, undefined, new Map());
+  const { otherTerminals } = groupProjectSessions(["/p/one"], groups, tabs, []);
+  assert.deepEqual(otherTerminals.map(tab => tab.id), ["terminal:removed"]);
+  assert.deepEqual(groupProjectSessions([], [], tabs, []).otherTerminals.map(tab => tab.id), ["terminal:in", "terminal:grouped", "terminal:removed"]);
+  const rows = projectSessionRows(otherTerminals, [], {}, undefined, new Map());
   assert.deepEqual(rows.map(row => row.id), ["terminal:removed"], "an ended conversation terminal is listed as itself, not as history");
 });
 test("history and live terminal rows both show the session worktree", () => {
@@ -178,4 +179,24 @@ test("a paused terminal and its history row stay selectable from the sidebar", (
     assert.equal(row.sessionPaused, true);
     assert.equal(row.sessionRunningElsewhere, false);
   }
+});
+
+test("multi-folder projects preserve catalog order, shared folders, pins and manual order", () => {
+  const catalog = [
+    { id: "b1", workspace: "/b" }, { id: "a1", workspace: "/a", pinned: true },
+    { id: "outside", workspace: "/other" }, { id: "b2", workspace: "/b", active: true },
+  ];
+  const groups = [{ workspace: "/a", folders: ["/a", "/b", "/a"] }];
+  const live = { kind: "terminal", id: "terminal:live", workspace: "/b", cli_session_id: "b2" };
+  const { byProject } = groupProjectSessions(["/a", "/b"], groups, [live], catalog);
+  const a = byProject.get("/a"), b = byProject.get("/b");
+  assert.deepEqual(a.sessions.map(s => s.id), ["b1", "a1", "b2"]);
+  assert.deepEqual(b.sessions.map(s => s.id), ["b1", "b2"]);
+  assert.deepEqual(a.tabs, [live]);
+  assert.deepEqual(b.tabs, [live]);
+  const baseline = new Map();
+  const expected = projectSessionRows([live], catalog.filter(s => s.workspace !== "/other"), {}, undefined, new Map());
+  assert.deepEqual(projectSessionRows(a.tabs, a.sessions, {}, undefined, baseline), expected);
+  const manual = ["session:a1", "session:b2", "session:b1"];
+  assert.deepEqual(keys(projectSessionRows(a.tabs, a.sessions, {}, manual, baseline)), manual);
 });

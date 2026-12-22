@@ -34,7 +34,6 @@ test("client preference writes use the window's remote instance and preserve ori
   state.setItem("cage-sidebar-collapsed:remote:server-two", "false");
   const values = {
     "cage-sidebar-collapsed": "true",
-    "cage-browser-tab-layout": '"vertical"',
     "cage-keyboard": "native",
     "cage.audio": '{"muted":false,"volume":0.25}',
     "cage-desktop-zoom": "1.25",
@@ -44,13 +43,12 @@ test("client preference writes use the window's remote instance and preserve ori
   assert.equal(result.reload_required, true);
   assert.equal(state.getItem("cage-sidebar-collapsed:remote:server-one"), "true");
   assert.equal(state.getItem("cage-sidebar-collapsed:remote:server-two"), "false");
-  assert.equal(state.getItem("cage-browser-tab-layout:remote:server-one"), '"vertical"');
   assert.equal(state.getItem("cage.audio"), values["cage.audio"]);
   assert.deepEqual(result.values["cage-keyboard"], "native");
   assert.ok(!JSON.stringify(result).includes("keep-private"));
   assert.ok(!JSON.stringify(result).includes("unrelated-token"));
   assert.equal(result.storage_keys["cage-keyboard"], "cage-keyboard:remote:server-one");
-  assert.ok(agentClientPreferences.length >= 8);
+  assert.ok(!agentClientPreferences.some(item => item.key === "cage-browser-tab-layout"));
 });
 
 test("invalid or server-owned preference patches do not change any earlier field", () => {
@@ -60,7 +58,7 @@ test("invalid or server-owned preference patches do not change any earlier field
     { "cage-sidebar-collapsed": "true", "cage.audio": '{"volume":5,"muted":false}' },
     { "cage-appearance": "{}" },
     { "cage-tab-layout": '{"project":{"order":{}}}' },
-    { "cage-browser-tab-layout": "vertical" },
+    { "cage-browser-tab-layout": '"vertical"' },
   ]) assert.throws(() => clientPreferences({ operation: "set", values }, context, state));
   assert.equal(state.values.size, 0);
   assert.throws(() => clientPreferences({ operation: "set", values: { "cage-keyboard": "mac" } }, { mode: "local" }, state), /settings.keyboard/);

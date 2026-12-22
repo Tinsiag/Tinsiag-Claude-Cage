@@ -861,6 +861,81 @@ test("releasing native input cancels the active composition before its late end 
   }
 });
 
+test("rapid key releases share a final caret reading without delaying the keys", async () => {
+  const clock = fakeClock();
+  let readings = 0, x = 10;
+  const f = fixture(false, true, {
+    ...clock,
+    surface: { width: 640, height: 480, getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 480 }) },
+    caretRect: async () => {
+      readings++;
+      return { available: true, rect: [x, 20, 1, 24] };
+    },
+  });
+  try {
+    f.rfb.focus();
+    await clock.advance(0);
+    for (let i = 0; i < 8; i++) {
+      assert.equal(f.key("keydown", "Backspace", "Backspace").cancelBubble, false);
+      assert.equal(f.key("keyup", "Backspace", "Backspace").cancelBubble, false);
+      x += 10;
+      await clock.advance(10);
+    }
+    await clock.advance(35);
+    assert.equal(f.target.style.left, "90px");
+    assert.equal(readings, 2, "one initial reading and one after the burst");
+    f.key("keyup", "a", "KeyA");
+    f.controller.deactivate();
+    await clock.advance(35);
+    assert.equal(readings, 2, "leaving a pane cancels its pending key probe");
+  } finally { f.controller.dispose(); }
+});
+
+test("stationary native candidates keep tracking field, position, scale and focus changes", async () => {
+  const clock = fakeClock();
+  let x = 16, available = true, field = "a", readings = 0;
+  const calls = [];
+  const f = fixture(true, true, {
+    ...clock,
+    surface: { width: 640, height: 480, getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 480 }) },
+    caretRect: async () => {
+      readings++;
+      return { available, rect: [x, 20, 1, 24], context: field.repeat(32) };
+    },
+    native: async (action, request) => {
+      if (action === "remoteInput") calls.push(request);
+      return true;
+    },
+  });
+  try {
+    f.win.chrome = { webview: {} };
+    f.win.cageNativeIMEAvailable = true;
+    f.win.devicePixelRatio = 1;
+    f.rfb.focus();
+    await clock.advance(2000);
+    assert.equal(readings, 9, "the input context is still read on schedule");
+    assert.equal(calls.length, 1, "no repeated native moves at an unchanged caret");
+    x = 70;
+    await clock.advance(caretPollFast);
+    assert.equal(calls.at(-1).x, 70);
+    field = "b";
+    await clock.advance(caretPollFast);
+    f.win.devicePixelRatio = 2;
+    await clock.advance(caretPollFast);
+    f.win.dispatchEvent(new Event("resize"));
+    await clock.advance(caretPollFast);
+    assert.deepEqual(calls.map(c => c.operation), ["activate", "caret", "caret", "caret", "caret"]);
+    f.key("keydown", "ArrowRight", "ArrowRight"); // Resume the fast poll after the quiet interval.
+    available = false;
+    await clock.advance(caretPollFast);
+    assert.equal(calls.at(-1).operation, "deactivate");
+    available = true;
+    await clock.advance(caretPollFast);
+    assert.equal(calls.at(-1).operation, "activate");
+    assert.notEqual(calls.at(-1).owner, calls[0].owner);
+  } finally { f.controller.dispose(); }
+});
+
 test("caret readings back off while the viewer is quiet and resume with input", async () => {
   const clock = fakeClock();
   let readings = 0;
@@ -916,10 +991,15 @@ for (const interruption of ["none", "pointer", "keyboard", "workbench", "window"
     try {
       await clock.advance(0);
       assert.equal(activationCount, 1);
+      // The periodic poll discovers a blur. A key-up probe already scheduled
+      // for the same field can finish before the native focus reply (#1830).
+      await clock.advance(caretPollFast - 20);
+      f.key("keyup", "Backspace", "Backspace");
       available = false;
-      await clock.advance(250);
+      await clock.advance(20);
       // WebView2 selected a workbench button while returning from the native edit control.
       f.doc.activeElement = f.local;
+      await clock.advance(35);
       if (interruption === "pointer") f.doc.dispatchEvent(new Event("pointerdown"));
       if (interruption === "keyboard") f.key("keydown", "Tab", "Tab");
       if (interruption === "workbench") f.win.dispatchEvent(new Event("cage-input-interrupted"));

@@ -44,6 +44,7 @@ export function useWorkspaceLayout({ tabs, scope, tabsScope, ready }) {
   // persisted tree: a different window may have a newer terminal catalog.
   const terminalGroups = useMemo(()=>reconcileSplits(rawGroups,available),[rawGroups,available]);
   const ownership = useRef(null);
+  const verifyMissingPanes = useRef(null);
   if (ownership.current?.scope !== scope) ownership.current = { scope, saving:false, known:null };
   const visit = ownership.current;
   visit.tabsScope = tabsScope;
@@ -92,30 +93,31 @@ export function useWorkspaceLayout({ tabs, scope, tabsScope, ready }) {
   }, [snapshotReady, restored, scope, groupsKey, reload]);
 
   useEffect(() => {
+    verifyMissingPanes.current = null;
     if (!canEdit || ownership.current !== visit) return;
-    const previousIDs = visit.known;
-    if (!previousIDs) {
-      visit.known = new Set(available);
-      return;
-    }
-    // The first hydrated tree may name panes this window has not seen yet.
-    // Give them one catalog cycle before treating them as closed, so a peer
-    // window's newer write is not deleted during recovery.
-    if (restored && !visit.hydrated) {
-      visit.hydrated = true;
-      visit.known = new Set([...previousIDs, ...storedPaneIDs(rawGroups)]);
-      return;
-    }
+    // Panes seen locally can be retired immediately when closed.
+    const closed = new Set([...(visit.known || [])].filter(id => !available.has(id)));
     visit.known = available;
-    // Only remove IDs that disappeared from a catalog owned by this visit.
-    // Merely not knowing a pane yet is not evidence it was closed.
-    const closed = new Set([...previousIDs].filter(id=>!available.has(id)));
-    if (closed.size) setTerminalGroups(previous=>removeTerminalPanes(previous,closed),true);
-    if (canReconcile) {
-      const next = reconcileTerminalLayout(rawGroups,available,layout);
-      if (next.neighbor) setLayout(previous => previous.active === active ? { active: next.neighbor } : previous);
-    }
-  }, [available, rawGroups, layout, active, canEdit, canReconcile, restored, setTerminalGroups, visit]);
+    if (closed.size) setTerminalGroups(previous => removeTerminalPanes(previous, closed), true);
+    if (!restored) return;
+
+    // A peer can save a split while our terminal request is in flight. Capture
+    // unknown panes at request start, never when processing its response.
+    const missing = [...storedPaneIDs(rawGroups)].filter(id => !available.has(id) && !closed.has(id));
+    if (!missing.length) return;
+    verifyMissingPanes.current = (receivedScope, tabs) => {
+      if (receivedScope !== scope || ownership.current !== visit) return;
+      const present = terminalPaneIDs(tabs);
+      const absent = new Set(missing.filter(id => !present.has(id)));
+      if (absent.size) setTerminalGroups(previous => removeTerminalPanes(previous, absent));
+    };
+  }, [available, rawGroups, canEdit, restored, scope, setTerminalGroups, visit]);
+
+  useEffect(() => {
+    if (!canReconcile || ownership.current !== visit) return;
+    const next = reconcileTerminalLayout(rawGroups,available,layout);
+    if (next.neighbor) setLayout(previous => previous.active === active ? { active: next.neighbor } : previous);
+  }, [available, rawGroups, layout, active, canReconcile, visit]);
 
   useEffect(() => {
     const batch = terminalState.pending;
@@ -143,6 +145,6 @@ export function useWorkspaceLayout({ tabs, scope, tabsScope, ready }) {
   }, [canPersist, scope, groupsKey, terminalState.pending, visit]);
 
   return { layout, active, setLayout, setActive, layoutRef, activeRef, terminalGroups,
-    setTerminalGroups, terminalGroupsRef, rememberActive, canEditTerminalLayout: canEdit,
+    setTerminalGroups, terminalGroupsRef, rememberActive, verifyMissingPanes, canEditTerminalLayout: canEdit,
     layoutStorageError:terminalState.scope===scope && terminalState.storageError, retryLayoutStorage:reload };
 }

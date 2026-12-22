@@ -144,6 +144,8 @@ export const backendMessageKeys = [
   "UDP 出站约束",
   "IPv6 出站约束",
   "出口符合已保存规则",
+  "检测出口超出允许的国家或地区",
+  "同一出口 IP 的定位结果不同（设置检测 {0}，联网检查 {1}）",
   "第三方 IP 信誉",
   "地区语言建议",
   // Proxy diagnostics summary.
@@ -488,6 +490,12 @@ export function localizeBackendMessage(message, localize = translate) {
   if (!trimmed) return message;
   const direct = localize(trimmed);
   if (direct !== trimmed) return direct;
+
+  const disagreement = trimmed.match(/^(.+?)。同一出口 IP 的定位结果不同（设置检测 (.+?)，联网检查 (.+)）$/);
+  if (disagreement) {
+    const detail = translateTemplate(localize, "同一出口 IP 的定位结果不同（设置检测 {0}，联网检查 {1}）", disagreement[2], disagreement[3]);
+    return detail ? [localize(disagreement[1]), detail].join(" · ") : trimmed;
+  }
 
   let egress;
   if ((egress = trimmed.match(/^所选出口网卡（(.+)）不存在，外网保持关闭。请在设置中重新选择或改回自动；Cage 不会改用其他网卡$/))) {

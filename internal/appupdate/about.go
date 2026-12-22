@@ -18,14 +18,15 @@ const repositoryAPI = "https://api.github.com/repos/" + repository
 
 // CheckItem keeps independent failures visible without discarding other results.
 type CheckItem struct {
-	Status     string `json:"status"`
-	Version    string `json:"version,omitempty"`
-	Commit     string `json:"commit,omitempty"`
-	Prerelease bool   `json:"prerelease,omitempty"`
-	AheadBy    int    `json:"aheadBy,omitempty"`
-	BehindBy   int    `json:"behindBy,omitempty"`
-	Error      string `json:"error,omitempty"`
-	RetryAt    string `json:"retryAt,omitempty"`
+	Status        string `json:"status"`
+	Version       string `json:"version,omitempty"`
+	Commit        string `json:"commit,omitempty"`
+	Prerelease    bool   `json:"prerelease,omitempty"`
+	AheadBy       int    `json:"aheadBy,omitempty"`
+	BehindBy      int    `json:"behindBy,omitempty"`
+	Error         string `json:"error,omitempty"`
+	RetryAt       string `json:"retryAt,omitempty"`
+	LastSuccessAt string `json:"lastSuccessAt,omitempty"`
 }
 
 type AboutCheck struct {
@@ -35,26 +36,103 @@ type AboutCheck struct {
 	CheckedAt string        `json:"checkedAt"`
 }
 
-// CheckAbout only reads metadata. It never downloads, installs, or changes the
-// native updater's stable/prerelease channel.
-func (u Updater) CheckAbout(ctx context.Context, configPath string) AboutCheck {
-	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
-	defer cancel()
-	b := version.CurrentBuild()
-	client := u.updateClient(configPath)
-	defer client.CloseIdleConnections()
-	return checkAbout(ctx, client, b)
+// AboutChecks belongs to one local desktop listener. All its windows use the
+// same build and update configuration, even when viewing different computers.
+// It never supplies candidates, URLs or digests to the installation path.
+type AboutChecks struct {
+	mu      sync.Mutex
+	pending *aboutRequest
+	last    AboutCheck
 }
 
-func checkAbout(ctx context.Context, client *http.Client, b version.Build) AboutCheck {
-	result := AboutCheck{Build: b}
+type aboutRequest struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	result  AboutCheck
+}
+
+func (c *AboutChecks) Check(ctx context.Context, u Updater, configPath string) AboutCheck {
+	return c.check(ctx, u.updateClient(configPath), version.CurrentBuild())
+}
+
+func (c *AboutChecks) check(ctx context.Context, client *http.Client, b version.Build) AboutCheck {
+	if err := ctx.Err(); err != nil {
+		item := checkFailure(err)
+		return AboutCheck{Build: b, Source: item, Release: item}
+	}
+	c.mu.Lock()
+	previous := c.last
+	// All endpoints use GitHub's shared quota. Keep the original sample time,
+	// but do not claim an earlier partial success is still current.
+	if at := previous.retryAfter(); time.Now().Before(at) {
+		c.mu.Unlock()
+		item := checkFailure(&retryError{at: at})
+		return aboutResult(b, item, item, previous.CheckedAt, previous)
+	}
+	call := c.pending
+	if call == nil {
+		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 75*time.Second)
+		call = &aboutRequest{done: make(chan struct{}), cancel: cancel}
+		c.pending = call
+		go func() {
+			defer cancel()
+			call.result = checkAbout(shared, client, b, previous)
+			client.CloseIdleConnections()
+			c.mu.Lock()
+			if c.pending == call {
+				c.last, c.pending = call.result, nil
+			}
+			close(call.done)
+			c.mu.Unlock()
+		}()
+	}
+	call.waiters++
+	c.mu.Unlock()
+
+	select {
+	case <-call.done:
+		return call.result
+	case <-ctx.Done():
+		c.mu.Lock()
+		call.waiters--
+		if call.waiters == 0 && c.pending == call {
+			c.pending = nil
+			call.cancel()
+		}
+		c.mu.Unlock()
+		item := checkFailure(ctx.Err())
+		return AboutCheck{Build: b, Source: item, Release: item}
+	}
+}
+
+func (a AboutCheck) retryAfter() time.Time {
+	source, _ := time.Parse(time.RFC3339, a.Source.RetryAt)
+	release, _ := time.Parse(time.RFC3339, a.Release.RetryAt)
+	if source.After(release) {
+		return source
+	}
+	return release
+}
+
+func aboutResult(b version.Build, source, release CheckItem, at string, previous AboutCheck) AboutCheck {
+	source.LastSuccessAt, release.LastSuccessAt = previous.Source.LastSuccessAt, previous.Release.LastSuccessAt
+	if source.Status != "failed" {
+		source.LastSuccessAt = at
+	}
+	if release.Status != "failed" {
+		release.LastSuccessAt = at
+	}
+	return AboutCheck{Build: b, Source: source, Release: release, CheckedAt: at}
+}
+
+func checkAbout(ctx context.Context, client *http.Client, b version.Build, previous AboutCheck) AboutCheck {
+	var source, release CheckItem
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); result.Source = checkSource(ctx, client, b.Commit) }()
-	go func() { defer wg.Done(); result.Release = checkPublishedRelease(ctx, client, b.Version) }()
+	wg.Go(func() { source = checkSource(ctx, client, b.Commit, previous) })
+	wg.Go(func() { release = checkPublishedRelease(ctx, client, b.Version) })
 	wg.Wait()
-	result.CheckedAt = time.Now().UTC().Format(time.RFC3339)
-	return result
+	return aboutResult(b, source, release, time.Now().UTC().Format(time.RFC3339), previous)
 }
 
 func checkFailure(err error) CheckItem {
@@ -85,7 +163,7 @@ func validCommit(s string) bool {
 	return len(s) == 40 && strings.Trim(s, "0123456789abcdef") == ""
 }
 
-func checkSource(ctx context.Context, client *http.Client, current string) CheckItem {
+func checkSource(ctx context.Context, client *http.Client, current string, previous AboutCheck) CheckItem {
 	var latest struct {
 		SHA string `json:"sha"`
 	}
@@ -102,6 +180,11 @@ func checkSource(ctx context.Context, client *http.Client, current string) Check
 	if current == latest.SHA {
 		item.Status = "current"
 		return item
+	}
+	// A comparison between two exact commits cannot change. Resolve main
+	// every time and never reuse a failed comparison or a different base.
+	if previous.Build.Commit == current && previous.Source.Commit == latest.SHA && previous.Source.Status != "failed" {
+		return previous.Source
 	}
 	var comparison struct {
 		Status string `json:"status"`

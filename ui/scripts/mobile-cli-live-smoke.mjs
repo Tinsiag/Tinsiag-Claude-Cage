@@ -56,7 +56,8 @@ try {
     else await route.continue();
   });
   await approve.click();
-  await page.getByRole("alert").getByRole("button", {name:"重新读取"}).waitFor();
+  await page.getByRole("status").filter({hasText:"正在自动重连"}).waitFor();
+  assert.equal(await approve.isDisabled(), true);
   await page.unroute(sessionRequests);
   await page.getByText("主机仍在等待这次审批。请核对参数后再次选择。", {exact:true}).waitFor();
   await assert.rejects(readFile(process.env.CAGE_TEST_MOBILE_MARKER), {code:"ENOENT"});

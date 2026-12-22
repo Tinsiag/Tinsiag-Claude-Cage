@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -60,16 +61,35 @@ func (s *Server) accountNetworksSupported() bool { return false }
 func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 	id, action := r.PathValue("id"), r.PathValue("action")
 	browser := action == "browser" || action == "browser-new" || action == "browser-claude" || action == "browser-resume"
-	if !validClaudeID(id) || !(r.Method == "GET" && (action == "browser-tabs" || action == "vnc" || action == "vnc-credentials" || action == "clipboard" || action == "input") || r.Method == "POST" && (action == "start" || action == "stop" || action == "resize" || browser)) {
+	if !validClaudeID(id) || !(r.Method == "GET" && (action == "vnc" || action == "vnc-credentials" || action == "clipboard" || action == "input") || r.Method == "POST" && (action == "start" || action == "stop" || action == "resize" || browser)) {
 		http.NotFound(w, r)
 		return
 	}
+	var page string
 	var size displaySize
 	var scale string
 	if action == "resize" {
 		var ok bool
 		if size, scale, ok = readDisplaySize(w, r); !ok {
 			return
+		}
+	} else if action == "browser-new" {
+		var input struct {
+			URL string `json:"url"`
+		}
+		if !readJSON(w, r, &input) {
+			return
+		}
+		if input.URL != "" {
+			var err error
+			if page, err = validateBrowserHome(input.URL); err != nil {
+				requestError(w, err)
+				return
+			}
+		} else {
+			s.mu.Lock()
+			page = browserHomeURL(s.preferences)
+			s.mu.Unlock()
 		}
 	} else if r.Method == "POST" {
 		var input struct{}
@@ -102,14 +122,6 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 	}
 	run := "/run/desktop-" + id
 	switch action {
-	case "browser-tabs":
-		owner := list.displayOwner(id)
-		if owner == nil || !owner.hasBrowser() || owner.BrowserInstanceID != id {
-			http.NotFound(w, r)
-			return
-		}
-		s.streamDesktopSocket(w, r, run+"/tabs.sock")
-		return
 	case "input":
 		// The private HOME is chosen from the authorized instance, never from
 		// input text. Its IBus socket is outside the service's private /tmp.
@@ -139,7 +151,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		// A session with a settings manager renders at the density its viewer
 		// names. One started by an earlier version keeps 96 DPI: its viewer
 		// sizes the display in CSS pixels.
-		b, err := s.guestQuick(ctx, "systemctl is-active --quiet desktop-"+id+".service && cat "+run+`/password && `+cage.NativeInputProbe(`$HOME/.local/share/desktop-profiles/`+id+`/home`)+` && if test -f `+run+`/xsettings.pid; then printf ' %s' "$(cat `+run+`/base-display-scale 2>/dev/null)"; fi; if test -S `+run+`/tabs.sock; then printf " tabs"; if test -f `+run+`/fine-wheel; then printf " fine"; fi; fi`)
+		b, err := s.guestQuick(ctx, "systemctl is-active --quiet desktop-"+id+".service && cat "+run+`/password && `+cage.NativeInputProbe(`$HOME/.local/share/desktop-profiles/`+id+`/home`)+` && if test -f `+run+`/xsettings.pid; then printf ' %s' "$(cat `+run+`/base-display-scale 2>/dev/null)"; fi; if test -f `+run+`/fine-wheel; then printf " fine"; fi`)
 		reply, ok := accountDesktopCredentials(b)
 		if err != nil || !ok {
 			http.Error(w, "此 Desktop 尚未启动", 409)
@@ -218,11 +230,8 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			if owner.BrowserRemoved || owner.BrowserInstanceID != id {
 				return errors.New("此账号没有独立浏览器配置")
 			}
-			page := ""
 			if action == "browser-claude" {
 				page = accountBrowserClaudePage
-			} else if action == "browser-new" {
-				page = "about:newtab"
 			}
 			return s.openAccountBrowserPage(ctx, owner, browserLink{URL: page})
 		}
@@ -235,12 +244,10 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 // configured density.
 func accountDesktopCredentials(b []byte) (map[string]any, bool) {
 	divisor := 0
-	if bytes.HasSuffix(b, []byte(" tabs fine")) {
+	if bytes.HasSuffix(b, []byte(" fine")) {
 		divisor = cage.BrowserWheelDivisor
 		b = bytes.TrimSuffix(b, []byte(" fine"))
 	}
-	hasTabs := bytes.HasSuffix(b, []byte(" tabs"))
-	b = bytes.TrimSuffix(b, []byte(" tabs"))
 	if len(b) < 9 || (b[8] != '0' && b[8] != '1') || len(b) > 9 && b[9] != ' ' {
 		return nil, false
 	}
@@ -251,20 +258,29 @@ func accountDesktopCredentials(b []byte) (map[string]any, bool) {
 			density = 1.5
 		}
 	}
-	return map[string]any{"browser_tabs": hasTabs, "browser_wheel_divisor": divisor, "password": string(b[:8]), "native_input": b[8] == '1', "display_scale": density, "dynamic_scale": dynamic}, true
+	return map[string]any{"browser_wheel_divisor": divisor, "password": string(b[:8]), "native_input": b[8] == '1', "display_scale": density, "dynamic_scale": dynamic}, true
 }
 
-// The instance's X display is in its private /tmp and, with a dedicated
-// network, in its own network namespace: the mode commands run in both, as
-// the workspace user. id is a validated instance ID.
+// A rootless container may not be able to re-enter its own namespaces.
+// With PrivateTmp the abstract X socket is still reachable on a shared
+// network. Never infer reachability from a display number across networks.
 func accountDesktopResizeScript(id string, wid, hei int, scale string) string {
 	run := "/run/desktop-" + id
 	prelude := `pid=$(systemctl show --property=MainPID --value desktop-` + id + `.service)
 test "${pid:-0}" -gt 1
 display=$(cat ` + run + `/display)
 case $display in ''|*[!0-9]*) exit 1 ;; esac
+on_display() {
+  if test "/proc/$pid/ns/net" -ef /proc/self/ns/net &&
+     { test "/proc/$pid/ns/mnt" -ef /proc/self/ns/mnt ||
+       grep -q " @/tmp/[.]X11-unix/X$display$" /proc/net/unix 2>/dev/null; }; then
+    "$@"
+  else
+    sudo -n nsenter --target "$pid" --mount --net --setuid "$(id -u)" --setgid "$(id -g)" -- "$@"
+  fi
+}
 `
-	enter := `sudo -n nsenter --target "$pid" --mount --net --setuid "$(id -u)" --setgid "$(id -g)" -- /usr/bin/env DISPLAY=":$display" XAUTHORITY=` + run + `/Xauthority /bin/bash -se`
+	enter := `on_display /usr/bin/env DISPLAY=":$display" XAUTHORITY=` + run + `/Xauthority /bin/bash -se`
 	return displayResizeScript(run, prelude, "", enter, wid, hei, scale)
 }
 
@@ -287,6 +303,27 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 		}
 		defer clear(key)
 		support := cage.DesktopFileSupportScript() + cage.AccountBrowserSupportScript()
+		if action != "browser" {
+			support += cage.DesktopAuthorizationImportScript()
+		}
+		if validClaudeID(instance) {
+			s.mu.Lock()
+			prefs := s.preferences
+			s.mu.Unlock()
+			engine := "firefox"
+			if prefs.BrowserEngine == "chrome" && s.chromeAvailable(parent) {
+				engine = "chrome"
+			}
+			// Settings travel on stdin, separately from the keyring secret. Active
+			// sessions keep their current browser until the user closes them.
+			data, _ := json.Marshal(map[string]string{"engine": engine, "home": browserHomeURL(prefs)})
+			support += `umask 077
+dir="$HOME/.local/share/desktop-profiles/` + instance + `"
+mkdir -p "$dir"
+printf '%s\n' ` + shellescape.Quote(string(data)) + ` > "$dir/browser.json.new"
+mv -f "$dir/browser.json.new" "$dir/browser.json"
+`
+		}
 		if err = s.runDesktopScript("set -euo pipefail\n"+support, 20*time.Second); err != nil {
 			return err
 		}
@@ -326,7 +363,7 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 		}
 		msg := "Desktop 操作失败，请确认已安装 Claude Desktop 并检查客机服务"
 		if action == "browser" {
-			msg = "浏览器未能打开，请检查 Firefox 和环境网络。"
+			msg = "浏览器未能打开，请检查浏览器安装和环境网络。"
 		}
 		if bytes.Contains(output, []byte("请先关闭该账号的 Desktop")) {
 			return errors.New("请先关闭该账号的 Desktop，再启用浏览器")

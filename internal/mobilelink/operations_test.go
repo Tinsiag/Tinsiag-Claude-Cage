@@ -78,3 +78,24 @@ func TestArchivedSessionQuery(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationPollQuery(t *testing.T) {
+	const id = "12345678-1234-4321-aaaa-123456789abc"
+	for _, tc := range []struct {
+		method, query string
+		want          bool
+	}{
+		{"GET", "", true},
+		{"GET", "after=0", true},
+		{"GET", "after=5&epoch=" + id, true},
+		{"GET", "epoch=" + id, false},
+		{"GET", "after=-1&epoch=" + id, false},
+		{"GET", "after=1&foo=bar", false},
+		{"POST", "", false},
+	} {
+		u := &url.URL{Path: "/api/mobile/cli/notifications", RawQuery: tc.query}
+		if got := allowed(tc.method, u); got != tc.want {
+			t.Errorf("%s /notifications?%s allowed=%v, want %v", tc.method, tc.query, got, tc.want)
+		}
+	}
+}

@@ -9,7 +9,7 @@ try {
     route.fulfill({ json: { interfaces: [
       { name: "Ethernet", up: true, ipv4: true },
       { name: "Wi-Fi", up: connected, ipv4: connected },
-      { name: "utun4", up: true, ipv4: true, selection: tunnel, tunnel_ipv4: "10.0.0.9" },
+      ...(tunnel ? [{ name: "utun4", up: true, ipv4: true, selection: tunnel, tunnel_ipv4: "10.0.0.9" }] : []),
     ] } }),
   );
   await page.getByRole("button", { name: "设置", exact: true }).click();
@@ -46,11 +46,26 @@ try {
   assert.deepEqual(await adjacent.boundingBox(), before);
   tunnel = "utun4/" + "b".repeat(32);
   await control.click();
-  const stale = page.getByRole("option", { name: "utun4（不存在）" });
+  const stale = page.getByRole("option", { name: "utun4（请重新选择）" });
   await stale.waitFor({ timeout: 3000 });
   assert.equal(await stale.getAttribute("aria-disabled"), "true");
   assert.equal(await option.getAttribute("aria-selected"), "false");
   assert.deepEqual(await adjacent.boundingBox(), before);
+  await control.press("Escape");
+  assert.equal(await control.innerText(), "utun4（请重新选择）");
+  assert.ok(await control.evaluate(el => el === document.activeElement));
+  await control.press("Enter");
+  await option.click();
+  assert.equal(await control.innerText(), "utun4 · 10.0.0.9");
+  assert.deepEqual(await adjacent.boundingBox(), before);
+  await control.press("Enter");
+  assert.equal(await option.getAttribute("aria-selected"), "true");
+  await control.press("Escape");
+  tunnel = "";
+  await control.click();
+  const missing = page.getByRole("option", { name: "utun4（不存在）" });
+  await missing.waitFor({ timeout: 3000 });
+  assert.equal(await missing.getAttribute("aria-disabled"), "true");
   await control.press("Escape");
   assert.ok(await control.evaluate(el => el === document.activeElement));
   assert.deepEqual(await adjacent.boundingBox(), before);

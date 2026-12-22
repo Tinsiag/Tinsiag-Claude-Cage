@@ -5,7 +5,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const server = await createServer({ server: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
+// Let Vite pick a free port. An explicit zero also reaches its WebSocket client.
+const server = await createServer({ server: { host: "127.0.0.1" }, logLevel: "error" });
 try {
   await server.listen();
   const env = { ...process.env, CAGE_UI_URL: server.resolvedUrls.local[0].replace(/\/$/, "") };

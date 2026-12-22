@@ -158,3 +158,21 @@ func TestHomepageDiskFullHasRecoveryAdvice(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeBrowserDefaultNeedsNoPlugin(t *testing.T) {
+	s := testServer(t)
+	const endpoint = "/api/browser/preferences"
+	prefs := request(s, "GET", endpoint, "", "", true)
+	var body struct {
+		Engine string `json:"browser_engine"`
+	}
+	if prefs.Code != 200 || json.Unmarshal(prefs.Body.Bytes(), &body) != nil || body.Engine != "firefox" {
+		t.Fatalf("missing native Firefox default: %s", prefs.Body.String())
+	}
+	for _, engine := range []string{"chrome", "/usr/bin/custom"} {
+		w := request(s, "POST", endpoint, s.origin, `{"browser_engine":"`+engine+`"}`, true)
+		if w.Code != 400 {
+			t.Fatalf("unexpected engine accepted without a plugin: %s", engine)
+		}
+	}
+}

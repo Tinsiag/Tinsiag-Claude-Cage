@@ -1528,8 +1528,7 @@ func runSharedConversationBrowser(t *testing.T, s *Server, project string) {
 	}
 	defer client.Close()
 	web := httptest.NewUnstartedServer(nil)
-	assets, _ := filepath.Abs("web")
-	handler, entry, err := mobilelink.NewBrowser("http://"+web.Listener.Addr().String(), assets, client)
+	handler, entry, err := mobilelink.NewBrowser("http://"+web.Listener.Addr().String(), mobileTestAssets(t), client)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -210,7 +210,9 @@ class View:
             self.requested_scale = pixel_ratio
         if quality is not None and quality != '':
             self.quality = normalize_quality(quality)
-        self.fit_display()
+        # Verify the first frame's target before changing the shared display.
+        if self.pixels is not None:
+            self.fit_display()
 
     def fit_display(self):
         with open('/run/desktop-session/resize.lock', 'a') as lock:
@@ -290,13 +292,31 @@ class View:
                 return 'desktop'
         return ''
 
-    def active(self):
+    def window_ref(self, win):
+        # An XID and PID can both be reused. Bind the view to this process
+        # instance and boot, without returning either identifier to the phone.
+        try:
+            pid = int(self.values(win, '_NET_WM_PID')[0])
+            stat = Path('/proc', str(pid), 'stat').read_text()
+            started = stat.rsplit(')', 1)[1].split()[19]  # field 22, after comm
+            boot = Path('/proc/sys/kernel/random/boot_id').read_text()
+            return token(self.id, win.id, pid, started, boot)
+        except (IndexError, OSError, ValueError):
+            return ''
+
+    def active_window(self, expected_window=''):
         ids = self.values(self.root, '_NET_ACTIVE_WINDOW')
         if not len(ids) or not ids[0]:
-            raise Failure(409)
+            raise Failure(410 if expected_window else 409)
         win = self.window(ids[0])
         role = self.role(win)
-        if not role:
+        if not role or (expected_window and self.window_ref(win) != expected_window):
+            raise Failure(410 if expected_window else 409)
+        return win, role
+
+    def active(self, expected_window=''):
+        win, role = self.active_window(expected_window)
+        if self.pixels is None:
             raise Failure(409)
         g = win.get_geometry()
         self.fit_window(win, g)
@@ -313,11 +333,13 @@ class View:
             return '', False, ''
         return token(self.generation, win.id, ctx), False, ctx
 
-    def snapshot(self, previous_tag=''):
+    def snapshot(self, previous_tag='', expected_window=''):
+        if expected_window:
+            self.active_window(expected_window)
         self.fit_display()
         if time.monotonic() < self.scale_ready:
             raise Failure(409)
-        win, role, g, document = self.active()
+        win, role, g, document = self.active(expected_window)
         if not (0 < g.width <= 8192 and 0 < g.height <= 8192):
             raise Failure(409)
         # An offscreen pixmap contains only the verified application's window.
@@ -335,7 +357,7 @@ class View:
         finally:
             pixmap.free()
         focus, password, _ = self.focus(win, role)
-        if document != self.active()[3]:
+        if document != self.active(expected_window)[3]:
             raise Failure(409)
         quality_mode = getattr(self, 'quality', 'standard')
         tag_hash = hashlib.sha256()
@@ -354,7 +376,7 @@ class View:
                         Image.Resampling.LANCZOS)
         canvas.paste(image, (round(left * density), round(top * density)))
         encoded, encoded_size = encode_frame(canvas, quality_mode)
-        return {'id': self.id, 'width': self.size[0], 'height': self.size[1], 'document': document,
+        return {'id': self.id, 'window_ref': self.window_ref(win), 'width': self.size[0], 'height': self.size[1], 'document': document,
                 'image': base64.b64encode(encoded).decode(), 'frame_tag': frame_tag,
                 'focus': focus, 'password': password,
                 'pixel_width':encoded_size[0], 'pixel_height':encoded_size[1],
@@ -475,7 +497,7 @@ class Handler(socketserver.StreamRequestHandler):
                     after = ''
                 if not isinstance(after, str) or (after and len(after) != 32):
                     raise Failure(400)
-                result = view.snapshot(after)
+                result = view.snapshot(after, req.get('expected_window', ''))
             elif req.get('op') == 'action':
                 view.action(req)
                 if req.get('return_frame'):
@@ -489,6 +511,8 @@ class Handler(socketserver.StreamRequestHandler):
                     result = {'id': view.id}
             else:
                 raise Failure(400)
+            if not req.get('track_window'):
+                result.pop('window_ref', None)
         except Failure as error:
             result = {'status': error.status}
         except Exception:

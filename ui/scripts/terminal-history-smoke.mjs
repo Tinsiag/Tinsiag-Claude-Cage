@@ -1,8 +1,33 @@
 import assert from "node:assert/strict";
 import { createWorkbench } from "./workbench-fixture.mjs";
 
+const inputs = [];
+let socket;
+let connections = 0;
+
 const fixture = await createWorkbench({
   mockWebSockets: false,
+  beforeNavigate: async (page) => {
+    await page.route("**/api/claude-accounts*", route => route.fulfill({ json: {
+      accounts: [{ id: "work", label: "work", status: "ready", enabled: true }],
+      default_account: "work",
+    } }));
+    await page.routeWebSocket("**/api/**", (ws) => {
+      if (!ws.url().includes("/terminals/")) return ws.close();
+      socket = ws;
+      connections++;
+      ws.onMessage((message) => {
+        const value = JSON.parse(message);
+        if (value.type === "input") inputs.push(value.data);
+      });
+      ws.send(JSON.stringify({ type: "cli-startup", pending: false }));
+      ws.send(JSON.stringify({ type: "history" }));
+      ws.send(Buffer.from(("\x1b[c\x1b]11;?\x07\x1b[6n").repeat(500) + "\r\nRestored history " + connections + "\x1b[6"));
+      // DSR starts in replay and finishes in live data; only the new DA in
+      // the same live frame may reach the shell.
+      ws.send(Buffer.from("n\r\nLive ready " + connections + "\x1b[c"));
+    });
+  },
   clientContext: {
     mode: "local",
     connection_id: "local",
@@ -12,10 +37,6 @@ const fixture = await createWorkbench({
   },
 });
 const { page, state } = fixture;
-const inputs = [];
-let socket;
-let connections = 0;
-
 const waitForInputs = async (ready) => {
   const deadline = Date.now() + 5000;
   while (!ready() && Date.now() < deadline) await page.waitForTimeout(10);
@@ -36,22 +57,6 @@ try {
     state.terminals = [tab];
     return route.fulfill({ json: tab });
   });
-  await page.routeWebSocket("**/api/**", (ws) => {
-    if (!ws.url().includes("/terminals/")) return ws.close();
-    socket = ws;
-    connections++;
-    ws.onMessage((message) => {
-      const value = JSON.parse(message);
-      if (value.type === "input") inputs.push(value.data);
-    });
-    ws.send(JSON.stringify({ type: "cli-startup", pending: false }));
-    ws.send(JSON.stringify({ type: "history" }));
-    ws.send(Buffer.from(("\x1b[c\x1b]11;?\x07\x1b[6n").repeat(500) + "\r\nRestored history " + connections + "\x1b[6"));
-    // DSR starts in replay and finishes in live data; only the new DA in
-    // the same live frame may reach the shell.
-    ws.send(Buffer.from("n\r\nLive ready " + connections + "\x1b[c"));
-  });
-  await page.reload();
   await page.getByRole("button", { name: "启动 Cage 环境", exact: true }).waitFor();
   await page.getByRole("button", { name: "启动 Cage 环境", exact: true }).click();
   await page.getByRole("button", { name: "新建终端", exact: true }).first().waitFor();

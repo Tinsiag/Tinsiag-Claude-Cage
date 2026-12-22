@@ -22,6 +22,7 @@ type Policy struct {
 type Location struct {
 	IP, CountryCode, Region, City string
 	Country, RegionCode, Timezone string
+	Source                        string
 	CheckedAt                     time.Time
 	Network                       *NetworkDetails
 }

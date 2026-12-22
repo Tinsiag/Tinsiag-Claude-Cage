@@ -108,6 +108,33 @@ class PhoneDesktopScrollTests(unittest.TestCase):
             elif ev == 'sleep':
                 self.assertFalse(grabbed, 'time.sleep must not run while X server is grabbed')
 
+    def test_recovery_rejects_replaced_or_missing_window_before_resizing(self):
+        view = self.view_mod.View.__new__(self.view_mod.View)
+        view.root = Mock()
+        view.id = '11111111-1111-4111-8111-111111111111'
+        view.fit_display = Mock()
+        win = Mock(id=42)
+        view.window = Mock(return_value=win)
+        view.role = Mock(return_value='desktop')
+        active = [win.id]
+        view.values = lambda _, key: active if key == '_NET_ACTIVE_WINDOW' else [73]
+        def read(path):
+            if str(path) == '/proc/sys/kernel/random/boot_id':
+                return 'boot'
+            return '73 (name with ) spaces) S ' + '0 ' * 18 + started + ' 10 12'
+        with patch.object(Path, 'read_text', read):
+            started = '5555'
+            ref = view.window_ref(win)
+            self.assertTrue(ref)
+            view.generation = 'other-view'
+            self.assertEqual(view.window_ref(win), ref)
+            for active, win.id, started in (([], 42, '5555'), ([43], 43, '5555'), ([42], 42, '5556')):
+                with self.assertRaises(self.view_mod.Failure) as ctx:
+                    view.snapshot(expected_window=ref)
+                self.assertEqual(ctx.exception.status, 410)
+            view.fit_display.assert_not_called()
+            win.composite_name_window_pixmap.assert_not_called()
+
     def test_smooth_quality_and_unchanged_snapshot_skip_encode(self):
         self.assertEqual(self.view_mod.normalize_quality(None), 'standard')
         self.assertEqual(self.view_mod.normalize_quality('smooth'), 'smooth')

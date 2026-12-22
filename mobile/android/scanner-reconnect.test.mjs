@@ -62,6 +62,16 @@ class Probe extends Base {
         static Client open(Object... args){throw new AssertionError();}
     }
     static class Invitation { String room,token; Instant expiry; static String pin(String s){return s;} }
+    static class TaskNotifications {
+        static class Target { String relay="relay", pin="A", session="from-A"; }
+        boolean enabled(){return true;}
+    }
+    static class Toast {
+        static final int LENGTH_LONG=1;
+        static Toast makeText(Object... args){return new Toast();}
+        void show(){}
+    }
+    static class Monitor { void setBackground(boolean b){} }
     static class Credentials {
         boolean savedA=true;
         boolean saved(){return true;}
@@ -84,7 +94,12 @@ class Probe extends Base {
     Credentials credentials=new Credentials(),trust=credentials;
     java.util.concurrent.Executor worker=Runnable::run;
     Queue<Runnable> ui=new ArrayDeque<>();
-    boolean busy,didBackground=true;
+    boolean busy,resuming,didBackground=true;
+    Monitor monitor=new Monitor();
+    TaskNotifications alerts=new TaskNotifications();
+    TaskNotifications.Target pendingNotification;
+    void syncNotifications(){}
+    void deliverNotification(ConnectedDevice target){assert activeDevice==target;}
     int generation,lifecycleGeneration,workspaceRevision;
     boolean isDestroyed(){return false;} void runOnUiThread(Runnable f){ui.add(f);}
     void setConnecting(boolean value){busy=value;}
@@ -92,6 +107,7 @@ class Probe extends Base {
     void enterDevice(ConnectedDevice d){workspaceRevision++; activeDevice=d; viewingWorkspace=true;}
     void showPair(boolean b){} void broadcastDevices(){} void createBrowser(ConnectedDevice d){}
     ${part(src,"private WebView browser;", "private FrameLayout root;")}
+    ${part(src,"private void openPendingNotification()", "private void deliverNotification(")}
     static class WebView extends View {}
     static class ScriptHandler extends View {}
     ${part(src,"private void connect()", "private void setConnecting(")}
@@ -124,6 +140,28 @@ class Probe extends Base {
             assert !p.busy && b.client.closed==!b.client.ok : mode;
             assert a.client.closed==(!a.client.ok&&!mode.equals("replaced")) : mode;
             if(restore) assert p.activeDevice.client==Cagemobile.restored : mode;
+        }
+        for (String mode : new String[]{"cold","warm","forgotten","switched"}) {
+            Cagemobile.restored=null;
+            Probe p=new Probe();
+            ConnectedDevice b=p.add("B",true);
+            p.enterDevice(b);
+            if (mode.equals("warm")) p.add("A",true);
+            if (mode.equals("forgotten")) p.credentials.savedA=false;
+            p.pendingNotification=new TaskNotifications.Target();
+            p.onStart();
+            p.ui.remove().run();
+            if (mode.equals("switched")) p.enterDevice(b);
+            while(!p.ui.isEmpty()) p.ui.remove().run();
+            assert p.pendingNotification==null;
+            assert b.pendingSession==null : "notification fell back to last computer";
+            if (mode.equals("forgotten") || mode.equals("switched")) {
+                assert p.activeDevice==b : mode;
+                if (mode.equals("switched")) assert Cagemobile.restored.closed;
+                else assert Cagemobile.restored==null;
+            } else {
+                assert p.activeDevice.pin.equals("A") && "from-A".equals(p.activeDevice.pendingSession) : mode;
+            }
         }
     }
 }`);

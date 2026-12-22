@@ -15,5 +15,5 @@ func (s *Endpoint) AppAbout(w http.ResponseWriter, r *http.Request) {
 	if path == "" {
 		path = s.ConfigPath
 	}
-	JSONReply(w, s.Updater.CheckAbout(r.Context(), path))
+	JSONReply(w, s.aboutChecks.Check(r.Context(), s.Updater, path))
 }

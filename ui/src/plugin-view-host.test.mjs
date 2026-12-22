@@ -42,6 +42,24 @@ function host(overrides = {}) {
 }
 const request = (id, method, params) => ({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) });
 
+test("network setup stays in the workbench until the user finishes and accepts no credentials", async () => {
+  let complete, received;
+  const page = host({ configureNetwork: exitID => {
+    received = exitID;
+    return new Promise(resolve => { complete = resolve; });
+  } });
+  const init = await page.handle(request(1, "ui/initialize", { protocolVersion: 1 }));
+  assert.equal(init.result.capabilities.configureNetwork, true);
+  const exitID = "a".repeat(24);
+  const pending = page.handle(request(2, "ui/configureNetwork", { exitNodeID: exitID }));
+  assert.equal(received, exitID);
+  complete({ configured: false });
+  assert.deepEqual((await pending).result, { configured: false });
+  const invalid = await page.handle(request(3, "ui/configureNetwork", { exitNodeID: exitID, password: "secret" }));
+  assert.equal(invalid.error.code, ERRORS.invalidParams);
+  assert.equal(page.calls.length, 0);
+});
+
 test("a page must initialize first and then gets its plugin, theme and saved state", async () => {
   const page = host();
   const early = await page.handle(request(1, "tools/list"));

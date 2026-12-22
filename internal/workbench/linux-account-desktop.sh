@@ -82,6 +82,7 @@ if [[ $scope == delete ]]; then
     if [[ $profile == persistent ]]; then
       # Firefox and its keyring in home/ still belong to the account.
       rm -rf -- "$base/data" "$base/home/.config/Claude" "$base/home/.cache/Claude" "$base/home/.local/share/Claude"
+      rm -f -- "$base/authorization.json" "$base/.authorization-imported.json" "$base/.authorization-import-failed" "$base/.authorization-imported.tmp"
     else
       chmod -R u+rwX -- "$base" 2>/dev/null || :
       rm -rf -- "$base"
@@ -129,7 +130,13 @@ if systemctl is-active --quiet "$unit.service"; then
     echo '请先关闭该账号的 Desktop，再启用浏览器' >&2
     exit 1
   fi
-  if [[ $action != start || ! -f "$runtime/browser-only" ]]; then exit 0; fi
+  if [[ $action != start ]]; then exit 0; fi
+  if [[ ! -f "$runtime/browser-only" ]]; then
+    if [[ -S "$runtime/account-browser.sock" ]]; then
+      /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --account-id "$id" --show-desktop
+    fi
+    exit 0
+  fi
   # Switch from the standalone browser to Desktop. Both use the existing
   # Firefox directory and the same network scope.
   sudo systemctl stop "$unit.service"
@@ -138,11 +145,6 @@ sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
 # Isolate account data and displays while inheriting the environment network.
 [[ $scope == shared ]] || exit 2
 props=("--property=EnvironmentFile=-/etc/workbench/environment")
-if [[ $profile == persistent ]]; then
-  # Only this display sees the packaged Firefox system extension. Leave the
-  # shared browser and other applications' extension directories untouched.
-  props+=("--property=BindReadOnlyPaths=/usr/local/share/browser-extensions:/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")
-fi
 program=$(mktemp "$base/session.XXXXXX")
 cat >"$program" <<'SESSION'
 set -euo pipefail
@@ -374,7 +376,7 @@ trap on_term TERM
 if [[ $profile == persistent ]]; then
   touch "$XDG_RUNTIME_DIR/account-browser"
   if [[ $action == browser ]]; then touch "$XDG_RUNTIME_DIR/browser-only"; fi
-  /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --serve-tabs "$action" &
+  /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --serve "$action" &
   browser_pid=$!
   if [[ $action == start ]]; then
     # Keep this display and its session bus alive until Firefox has flushed
@@ -386,12 +388,10 @@ if [[ $profile == persistent ]]; then
     trap finish_browser EXIT
   fi
   printf '%s\n' "$browser_pid" > "$XDG_RUNTIME_DIR/account-browser-pid"
-  # A standalone browser publishes its socket only after Firefox responds.
-  # Its controller and the unit already bound startup. Shared Desktop only
-  # starts the opener here and keeps the existing five-second socket budget.
+  # Shared Desktop starts only the opener. Browser readiness also needs a window.
   for ((i=0; ; i++)); do
     kill -0 "$browser_pid"
-    if [[ -S "$XDG_RUNTIME_DIR/account-browser.sock" && -S "$XDG_RUNTIME_DIR/tabs.sock" ]]; then break; fi
+    if [[ -S "$XDG_RUNTIME_DIR/account-browser.sock" ]]; then break; fi
     if [[ $action != browser && $i -ge 100 ]]; then exit 1; fi
     sleep .05
   done
@@ -408,8 +408,20 @@ if [[ -r /usr/local/bin/client_runtime.py ]]; then client_runtime=(/usr/bin/pyth
 if [[ $action == browser ]]; then
   app=$browser_pid
 else
-  DESKTOP_LOG_LEVEL=debug CLAUDE_ENABLE_LOGGING=1 DEBUG='*current-account*' ${client_runtime[@]+"${client_runtime[@]}"} claude-desktop "--user-data-dir=$base/data" ${lang_args[@]+"${lang_args[@]}"} --password-store=gnome-libsecret --xdg-portal-required-version=3 > >(/usr/bin/python3 -I /usr/local/lib/desktop-identity.py "$XDG_RUNTIME_DIR/account.json") &
+  import_runtime=()
+  if [[ -s "$base/authorization.json" ]]; then
+    import_runtime=(/usr/bin/python3 -I /usr/local/lib/desktop-auth-import.py "$base")
+  fi
+  DESKTOP_LOG_LEVEL=debug CLAUDE_ENABLE_LOGGING=1 DEBUG='*current-account*' ${import_runtime[@]+"${import_runtime[@]}"} ${client_runtime[@]+"${client_runtime[@]}"} claude-desktop "--user-data-dir=$base/data" ${lang_args[@]+"${lang_args[@]}"} --password-store=gnome-libsecret --xdg-portal-required-version=3 > >(/usr/bin/python3 -I /usr/local/lib/desktop-identity.py "$XDG_RUNTIME_DIR/account.json") &
   app=$!
+  if [[ ${#import_runtime[@]} -gt 0 ]]; then
+    # The temporary import window must not make the normal app look ready.
+    # The service's existing startup deadline still owns cancellation.
+    while [[ -s "$base/authorization.json" ]]; do
+      kill -0 "$app" 2>/dev/null || { wait "$app"; exit 1; }
+      sleep .1
+    done
+  fi
 fi
 printf '%s\n' "$app" > "$XDG_RUNTIME_DIR/app-pid"
 . /usr/local/lib/desktop-start.sh

@@ -125,6 +125,8 @@ export function reconcileAccountDesktopPanes(oldPanes, catalog, viewingDefault =
     if (id === "default" && !hasDefaultDesktop(catalog)) continue;
     const item = catalog.instances.find((a) => a.id === id) || (pane.id === id && id === "default" ? pane : null);
     if (!item || seen.has(id)) continue;
+    // A native last-tab close ends a standalone display without a host stop job.
+    if (pane.browser_only && pane.running && id === pane.id && item.running === false) continue;
     seen.add(id);
     updated.push(item);
   }

@@ -10,7 +10,7 @@ import { accountRedactor, showText } from "./account-privacy-state.mjs";
 const failures = {rate_limit:"请求受到限流，请核对额度后选择等待或接续",authentication_failed:"账号登录失效，请重新登录",account_on_hold:"账号受限，自动接续已停止",overloaded:"服务暂时过载，保留原账号",server_error:"服务暂时异常，保留原账号"};
 
 // Desktop and mobile use the same session operation and durable request ID.
-export function SessionAccount({ id, request, onChanged, accountNumbers, accounts, compact = false, inline = false, minimal = false, defaultOpen = false, paused = false }) {
+export function SessionAccount({ id, request, onChanged, accountNumbers, accounts, compact = false, inline = false, minimal = false, defaultOpen = false, paused = false, visible = true }) {
   const tr = useTranslation();
   const hideNames = useAccountPrivacy();
   const [open,setOpen]=useState(defaultOpen), [view,setView]=useState(null), [busy,setBusy]=useState(false), [error,setError]=useState("");
@@ -44,6 +44,7 @@ export function SessionAccount({ id, request, onChanged, accountNumbers, account
     };
   }, [inline, open]);
   useEffect(() => {
+    if (!visible) return;
     let live=true,timer;
     const load=async()=>{
       try {
@@ -58,7 +59,7 @@ export function SessionAccount({ id, request, onChanged, accountNumbers, account
       if(live) timer=setTimeout(load,open?2000:10000);
     };
     void load(); return()=>{live=false;clearTimeout(timer);};
-  },[id,path,open]);
+  },[id,path,open,visible]);
   const change=async(body)=>{
     if(busy)return; setBusy(true);setError("");
     try {

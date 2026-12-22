@@ -6,6 +6,7 @@ import { Archive, ArrowLeft, ArrowUp, LoaderCircle, Monitor, RefreshCw, Square, 
 import { RemoteDisplay } from "./remote-browser";
 import { CodeNavigation, ProjectTree, WorkspaceDrawer, WorkspaceSidebar, workspaceTools } from "./workspace-drawer";
 import { deviceCommand } from "./device-navigation.mjs";
+import { notificationTarget } from "./notification-route.mjs";
 import cageLogo from "../logo.png";
 import { accessDenied, request, sessionPath } from "./transport.mjs";
 import { recoverPendingMessage, retryableSessionError, sessionFailureMessage, sessionRetryDelay, sessionRetryLimit } from "./session-recovery.mjs";
@@ -76,6 +77,7 @@ function App() {
   const [catalog, setCatalog] = useState(null);
   const [error, setError] = useState("");
   const [gate, setGate] = useState("");
+  const [notificationNotice, setNotificationNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [visible, setVisible] = useState(!document.hidden);
   const [creating, setCreating] = useState(false);
@@ -91,6 +93,7 @@ function App() {
   const browserControls = useRef(null);
   const createBusy = useRef(false);
   const pageGeneration = useRef(0);
+  const pendingNotification = useRef(null);
   const accessGeneration = useRef(0);
   const refreshAll = useCallback(() => setRefresh((n) => n + 1), []);
   useEffect(() => {
@@ -104,6 +107,8 @@ function App() {
     if (catalog?.host && devices.current) deviceCommand("name", { id: devices.current, name: catalog.host });
   }, [catalog?.host, devices.current]);
   const restricted = useCallback((error) => {
+    pendingNotification.current = null;
+    setNotificationNotice("");
     pageGeneration.current++;
     accessGeneration.current++;
     drafts.current.clear();
@@ -147,6 +152,12 @@ function App() {
     };
   }, [refreshAll]);
   const sidebarVisible = wideWorkspace ? sidebarOpen : drawer;
+  const open = (project, session = "", push = false) => {
+    const next = {tool: "code", displayID: "", project, session};
+    pageGeneration.current++;
+    setNotificationNotice("");
+    saveRoute(next, push); setCurrent(next); setError("");
+  };
   useEffect(() => {
     if (!visible) return;
     const controller = new AbortController();
@@ -160,8 +171,28 @@ function App() {
         if (controller.signal.aborted || expectedAccess !== accessGeneration.current || expectedCatalog !== catalogGeneration.current) return;
         for (const session of list.sessions || []) archivedSessions.current.delete(session.id);
         setCatalog({ ...info, sessions: (list.sessions || []).map(session => list.notice ? {...session, active:false} : session) }); setGate(""); setError(mobileBackendText(list.notice) || "");
+        const pending = pendingNotification.current;
+        pendingNotification.current = null;
+        if (pending && pending.page === pageGeneration.current) {
+          const target = notificationTarget(pending.id, info.projects, list.sessions);
+          if (target) {
+            browserControls.current?.close();
+            setExpanded(previous => new Map(previous).set(target.project, true));
+            open(target.project, target.session, target.session !== current.session || current.tool !== "code");
+            setDrawer(false);
+          } else {
+            setNotificationNotice(mobileText("提醒中的会话已不可用，请重新选择。"));
+            if (matchesTabletWorkspace()) setSidebarOpen(true);
+            else setDrawer(true);
+          }
+        }
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || expectedAccess !== accessGeneration.current || expectedCatalog !== catalogGeneration.current) return;
+        if (pendingNotification.current?.page === pageGeneration.current && !accessDenied(error)) {
+          if (matchesTabletWorkspace()) setSidebarOpen(true);
+          else setDrawer(true);
+        }
+        pendingNotification.current = null;
         if (accessDenied(error)) { restricted(error); return; }
         setError(error.message);
         setCatalog(previous => previous && ({...previous, sessions:previous.sessions.map(session => ({...session, active:false}))}));
@@ -171,11 +202,6 @@ function App() {
     void load();
     return () => { clearTimeout(timer); controller.abort(); };
   }, [refresh, visible, restricted, current.session, current.tool, sidebarVisible]);
-  const open = (project, session = "", push = false) => {
-    const next = {tool: "code", displayID: "", project, session};
-    pageGeneration.current++;
-    saveRoute(next, push); setCurrent(next); setError("");
-  };
   const updateSession = useCallback((snapshot) => {
     setCatalog((old) => {
       if (!old) return old;
@@ -292,6 +318,19 @@ function App() {
     window.addEventListener("cage-open-archives", openArchives);
     return () => window.removeEventListener("cage-open-archives", openArchives);
   }, [current.project]);
+  useEffect(() => {
+    if (!nativePhone) return;
+    const tapped = ({detail}) => {
+      delete window.__cagePendingSession;
+      setNotificationNotice("");
+      catalogGeneration.current++;
+      pendingNotification.current = {id: detail, page: pageGeneration.current};
+      refreshAll();
+    };
+    window.addEventListener("cage-open-session", tapped);
+    if (window.__cagePendingSession) tapped({detail: window.__cagePendingSession});
+    return () => window.removeEventListener("cage-open-session", tapped);
+  }, [refreshAll]);
   const sidebarProps = {
     active: current.tool,
     name: catalog?.host || devices.devices.find(d => d.id === devices.current)?.name,
@@ -301,6 +340,7 @@ function App() {
     onExit: exitWorkspace,
   };
   const sidebarChildren = <>
+    {notificationNotice && <Notice>{notificationNotice}</Notice>}
     {error && <Notice onRetry={refreshAll}>{error}</Notice>}
     {gate ? <Notice onRetry={refreshAll}>{gate}</Notice> : <ProjectTree catalog={catalog} projectPath={current.project}
       sessionID={current.tool === "code" ? session : ""} creating={creating || actionBusy} onNew={start} onAction={chooseSessionAction} formatTime={displayTime}
@@ -775,7 +815,7 @@ function Chat({ id, drafts, ready, visible, refresh, headerSlot, onOpenWeb, onDe
       {session && <Status dotOnly value={last?.status} paused={session.paused} awaitingApproval={last?.status === "running" && last.approval} />}
       <h1 title={session?.workspace ? `${chatTitle} — ${session.workspace}` : chatTitle}>{chatTitle}</h1>
     </div>
-    {session && <SessionAccount id={id} request={request} paused={session.paused} onChanged={() => setReload(n => n + 1)} inline minimal />}
+    {session && <SessionAccount id={id} request={request} visible={visible} paused={session.paused} onChanged={() => setReload(n => n + 1)} inline minimal />}
   </>;
   return <>
     {headerSlot ? createPortal(headerContent, headerSlot) : <section className="chat-header chat-header--bar">{headerContent}</section>}

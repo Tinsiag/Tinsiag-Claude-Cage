@@ -41,6 +41,8 @@ export function installRemoteInput(
     caretState,
     caretKnown = false,
     caretTimer,
+    keyCaretTimer,
+    nativeCaret,
     caretWait = caretPollFast,
     lastAction = Date.now(),
     caretPending = false,
@@ -135,6 +137,12 @@ export function installRemoteInput(
     if (webviewComposition()) return;
     if (nativeFailed || !window.cageNativeIMEAvailable || !nativeAvailable() || !focused()) return;
     if (!nativeOwned && composing) return;
+    // Keep polling for field/focus changes, but do not reposition a stationary
+    // native candidate window on every response.
+    const context = caretState?.context, scale = window.devicePixelRatio;
+    if (nativeOwned && nativeCaret && nativeCaret.context === context && nativeCaret.scale === scale &&
+        nativeCaret.x === rect.x && nativeCaret.y === rect.y && nativeCaret.height === rect.height) return;
+    nativeCaret = { ...rect, context, scale };
     const operation = nativeOwned ? "caret" : "activate";
     if (!nativeOwned) { nativeOwner = crypto.randomUUID(); nativeTarget = getTargetId(); nativeOwned = true; }
     const owner = nativeOwner;
@@ -146,6 +154,7 @@ export function installRemoteInput(
       }
     }).catch(() => { if (owner === nativeOwner) { deactivateNative(); nativeFailed = true; } });
   };
+  on(window, "resize", () => { nativeCaret = null; });
   const position = (x, y) => {
     const left = Math.max(0, Math.min(x, window.innerWidth - 1));
     target.style.left = `${left}px`;
@@ -192,7 +201,13 @@ export function installRemoteInput(
       }
       caretState = value?.available ? { ...value, target: id, time: Date.now() } : null;
       caretKnown = true;
-      if (!value?.available) { showPreedit(); deactivateNative(true); return; }
+      if (!value?.available) {
+        showPreedit();
+        // A second poll while WebView2 returns focus is still the same blur.
+        // Only the owner can start a handoff. Keep its pending reply alive.
+        if (nativeOwned) deactivateNative(true);
+        return;
+      }
       if (!value.rect || value.rect[3] <= 0) return;
       // Guest preedit advances its caret on each keystroke. Keep the WebView2
       // textarea at the start of the composition so the host IME stays anchored.
@@ -459,9 +474,22 @@ export function installRemoteInput(
       showPreedit();
       queueComposition({ mode: "update", text: value.text, selectionStart: value.selectionStart, selectionEnd: value.selectionEnd });
     } else if (value.kind === "compositionend") endComposition(value.text || "");
-    else if (value.kind === "input") { if (!answerSymbol(value.text || "")) commit(value.text); }
-    else if (["keydown", "keyup"].includes(value.kind)) {
-      const key = new KeyboardEvent(value.kind, { ...value, bubbles: true, cancelable: true });
+    else if (value.kind === "input") {
+      // A printable Win32 AltGr combination ends in committed text, not a
+      // keydown. Its Alt must not turn into a menu tap on release.
+      if (value.text && window.chrome?.webview && pendingAlt &&
+          (physical.has("ControlLeft") || physical.has("ControlRight"))) {
+        const [sym, code] = pendingAlt;
+        suspendedOption.set(code, sym);
+        pendingAlt = null;
+      }
+      if (!answerSymbol(value.text || "")) commit(value.text);
+    } else if (["keydown", "keyup"].includes(value.kind)) {
+      // Win32 supplies a physical code. noVNC uses DOM location to pick the
+      // side of a modifier or the keypad version of a navigation key.
+      const location = value.code === value.key + "Left" ? 1 : value.code === value.key + "Right" ? 2
+        : value.code?.startsWith("Numpad") ? 3 : 0;
+      const key = new KeyboardEvent(value.kind, { location, ...value, bubbles: true, cancelable: true });
       key.cageNativeTextKey = value.textKey;
       key.cageNativeInput = true;
       key.cageInterrupted = value.interrupted === true;
@@ -678,6 +706,8 @@ export function installRemoteInput(
     suspendedOption.clear();
   };
   const release = () => {
+    clearTimeout(keyCaretTimer);
+    nativeCaret = null;
     pendingAlt = null;
     suspendedOption.clear();
     flushText();
@@ -900,8 +930,12 @@ export function installRemoteInput(
         (focused() && mode() === "mac" && event.key === "Meta")
       )
         event.stopImmediatePropagation();
-      else if (focused() && !composing && caretRect)
-        setTimeout(() => void syncCaret(), 35);
+      else if (focused() && !composing && caretRect) {
+        // Coalesce only the post-key probe. Key delivery stays immediate and
+        // the regular poll still tracks the caret during sustained typing.
+        clearTimeout(keyCaretTimer);
+        keyCaretTimer = setTimeout(() => void syncCaret(), 35);
+      }
     },
     true,
   );

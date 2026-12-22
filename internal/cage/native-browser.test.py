@@ -1,0 +1,104 @@
+"""Run on a disposable Linux display with xvfb-run -a dbus-run-session -- python3 native-browser.test.py."""
+import http.server
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+opener = Path(__file__).with_name("desktop-auth-browser.py")
+api = runpy.run_path(str(opener))
+
+
+class Pages(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        title = self.path.strip("/") + " " + self.headers.get("Cookie", "anonymous")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "no-store")
+        if self.path.startswith("/login-"):
+            self.send_header("Set-Cookie", "login=" + self.path[7:] + "; Max-Age=3600; Path=/")
+        self.end_headers()
+        self.wfile.write(f"<title>{title}</title>".encode())
+
+
+@unittest.skipUnless(sys.platform == "linux" and os.getenv("DISPLAY") and shutil.which("firefox-esr"),
+                     "Requires an isolated X display with Firefox ESR")
+class NativeBrowser(unittest.TestCase):
+    def wait_for(self, predicate, process):
+        deadline = time.monotonic() + 25
+        while not predicate():
+            self.assertIsNone(process.poll(), "opener exited before the browser was ready")
+            self.assertLess(time.monotonic(), deadline, "expected native page was not displayed")
+            time.sleep(.1)
+
+    def visit(self, root, first, expected):
+        home = root / "home"
+        runtime = root / "run"
+        home.mkdir(parents=True, exist_ok=True)
+        runtime.mkdir(mode=0o700, exist_ok=True)
+        (root / "browser.json").write_text(json.dumps({"engine": self.engine, "home": self.url + first}))
+        env = dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=str(runtime))
+        service = subprocess.Popen([sys.executable, "-I", str(self.script), "--serve", "browser"], env=env)
+        try:
+            def visible(title):
+                return subprocess.call(["xdotool", "search", "--onlyvisible", "--name", "^" + title],
+                                       stdout=subprocess.DEVNULL) == 0
+            self.wait_for(lambda: (runtime / "account-browser.sock").exists() and visible(first), service)
+            self.assertTrue((home / (".config/google-chrome/Default" if self.engine == "chrome"
+                                     else ".mozilla/firefox/default")).is_dir())
+            self.assertEqual(api["send_account_address"](runtime / "account-browser.sock", self.url + "read"), 0)
+            self.wait_for(lambda: visible("read " + expected), service)
+            # The browser itself owns the tabs and must retain the first page.
+            subprocess.run(["xdotool", "key", "ctrl+w"], check=True)
+            self.wait_for(lambda: (runtime / "account-browser.sock").exists() and visible(first), service)
+        finally:
+            service.terminate()
+            self.assertEqual(service.wait(timeout=10), 0)
+        self.assertFalse((runtime / "account-browser.sock").exists())
+
+    def exercise(self, engine):
+        self.engine = engine
+        with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages) as server:
+            self.url = f"http://127.0.0.1:{server.server_port}/"
+            if engine == "chrome":
+                # Only the disposable automation fixture skips first-run UI.
+                # The application must present Chrome's own terms to the user.
+                wrapper = Path(tmp) / "chrome"
+                wrapper.write_text(f'#!/bin/sh\nexec {api["CHROME"]} --no-first-run --password-store=basic "$@"\n')
+                wrapper.chmod(0o700)
+                self.script = Path(tmp) / opener.name
+                self.script.write_text(opener.read_text().replace(api["CHROME"], str(wrapper)))
+            else:
+                self.script = opener
+            wm = subprocess.Popen(["openbox"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                a, b = Path(tmp) / "a", Path(tmp) / "b"
+                self.visit(a, "login-alice", "login=alice")
+                self.visit(b, "home", "anonymous")
+                self.visit(a, "restored", "login=alice")
+            finally:
+                server.shutdown()
+                wm.terminate()
+                wm.wait(timeout=5)
+
+    def test_native_firefox(self):
+        self.exercise("firefox")
+
+    @unittest.skipUnless(os.access(api["CHROME"], os.X_OK), "Chrome plugin is optional")
+    def test_native_chrome(self):
+        self.exercise("chrome")
+
+
+if __name__ == "__main__":
+    unittest.main()

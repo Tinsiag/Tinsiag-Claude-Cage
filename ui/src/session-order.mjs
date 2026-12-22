@@ -40,9 +40,31 @@ export function terminalResultMatches(targets, ids) {
   return tab => tab.kind === "terminal" && generations.get(tab.sessionId) === Number(tab.generation);
 }
 
-export function unassignedTerminalTabs(tabs, projects, projectGroups = []) {
-  const folders = new Set(projects.flatMap(path => projectGroups.find(group => group.workspace === path)?.folders || [path]));
-  return tabs.filter(tab => tab.kind === "terminal" && !folders.has(tab.workspace));
+// Walk each source once in its original order. A folder can belong to more
+// than one project, but each project must receive a given row only once.
+export function groupProjectSessions(projects, groups, tabs, sessions) {
+  const groupsByPath = new Map(groups.map(group => [group.workspace, group]));
+  const byProject = new Map(), byFolder = new Map(), otherTerminals = [];
+  for (const path of projects) {
+    const folders = groupsByPath.get(path)?.folders || [path];
+    const project = { folders, tabs: [], sessions: [] };
+    byProject.set(path, project);
+    for (const folder of new Set(folders)) {
+      if (!byFolder.has(folder)) byFolder.set(folder, []);
+      byFolder.get(folder).push(project);
+    }
+  }
+  for (const session of sessions) {
+    const owners = byFolder.get(session.workspace);
+    if (owners) for (const project of owners) project.sessions.push(session);
+  }
+  for (const tab of tabs) {
+    if (tab.kind !== "terminal") continue;
+    const owners = byFolder.get(tab.workspace);
+    if (!owners) otherTerminals.push(tab);
+    else for (const project of owners) project.tabs.push(tab);
+  }
+  return { byProject, otherTerminals };
 }
 
 export const SESSION_PREVIEW_LIMIT = 5;

@@ -6,7 +6,6 @@ import http from "node:http";
 import os from "node:os";
 import test from "node:test";
 import { defaultBrowserExecutable, stopFailedBrowser } from "./browser-launch.mjs";
-import { hideFirefoxBars } from "./firefox.mjs";
 
 const token = "local-popup-regression-fixture"; // Public fixture value, not a user credential.
 const headers = { Authorization: "Bearer " + token, "Content-Type": "application/json" };
@@ -100,7 +99,6 @@ test("Linux forwards web links once and keeps the popup and its opener out of th
   // loopback fixture may open scripted popups without a user gesture.
   const profile = "/home/cage-browser/test-receiver";
   await mkdir(profile);
-  await hideFirefoxBars(profile);
   await writeFile(profile + "/user.js", [
     'user_pref("dom.disable_open_during_load", false);',
     'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);',

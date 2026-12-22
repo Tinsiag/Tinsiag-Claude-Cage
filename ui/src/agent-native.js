@@ -5,7 +5,6 @@ import { clientStorageKey } from "./client-context.mjs";
 export const agentClientPreferences = Object.freeze([
   { key: "cage-active", scoped: true, format: "string", description: "当前标签 ID" },
   { key: "cage-sidebar-collapsed", scoped: true, format: "JSON boolean", description: "侧栏收起状态" },
-  { key: "cage-browser-tab-layout", scoped: true, format: 'JSON "horizontal" | "vertical"', description: "浏览器标签排列" },
   { key: "cage-tab-layout", scoped: true, format: "JSON object", description: "按工作区保存的标签名称、固定与顺序" },
   { key: "cage-keyboard", scoped: true, remoteOnly: true, format: 'string "mac" | "native"', description: "远端环境在当前客户端的快捷键习惯；本机使用 settings.keyboard" },
   { key: "cage.audio", scoped: false, format: "JSON {muted:boolean, volume:number 0..1}", description: "当前客户端的声音偏好" },
@@ -23,7 +22,6 @@ function validPreference(key, raw) {
   let value;
   try { value = JSON.parse(raw); } catch { return false; }
   if (key === "cage-sidebar-collapsed") return typeof value === "boolean";
-  if (key === "cage-browser-tab-layout") return ["horizontal", "vertical"].includes(value);
   if (key === "cage.audio") return object(value) && typeof value.muted === "boolean" && Number.isFinite(value.volume) && value.volume >= 0 && value.volume <= 1 && Object.keys(value).every(field => ["muted", "volume"].includes(field));
   if (key === "cage-tab-layout") {
     if (!object(value)) return false;

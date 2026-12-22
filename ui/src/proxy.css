@@ -362,11 +362,13 @@ button.proxy-region-select-btn.is-selected:hover:not(:disabled) {
   background: var(--paper);
   overflow: hidden;
 }
-.initialization .proxy-node-list {
+.initialization .proxy-node-list,
+.plugin-network-setup .proxy-node-list {
   max-height: min(24rem, 50dvh);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.proxy-node-toggle { display:flex; align-items:center; gap:6px; margin-top:8px; }
 .proxy-node {
   display: flex;
   align-items: center;

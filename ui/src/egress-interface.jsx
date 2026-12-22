@@ -29,8 +29,9 @@ export function EgressInterfaceRow({ value = "", onChange, disabled, apiClient =
     return () => controller.abort();
   }, [apiClient, revision]);
   const options = interfaces || [];
-  const missing = Boolean(value) && !options.some((nic) => (nic.selection || nic.name) === value);
   const selectedName = value?.split("/")[0];
+  const current = options.find((nic) => nic.name === selectedName);
+  const missing = Boolean(value) && (current?.selection || current?.name) !== value;
 
   return (
     <div
@@ -52,7 +53,8 @@ export function EgressInterfaceRow({ value = "", onChange, disabled, apiClient =
           <option value="">{tr("自动")}</option>
           {missing && (
             <option value={value} disabled>
-              {interfaces ? tr("{0}（不存在）", selectedName) : selectedName}
+              {current ? tr("{0}（请重新选择）", selectedName)
+                : interfaces ? tr("{0}（不存在）", selectedName) : selectedName}
             </option>
           )}
           {options.map((nic) => {

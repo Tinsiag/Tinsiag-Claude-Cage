@@ -125,7 +125,7 @@ exec "$@"
 	program = strings.Replace(program, "  prepare_display\n", `  export HOME="$base/home" DISPLAY=:93 XDG_RUNTIME_DIR="$base"
   unset IBUS_ADDRESS
 `, 1)
-	program, _, ok := strings.Cut(program, "  /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --serve-tabs")
+	program, _, ok := strings.Cut(program, "  /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --serve")
 	if !ok {
 		t.Fatal("missing account browser opener")
 	}

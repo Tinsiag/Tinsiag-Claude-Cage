@@ -8,7 +8,7 @@ const { page, browser, state, errors } = await createWorkbench({
     state.settings.timezone = "America/Los_Angeles";
     await page.route("**/api/settings/probe", (route) => {
       probes.push(route.request().postDataJSON());
-      return route.fulfill({ json: { ip: "8.8.8.8", country: "United States", country_code: "US", timezone: "" } });
+      return route.fulfill({ json: { ip: "8.8.8.8", country: "United States", country_code: "US", source: "api.ip2location.io", timezone: "" } });
     });
   },
 });
@@ -33,6 +33,7 @@ try {
   await ip2.check();
   await page.getByRole("button", { name: "检测当前出口" }).click();
   await page.getByText("United States", { exact: true }).first().waitFor({ timeout: 4000 });
+  assert.match(await page.locator(".settings-exit-meta").filter({ hasText: "8.8.8.8" }).innerText(), /api\.ip2location\.io/);
   assert.equal(probes.at(-1).location_ip2location_fallback, true);
   assert.equal(probes.at(-1).location_ipinfo_fallback, false);
   await save.click();

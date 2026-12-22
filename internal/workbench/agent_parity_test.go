@@ -314,7 +314,7 @@ func TestAgentParityBrowserHomeFailureAndLength(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parityDecode[map[string]string](t, data)["browser_home_url"] != replacement {
+	if parityDecode[map[string]any](t, data)["browser_home_url"] != replacement {
 		t.Fatal("Agent cannot read UI homepage")
 	}
 	const final = "https://agent.example.test/"
@@ -322,7 +322,7 @@ func TestAgentParityBrowserHomeFailureAndLength(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parityDecode[map[string]string](t, parityUI(t, s, "GET", "/api/browser/preferences", nil, 200))["browser_home_url"] != final {
+	if parityDecode[map[string]any](t, parityUI(t, s, "GET", "/api/browser/preferences", nil, 200))["browser_home_url"] != final {
 		t.Fatal("UI missed Agent homepage")
 	}
 	var saved Preferences

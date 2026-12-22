@@ -995,7 +995,13 @@ func (s *Server) checkExitPolicy(ctx context.Context, cfg cage.Config, ip string
 	state, message := policy.Evaluate(ip, &observed)
 	s.mu.Lock()
 	s.recordLocationProbeLocked(loc, nil)
+	preview := s.lastSettingsProbe
 	s.mu.Unlock()
+	if state == cage.CheckFailed {
+		if detail := locationDisagreement(preview, loc); detail != "" {
+			message += "。" + detail
+		}
+	}
 	return state, message
 }
 

@@ -39,9 +39,51 @@ func FrameAfter(query string) (string, bool) {
 	return match[1], true
 }
 
+func validCursorQuery(rawQuery string) bool {
+	if rawQuery == "" {
+		return true
+	}
+	fields := strings.Split(rawQuery, "&")
+	if len(fields) > 2 {
+		return false
+	}
+	var after string
+	var hasEpoch bool
+	for _, field := range fields {
+		key, value, _ := strings.Cut(field, "=")
+		switch key {
+		case "after":
+			if after != "" || value == "" {
+				return false
+			}
+			after = value
+		case "epoch":
+			if hasEpoch || !epochID.MatchString(value) {
+				return false
+			}
+			hasEpoch = true
+		default:
+			return false
+		}
+	}
+	if after == "" {
+		return false
+	}
+	for _, digit := range after {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	_, err := strconv.ParseUint(after, 10, 64)
+	return err == nil
+}
+
 func allowed(method string, u *url.URL) bool {
 	if u == nil || u.RawPath != "" || u.Opaque != "" || u.User != nil || u.Fragment != "" || u.ForceQuery {
 		return false
+	}
+	if u.Path == NotificationPath {
+		return method == http.MethodGet && validCursorQuery(u.RawQuery)
 	}
 	if u.Path == "/api/mobile/cli/sessions" && u.RawQuery == "archived=true" {
 		return method == http.MethodGet
@@ -76,42 +118,7 @@ func allowed(method string, u *url.URL) bool {
 	if method != http.MethodGet {
 		return false
 	}
-	if u.RawQuery == "" {
-		return true
-	}
-	fields := strings.Split(u.RawQuery, "&")
-	if len(fields) > 2 {
-		return false
-	}
-	var after string
-	var hasEpoch bool
-	for _, field := range fields {
-		key, value, _ := strings.Cut(field, "=")
-		switch key {
-		case "after":
-			if after != "" || value == "" {
-				return false
-			}
-			after = value
-		case "epoch":
-			if hasEpoch || !epochID.MatchString(value) {
-				return false
-			}
-			hasEpoch = true
-		default:
-			return false
-		}
-	}
-	if after == "" {
-		return false
-	}
-	for _, digit := range after {
-		if digit < '0' || digit > '9' {
-			return false
-		}
-	}
-	_, err := strconv.ParseUint(after, 10, 64)
-	return err == nil
+	return validCursorQuery(u.RawQuery)
 }
 
 // Reply carries only application data. Browser cookies, redirects, hop headers

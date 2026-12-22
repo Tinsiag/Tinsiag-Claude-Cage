@@ -4,7 +4,10 @@ from contextlib import closing
 import json
 import os
 import re
-import shutil
+import secrets
+import threading
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
 import signal
 import socket
 import subprocess
@@ -12,7 +15,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 DESKTOP_UPDATE_LOCALE_RE = re.compile(r"^[A-Za-z0-9-]+$")
 DESKTOP_UPDATE_OPENER = "/usr/local/bin/xdg-open"
@@ -64,7 +67,9 @@ def firefox_profile():
     return Path.home() / ".mozilla/firefox/default"
 
 
-STYLESHEET = 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);'
+OLD_TOOLBAR = "#TabsToolbar, #nav-bar, #PersonalToolbar { visibility: collapse !important; }"
+FIREFOX = "firefox-esr"
+CHROME = "/usr/bin/google-chrome-stable"
 CRASH_RESTORE = "browser.sessionstore.resume_from_crash"
 
 # Only for upgrading profiles. Firefox copies user.js entries to prefs.js.
@@ -221,13 +226,21 @@ def replace_prefs(path, original, lines):
     os.replace(out.name, path)
 
 
-def prepare_profile(profile, tabs=False):
+def prepare_profile(profile):
     profile.mkdir(mode=0o700, parents=True, exist_ok=True)
     startup = profile / "user.js"
     saved = profile / "prefs.js"
     original = startup.read_text() if startup.exists() else ""
     entries = set(original.splitlines())
-    needs_style = tabs and STYLESHEET not in entries
+    # Retire only our exact rule. Keep user styles, bookmarks and sessions.
+    sheet = profile / "chrome/userChrome.css"
+    if sheet.is_file():
+        css = sheet.read_text()
+        replace_prefs(sheet, css, [line for line in css.splitlines(keepends=True)
+                                    if line.strip() != OLD_TOOLBAR])
+    manifest = Path.home() / ".mozilla/native-messaging-hosts/desktop.tabs.json"
+    if profile == firefox_profile() and manifest.is_file() and "tabs@desktop.local" in manifest.read_text():
+        manifest.unlink()
     legacy = set()
     if ('user_pref("browser.startup.page", 0);' in entries and
             'user_pref("network.trr.mode", 5);' in entries):
@@ -243,33 +256,27 @@ def prepare_profile(profile, tabs=False):
 
     # Update prefs.js before removing the old startup entries, so a failed
     # migration can safely run again. Never replace the Firefox profile.
-    if saved.exists() and (legacy or needs_style):
+    if saved.exists() and legacy:
         content = saved.read_text()
         obsolete = legacy.copy()
         if 'user_pref("remote.prefs.recommended.applied", true);' in content:
             obsolete.update(pref_lines(OLD_AUTOMATION))
-        if tabs:
-            # Old profiles may have only this stale system-extension restriction.
-            obsolete.add('user_pref("extensions.enabledScopes", 5);')
-            # Firefox skips system extension discovery if it already scanned
-            # this build. Expire just that cache key once on upgrade.
-            obsolete.update(line for line in content.splitlines()
-                            if line.startswith('user_pref("extensions.lastAppBuildId",'))
         replace_prefs(saved, content, [line for line in content.splitlines(keepends=True)
                                        if line.strip() not in obsolete])
 
     lines = [line for line in original.splitlines(keepends=True) if line.strip() not in legacy]
     # Firefox defers interrupted sessions for manual restore instead of
     # opening a recovery tab alongside the homepage. Keep explicit choices.
-    defer_restore = tabs and not any(
-        line.strip().startswith(f'user_pref("{CRASH_RESTORE}",') for line in lines)
-    if needs_style or defer_restore:
-        if lines and not lines[-1].endswith("\n"):
-            lines.append("\n")
-        if needs_style:
-            lines.append(STYLESHEET + "\n")
-        if defer_restore:
-            lines.append(f'user_pref("{CRASH_RESTORE}", false);\n')
+    defaults = {CRASH_RESTORE: False}
+    if not saved.exists() and not original:
+        defaults.update({"browser.shell.checkDefaultBrowser": False,
+                         "browser.aboutwelcome.enabled": False,
+                         "browser.startup.homepage_override.mstone": "ignore"})
+    for key, value in defaults.items():
+        if not any(line.strip().startswith(f'user_pref("{key}",') for line in lines):
+            if lines and not lines[-1].endswith("\n"):
+                lines.append("\n")
+            lines.append(f'user_pref("{key}", {json.dumps(value)});\n')
     replace_prefs(startup, original, lines)
 
 
@@ -331,9 +338,7 @@ def send_account_address(path, address, login_id="", action="open"):
             data = (login_id + "\0" + action + "\0").encode("ascii") + data
         connection.sendall(data)
         connection.shutdown(socket.SHUT_WR)
-        # Desktop starts Firefox on the first link. Let the controller report
-        # startup failure or success before the caller times out. Live tab
-        # commands still have their own five-second deadline.
+        # Desktop can start the browser on demand.
         if action != "--finish-login" and not path.with_name("browser-only").is_file():
             connection.settimeout(CONTROLLER_OPEN_TIMEOUT + 1)
         return 0 if connection.recv(1) == b"1" else 1
@@ -372,6 +377,8 @@ def account_opener(args):
     if not login_id and not args[0].startswith(("-", "http://", "https://", "about:")):
         os.execv(DESKTOP_UPDATE_OPENER, [DESKTOP_UPDATE_OPENER, args[0]])
     path = Path("/run", "desktop-" + account, "account-browser.sock")
+    if args == ["--show-desktop"] and not login_id:
+        return send_account_address(path, "", "0" * 24, "--show-desktop")
     if args[0] in ("--finish-login", "--resume-login"):
         if not login_id:
             return 2
@@ -444,58 +451,92 @@ def close_browser_windows(children):
         pass
 
 
-def serve_account_browser(browser_only, tabs=False):
-    # This process inherits the selected Desktop display, keyring and network
-    # namespace. Only its workspace user can reach this filesystem socket.
+def handoff(address):
+    # Keep authorization parameters out of ps and service diagnostics. A
+    # loopback redirect is consumed once and expires even on startup failure.
+    if not address.startswith(("http://", "https://")):
+        return address
+    # The homepage may wait behind a first-run dialog. Simple origins
+    # have no credentials or path data and need no temporary redirect.
+    parts = urlsplit(address)
+    if parts.path in ("", "/") and not parts.query and not parts.fragment:
+        return address
+    path = "/" + secrets.token_urlsafe(24)
+
+    class Redirect(BaseHTTPRequestHandler):
+        timeout = 2
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path != path:
+                self.send_error(404)
+                return
+            self.send_response(302)
+            self.send_header("Location", quote(address, safe=":/?#[]@!$&'()*+,;=%~"))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.server.used = True
+
+    # HTTPServer resolves a hostname synchronously on bind. A slow resolver
+    # must not block the account opener or the launch of a loopback redirect.
+    server = TCPServer(("127.0.0.1", 0), Redirect)
+    server.used = False
+
+    def deliver():
+        with server:
+            deadline = time.monotonic() + CONTROLLER_OPEN_TIMEOUT
+            while not server.used and time.monotonic() < deadline:
+                server.timeout = max(0, deadline - time.monotonic())
+                server.handle_request()
+
+    threading.Thread(target=deliver, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_address[1]}{path}"
+
+
+def activate(pid):
+    # xdotool searches only this account's private X display.
+    try:
+        subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid),
+                        "windowactivate", "%1"], timeout=3,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        # A cold launch can still be waiting for the first window.
+        pass
+
+
+def serve_account_browser(browser_only):
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    settings = Path.home().parent / "browser.json"
+    options = json.loads(settings.read_text()) if settings.is_file() else {}
+    home = browser_address(options.get("home", "about:newtab"))
+    chrome = options.get("engine") == "chrome" and os.access(CHROME, os.X_OK)
     profile = firefox_profile()
-    browser = shutil.which("firefox-esr")
-    if not browser:
-        return 1
     env = clean_environment()
     env.pop("CLAUDE_CONFIG_DIR", None)
-    flags = browser_flags(profile)
     children = []
-    if tabs:
-        # Only the opener can submit a saved login URL. It stays off argv and
-        # never enters the display's tab stream.
-        prepare_profile(profile, tabs=True)
-        hosts = Path.home() / ".mozilla/native-messaging-hosts"
-        hosts.mkdir(mode=0o700, parents=True, exist_ok=True)
-        manifest = hosts / "desktop.tabs.json"
-        manifest.write_text(json.dumps({
-            "name": "desktop.tabs", "description": "Tab controls", "type": "stdio",
-            "path": str(Path(__file__).resolve().with_name("tab-host.mjs")),
-            "allowed_extensions": ["tabs@desktop.local"],
-        }))
-        controller = subprocess.Popen(
-            ["/usr/bin/node", str(Path(__file__).with_name("account-tabs.mjs")),
-             "browser" if browser_only else "desktop"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
-        )
-        children.append(controller)
 
     def open_address(address):
         nonlocal children
         address = browser_address(address)
-        if tabs:
-            import select
-            controller.stdin.write((json.dumps(address) + "\n").encode())
-            controller.stdin.flush()
-            if not select.select([controller.stdout], [], [], CONTROLLER_OPEN_TIMEOUT)[0] or controller.stdout.readline() != b"1\n":
-                raise OSError("browser could not open the page")
-            return
         children = [child for child in children if child.poll() is None]
-        if not children:
-            prepare_profile(profile)
-        elif not address and browser_only:
+        if not address and children:
+            if not browser_only:
+                activate(children[0].pid)
             return
-        child = subprocess.Popen(
-            [browser, *flags, "--new-tab" if children else "--new-window", address or "about:newtab"], env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        # Firefox normally forwards a new tab to its profile's existing
-        # process and exits. Report an immediate startup or forwarding error.
+        if not address or address == "about:newtab":
+            address = home
+        if chrome:
+            command = [CHROME, "--user-data-dir=" + str(Path.home() / ".config/google-chrome"),
+                       "--no-default-browser-check"]
+        else:
+            if not children:
+                prepare_profile(profile)
+            command = [FIREFOX, *browser_flags(profile), "--new-tab" if children else "--new-window"]
+        child = subprocess.Popen([*command, handoff(address)], env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             code = child.wait(timeout=0.5)
         except subprocess.TimeoutExpired:
@@ -503,6 +544,8 @@ def serve_account_browser(browser_only, tabs=False):
         else:
             if code:
                 raise OSError("browser could not open the page")
+        if children and not browser_only:
+            activate(children[0].pid)
 
     # Only an explicit Code login may be resumed. Never write its URL to a
     # workbench event, profile metadata or log. The CLI releases it on exit.
@@ -515,6 +558,10 @@ def serve_account_browser(browser_only, tabs=False):
         key, action, address = message.split("\0", 2)
         if not re.fullmatch("[a-f0-9]{24}", key):
             raise ValueError("invalid login")
+        if action == "--show-desktop" and not browser_only:
+            if any(child.poll() is None for child in children):
+                activate(int((runtime / "app-pid").read_text()))
+            return
         if action == "--finish-login":
             pending.pop(key, None)
             return
@@ -541,9 +588,7 @@ def serve_account_browser(browser_only, tabs=False):
         bound = False
         try:
             signal.signal(signal.SIGTERM, stop)
-            # The socket signals readiness to both systemd's launcher and
-            # interactive logins. Don't start a page request's 5s timeout
-            # while Firefox is still loading its tab extension.
+            # Publish the opener only after starting the standalone browser.
             if browser_only:
                 open_address("")
             server.bind(str(path))
@@ -551,7 +596,7 @@ def serve_account_browser(browser_only, tabs=False):
             path.chmod(0o600)
             server.listen(8)
             server.settimeout(0.5)
-            while (not tabs and not browser_only) or any(child.poll() is None for child in children):
+            while not browser_only or any(child.poll() is None for child in children):
                 for key, (_, deadline) in list(pending.items()):
                     if deadline <= time.monotonic():
                         del pending[key]
@@ -565,7 +610,7 @@ def serve_account_browser(browser_only, tabs=False):
                         with connection.makefile("rb") as incoming:
                             handle_request(incoming.read(MAX_ADDRESS + 64).decode("utf-8"))
                         connection.sendall(b"1")
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, subprocess.TimeoutExpired):
                         # A failed open closes this request without exposing its URL.
                         pass
         finally:
@@ -575,10 +620,7 @@ def serve_account_browser(browser_only, tabs=False):
             running = [child for child in children if child.poll() is None]
             if running:
                 try:
-                    if tabs:
-                        controller.stdin.close()
-                    else:
-                        close_browser_windows(running)
+                    close_browser_windows(running)
                     deadline = time.monotonic() + 3
                     for child in running:
                         child.wait(timeout=max(0, deadline - time.monotonic()))
@@ -605,9 +647,7 @@ def main(address):
         return 2
     if claude_desktop_update(url) and request_workbench("--desktop-update"):
         return 0
-    browser = shutil.which("firefox-esr")
-    if not browser:
-        return 1
+    browser = FIREFOX
     temporary = os.environ["XDG_RUNTIME_DIR"]
     env = clean_environment(os.environ)
     regular = firefox_profile()
@@ -617,14 +657,14 @@ def main(address):
         prepare_profile(regular)
     except OSError:
         pass
-    os.execve(browser, [browser, *browser_flags(regular), address], env)
+    os.execvpe(browser, [browser, *browser_flags(regular), address], env)
 
 
 if __name__ == "__main__":
     try:
         args = sys.argv[1:]
-        if len(args) == 2 and args[0] in ("--serve", "--serve-tabs") and args[1] in ("browser", "start"):
-            sys.exit(serve_account_browser(args[1] == "browser", args[0] == "--serve-tabs"))
+        if len(args) == 2 and args[0] == "--serve" and args[1] in ("browser", "start"):
+            sys.exit(serve_account_browser(args[1] == "browser"))
         if args and args[0] == "--account-id":
             result = account_opener(args[1:])
             if result == 1:
@@ -633,5 +673,5 @@ if __name__ == "__main__":
         sys.exit(main(args[0]) if len(args) == 1 else 2)
     except (OSError, ValueError):
         if len(sys.argv) > 1 and sys.argv[1] == "--account-id":
-            print("浏览器未能打开页面，请检查 Firefox 后重试。", file=sys.stderr)
+            print("浏览器未能打开页面，请检查浏览器后重试。", file=sys.stderr)
         sys.exit(1)

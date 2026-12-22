@@ -8,10 +8,12 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/appupdate"
+	"github.com/Lee-xeo/Claude-Cage/internal/appupdate/catalog"
 	"github.com/Lee-xeo/Claude-Cage/internal/appupdate/managed"
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
@@ -37,7 +39,7 @@ func runHostUpdate(ctx context.Context, config string, opts hostUpdateOptions, s
 	fmt.Fprintln(stderr, "正在检查 Cage 应用更新…")
 	release, err := managed.Updater().Check(ctx, config)
 	if err != nil {
-		return err
+		return hostCheckError(release, err)
 	}
 	if release.Phase == "current" {
 		fmt.Fprintf(stdout, "Cage %s 已是当前更新通道的最新版本。\n", release.CurrentVersion)
@@ -48,6 +50,13 @@ func runHostUpdate(ctx context.Context, config string, opts hostUpdateOptions, s
 		return nil
 	}
 	return installHostUpdate(ctx, config, release, stdin, stdout, stderr, opts.assumeYes)
+}
+
+func hostCheckError(release appupdate.State, err error) error {
+	if at, parseErr := time.Parse(time.RFC3339, release.RetryAt); parseErr == nil {
+		return fmt.Errorf("%w。可于 %s 后重试，也可以查看发行说明和下载地址 https://github.com/%s/releases", err, at.Local().Format(time.DateTime+" MST"), catalog.Repository)
+	}
+	return err
 }
 
 func confirmHostUpdate(ctx context.Context, in *os.File, out io.Writer, prompt string, assumeYes bool) error {

@@ -64,7 +64,7 @@ func TestHostUpdateUsesProxyWithoutCageProfile(t *testing.T) {
 	tr := client.Transport.(*updateTransport).host.(*http.Transport)
 	tr.TLSClientConfig = origin.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 	tr.TLSClientConfig.ServerName = "example.com"
-	got := checkAbout(context.Background(), client, version.Build{Version: "0.1.0", Commit: commit})
+	got := checkAbout(context.Background(), client, version.Build{Version: "0.1.0", Commit: commit}, AboutCheck{})
 	if connects.Load() == 0 || got.Source.Status != "current" || got.Release.Status != "available" {
 		t.Fatalf("CONNECTs=%d result=%+v", connects.Load(), got)
 	}
@@ -97,7 +97,7 @@ func TestUpdateTransportFallsBackOnlyOnConnectionFailure(t *testing.T) {
 	}
 	client := updateHTTPClient(tr)
 	defer client.CloseIdleConnections()
-	got := checkAbout(context.Background(), client, version.Build{Version: "0.1.0"})
+	got := checkAbout(context.Background(), client, version.Build{Version: "0.1.0"}, AboutCheck{})
 	if fallbacks.Load() != 1 || got.Source.Status != "unknown" || got.Release.Status != "available" {
 		t.Fatalf("fallbacks=%d result=%+v", fallbacks.Load(), got)
 	}
@@ -170,7 +170,7 @@ func TestLiveAboutWithStoppedCageProxy(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	got := Updater{}.CheckAbout(ctx, filepath.Join(t.TempDir(), "not-configured.json"))
+	got := new(AboutChecks).Check(ctx, Updater{}, filepath.Join(t.TempDir(), "not-configured.json"))
 	if got.Source.Status == "failed" || !validCommit(got.Source.Commit) || got.Release.Status == "failed" || got.Release.Version == "" {
 		t.Fatalf("host-only check: %+v", got)
 	}

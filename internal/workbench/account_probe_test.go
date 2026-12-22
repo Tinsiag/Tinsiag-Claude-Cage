@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeFakeTool(t *testing.T, dir, name, body string) {
@@ -340,6 +343,36 @@ func TestClassifyAccountProbeError(t *testing.T) {
 				t.Fatalf("classified error %v does not unwrap to %v", got, tc.err)
 			}
 		})
+	}
+}
+
+func TestLoginNoticeWhenRunningAccountReadTimesOut(t *testing.T) {
+	s := testServer(t)
+	id := strings.Repeat("a", 24)
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{}, PendingLogin: id}); err != nil {
+		t.Fatal(err)
+	}
+	// A local listener that never sends the SSH greeting keeps the real
+	// client running until the account read expires.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := os.MkdirAll(s.instanceDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf("Host *\n  HostName 127.0.0.1\n  Port %d\n", listener.Addr().(*net.TCPAddr).Port)
+	if err := os.WriteFile(filepath.Join(s.instanceDir(), "ssh.config"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	err = s.confirmClaudeLogin(ctx, id)
+	panel, list, viewErr := s.claudePanelView(t.Context())
+	if viewErr != nil || list.PendingLogin != id || !errors.Is(err, context.DeadlineExceeded) ||
+		!strings.Contains(panel.LoginNotice, "读取账号状态超时") {
+		t.Fatalf("login after timeout: notice=%q pending=%q probe=%v panel=%v", panel.LoginNotice, list.PendingLogin, err, viewErr)
 	}
 }
 

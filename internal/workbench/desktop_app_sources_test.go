@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -56,6 +58,98 @@ func TestDesktopInstallHostsRequireReviewedPluginContents(t *testing.T) {
 	}
 	if plan, err := prepareDesktopAppInstall(target, review); err != nil || len(plan.httpsHosts) != 0 || plan.unreviewedPlugin != target.plugin {
 		t.Fatalf("edited resolver received %+v (%v)", plan, err)
+	}
+}
+
+func TestAntigravityArchiveLauncher(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the archive installer runs in Debian and needs Bash and POSIX executable bits")
+	}
+	dir := t.TempDir()
+	manifest := `{"name":"antigravity-app","version":"0.1.1","description":"fixture","engines":{"cage":">=0.2.1"},"kind":"guest","permissions":[],"contributes":{"desktopApps":[{"id":"antigravity","title":"App","source":{"type":"archive","resolve":["resolve.py"],"hosts":["dl.example.org"]},"command":["antigravity"]}]}}`
+	for name, contents := range map[string]string{"plugin.json": manifest, "resolve.py": "print('fixture')\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := hostbridge.LoadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := desktopAppTarget{plugin: m.Name, dir: dir, app: m.Contributes.DesktopApps[0], id: desktopAppInstance(m.Name, "antigravity")}
+	digest, err := hostbridge.PluginDigest(dir, target.plugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name          string
+		reviewed, old bool
+		renamed, want string
+	}{
+		{"renamed", true, false, "binary", "new"},
+		{"old", true, true, "", "old"},
+		{"prefer declared", true, true, "binary", "old"},
+		{"missing", true, false, "", ""},
+		{"linked outside", true, false, "symlink", ""},
+		{"not executable", true, false, "data", ""},
+		{"unreviewed", false, false, "binary", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			review := reviewedDesktopApps[target.plugin]
+			if tc.reviewed {
+				review.digests = []string{digest}
+			}
+			plan, err := prepareDesktopAppInstall(target, review)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Use the verified installer variables and the real pre-activation
+			// check on a private release. Do not download or run as root.
+			start := strings.LastIndex(plan.script, "\napp_id=")
+			end := strings.Index(plan.script, linuxAppInstall)
+			check := strings.Index(linuxAppInstall, "program=$(")
+			activate := strings.Index(linuxAppInstall, `sudo ln -sfn "releases/`)
+			if start < 0 || end <= start || check < 0 || activate <= check {
+				t.Fatal("archive check not found")
+			}
+			release := t.TempDir()
+			write := func(path, body string) {
+				if err := os.WriteFile(path, []byte("#!/bin/sh\necho "+body+"\n"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.old {
+				write(filepath.Join(release, "antigravity"), "old")
+			}
+			renamed := filepath.Join(release, "antigravity-app")
+			switch tc.renamed {
+			case "binary":
+				write(renamed, "new")
+			case "data":
+				if err := os.WriteFile(renamed, []byte("not a program"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				outside := filepath.Join(t.TempDir(), "other")
+				write(outside, "outside")
+				if err := os.Symlink(outside, renamed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := `set -eu
+release=$1
+sudo() { case "$1" in test|ln) "$@" ;; rm) : ;; *) exit 97 ;; esac; }
+` + plan.script[start:end] + linuxAppInstall[check:activate] + `"$release/$program"`
+			cmd := exec.Command("bash", "-c", script, "bash", release)
+			out, err := cmd.CombinedOutput()
+			if tc.want == "" {
+				if err == nil || !strings.Contains(string(out), "已保留原版本") {
+					t.Fatalf("expected rejection, got %s (%v)", out, err)
+				}
+			} else if err != nil || strings.TrimSpace(string(out)) != tc.want {
+				t.Fatalf("expected %s launcher, got %s (%v)", tc.want, out, err)
+			}
+		})
 	}
 }
 

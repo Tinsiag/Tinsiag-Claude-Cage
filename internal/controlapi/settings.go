@@ -16,6 +16,7 @@ type Preferences struct {
 	HostPluginsOff        string `json:"host_plugins_off,omitempty"`
 	MobileRelay           string `json:"mobile_relay,omitempty"`
 	Workspace             string `json:"workspace"`
+	BrowserEngine         string `json:"browser_engine,omitempty"`
 	BrowserHomeURL        string `json:"browser_home_url"`
 	ClaudeTerminalCommand string `json:"claude_terminal_command"`
 	Keyboard              string `json:"keyboard"`

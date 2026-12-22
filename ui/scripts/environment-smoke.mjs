@@ -4,20 +4,40 @@ import { fileURLToPath } from "node:url";
 import { createWorkbench } from "./workbench-fixture.mjs";
 
 const output = new URL(
-  "../../docs/test-reports/2026-10-31-environment/",
+  process.env.CAGE_ENV_CAPTURE || "../../docs/test-reports/2026-10-31-environment/",
   import.meta.url,
 );
 await fs.mkdir(output, { recursive: true });
-const { browser, page, state, errors } = await createWorkbench();
+const launches = [];
+const instance = { id: "a".repeat(24), browser_profile: true, browser_standalone: true,
+  label: "浏览器", running: false, browser_only: true, generation: 1 };
+const { browser, page, state, errors } = await createWorkbench({
+  beforeNavigate: async (page, state) => {
+    state.status.account_desktops_supported = true;
+    await page.route("**/api/desktop-instances", route => route.fulfill({
+      json: { supported: true, accounts: [], instances: [instance] },
+    }));
+    await page.route("**/api/claude-account-browsers", route => route.fulfill({ json: instance }));
+    await page.route("**/api/desktop-instances/*/browser", route => {
+      launches.push(state.settings.browser_home_url);
+      instance.running = true;
+      return route.fulfill({ json: { running: false } });
+    });
+    await page.route("**/api/desktop-instances/*/vnc-credentials", route => route.fulfill({
+      json: { native_input: false, display_scale: 1 },
+    }));
+  },
+});
 const shot = (name) =>
   page.screenshot({
     path: fileURLToPath(new URL(name + ".png", output)),
     animations: "disabled",
   });
 try {
+  page.setDefaultTimeout(6000);
   assert.equal(
     await page.getByRole("button", { name: "添加项目", exact: true }).isDisabled(),
-    true,
+    false,
   );
   assert.equal(
     await page.getByRole("button", { name: /^打开浏览器/ }).isDisabled(),
@@ -31,11 +51,8 @@ try {
     .click();
   await page.getByRole("heading", { name: "Cage 环境已就绪" }).waitFor();
   await page.getByText("环境运行正常", { exact: true }).waitFor();
-  assert.ok(
-    (await page
-      .getByRole("img", { name: "环境运行正常，网络检查通过" })
-      .count()) >= 2,
-  );
+  assert.equal(await page.locator(".environment-shield.healthy").count(), 2);
+  await page.locator(".status-bar").getByRole("img", { name: "环境运行正常，网络检查通过" }).waitFor();
   assert.equal(state.saves.length, 0);
   const links = await page
     .getByRole("navigation", { name: "主导航" })
@@ -45,39 +62,26 @@ try {
   assert.ok(links.some((text) => /浏览器/.test(text)));
   await shot("running");
   await page.getByRole("button", { name: /^打开浏览器/ }).click();
-  await page.getByLabel("网页地址或搜索").waitFor();
-  await page.waitForFunction(
-    () =>
-      document.querySelector('[aria-label="网页地址或搜索"]')?.value ===
-      "https://www.bing.com/",
-  );
-  assert.equal(state.tabs[0].url, "https://www.bing.com/");
-  await page.getByRole("button", { name: "浏览器菜单", exact: true }).click();
-  await page.getByRole("menuitem", { name: "设置", exact: true }).click();
-  await page.getByLabel("新标签页地址", { exact: true }).fill("https://example.com/start");
-  assert.equal(
-    await page.getByRole("button", { name: "保存并重启", exact: true }).count(),
-    0,
-  );
+  await page.locator(".account-desktop-screen:visible").waitFor();
+  assert.equal(launches[0], "https://www.bing.com/");
   const starts = state.requests.filter((r) => r.path === "/start").length;
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const home = page.getByLabel("启动主页", { exact: true });
+  await home.fill("https://example.com/start");
   await shot("settings");
-  await page.getByRole("button", { name: "保存地址", exact: true }).click();
-  await page.getByText("已保存", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "关闭 设置", exact: true }).click();
+  const save = page.locator(".settings-row").filter({ has: home }).getByRole("button", { name: "保存" });
+  await save.click();
+  await save.waitFor({ state: "hidden" });
+  await page.locator("#settings-back").click();
   assert.equal(state.settings.browser_home_url, "https://example.com/start");
-  assert.equal(
-    state.requests.filter((r) => r.path === "/start").length,
-    starts,
-  );
+  assert.equal(state.requests.filter((r) => r.path === "/start").length, starts);
+  instance.running = false;
+  instance.generation++;
   await page.reload();
   await page.getByRole("heading", { name: "Cage 环境已就绪" }).waitFor();
   await page.getByRole("button", { name: /^打开浏览器/ }).click();
-  await page.getByRole("button", { name: "新建网页", exact: true }).click();
-  await page.waitForFunction(
-    () =>
-      document.querySelector('[aria-label="网页地址或搜索"]')?.value ===
-      "https://example.com/start",
-  );
+  await page.locator(".account-desktop-screen:visible").waitFor();
+  assert.equal(launches[1], "https://example.com/start");
   state.status.safety.gate.until = new Date(Date.now() - 1000).toISOString();
   await page.getByText("离线可用", { exact: true }).waitFor();
   assert.equal(await page.locator(".environment-shield.healthy").count(), 0);
