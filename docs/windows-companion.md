@@ -13,6 +13,16 @@ Cage 的 Windows 客户端可以在桌面上常驻一只桌宠，兼容 Codex �
 
 第一次打开开关时如果还没有桌宠，会先让你选择一个桌宠文件夹，例如 `~/.codex/pets/<id>`。导入时只复制 `pet.json` 和它声明的精灵图，原文件夹不会被修改。导入的桌宠存放在 `%USERPROFILE%\.claude-cage\companion\pets`，设置保存在同目录的 `settings.json`。
 
+## 在终端中使用
+
+不打开 Cage 窗口也能使用桌宠。开关处于打开状态时，在 Windows Terminal 等终端运行 `cage claude` 或 `cage <账号名>` 进入交互会话，桌宠会自动出现，气泡、输入面板、氛围条以及暂停和接管都可以使用。
+
+- 多个终端共用一只桌宠。最后一个 `cage claude` 退出或终端关闭后，桌宠随之离开。
+- 打开 Cage 窗口后，由窗口显示桌宠，终端的桌宠自动让位；Cage 退出而终端仍在时，桌宠会回来。
+- 双击桌宠会打开 Cage 窗口。
+- 在桌宠菜单中选择「关闭桌宠」会关掉同一个开关，之后运行 `cage claude` 也不再显示。首次导入桌宠、重新打开开关和调整设置仍需在 Cage 窗口中完成。
+- `cage claude -p`、管道调用和 `cage claude mcp` 之类的子命令不会显示桌宠。
+
 ## 桌宠的交互
 
 | 操作 | 效果 |
@@ -72,6 +82,7 @@ dotnet run --project .\desktop\windows.companion.tests\Cage.Companion.Tests.cspr
 
 - `desktop/windows.companion/`：桌宠库（Cage.Windows 引用）。包括 `CompanionController`、`CompanionStateMachine`、`PetAnimator`、`CompanionWindow`（桌宠）、`CompanionBubble`、`CompanionInput`、`AmbientBorder`/`AmbientRenderer`、`DisplayManager`，以及 `Pets/`（Codex 格式加载、WIC 解码 WebP）。
 - `desktop/windows/CompanionHost.cs`：开关、导入和设置页的 `companion` 原生消息。
+- `desktop/windows/TerminalCompanion.cs`：`Cage.exe --companion`，终端使用的无窗口桌宠。由 `internal/workbench/host_cli_pet_windows.go` 启动，通过 `cage.exe companion-bridge`（`internal/workbench/companion_bridge.go`）收发事件和请求，代替工作台页面。
 - `desktop/windows.companion.dev/`：调试面板与模拟事件源 `MockEventSource`。
 - `ui/src/desktop-pet-settings.jsx`：设置页的「桌宠」一节。
 

@@ -10,24 +10,25 @@ namespace Cage.Windows;
 /// thing that shows or hides it; Claude's work never does. The screen-edge
 /// glow has its own switch and follows real desktop control whether or not
 /// the pet shows. Events and requests go through the workbench page (see
-/// ui/src/companion-bridge.mjs), which holds the session credentials.
+/// ui/src/companion-bridge.mjs), which holds the session credentials; a pet
+/// without the window uses a bridge process instead (TerminalCompanion).
 /// </summary>
 internal sealed class CompanionHost : IDisposable
 {
     private readonly Form owner;
-    private readonly Action<string> postToPage;
+    private readonly Action<string> sendCommand;
     private readonly Action bringForward;
     private CompanionSettings? settings;
     private CodexPetProvider? pets;
     private CompanionController? controller;
     private ShellBridge? bridge;
 
-    /// <param name="postToPage">Runs a script in the workbench page.</param>
+    /// <param name="sendCommand">Hands a request (JSON) to the workbench page, or to the bridge in its place.</param>
     /// <param name="bringForward">Shows Cage's window.</param>
-    public CompanionHost(Form owner, Action<string> postToPage, Action bringForward)
+    public CompanionHost(Form owner, Action<string> sendCommand, Action bringForward)
     {
         this.owner = owner;
-        this.postToPage = postToPage;
+        this.sendCommand = sendCommand;
         this.bringForward = bringForward;
     }
 
@@ -64,7 +65,7 @@ internal sealed class CompanionHost : IDisposable
     private CompanionController Controller()
     {
         if (controller != null) return controller;
-        bridge = new ShellBridge(json => postToPage("window.dispatchEvent(new CustomEvent('cage-companion-command',{detail:" + json + "}));"));
+        bridge = new ShellBridge(sendCommand);
         bridge.OpenRequested += _ => bringForward();
         controller = new CompanionController(Settings, Pets);
         controller.Attach(bridge, bridge);

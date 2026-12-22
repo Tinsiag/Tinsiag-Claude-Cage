@@ -79,7 +79,7 @@ Windows 同时安装了原生 Claude Desktop（MSIX）或 CLI 时，先确认连
 
 ## 桌宠
 
-托盘菜单的「显示桌宠」或「设置 → 外观 → 桌宠」可以让 Codex 格式的桌宠常驻桌面；Claude 操控电脑时它会显示实时进度。详见 [Windows 桌宠](windows-companion.md)。
+托盘菜单的「显示桌宠」或「设置 → 外观 → 桌宠」可以让 Codex 格式的桌宠常驻桌面；Claude 操控电脑时它会显示实时进度。开关打开后，在终端运行 `cage claude` 时无需打开 Cage 窗口也会显示桌宠。详见 [Windows 桌宠](windows-companion.md)。
 
 ## Windows 源码构建
 

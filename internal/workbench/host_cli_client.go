@@ -619,6 +619,9 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 	if action == "login" {
 		return login()
 	}
+	if cliShowsPet(action, tty, args) {
+		defer showCLIPet(config)()
+	}
 	code, err := cliExchange(ctx, c, request, stdin, out, errOut, out)
 	if errors.Is(err, errHostCLILogin) && tty && action == "run" && selector == "" {
 		if loginCode, loginErr := login(); loginErr != nil || loginCode != 0 {

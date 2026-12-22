@@ -86,7 +86,7 @@ internal sealed class MainWindow : Form
             $"Cage {AppUpdater.Version}\n" + InterfaceLanguage.Text("本机隔离编码工作区"),
             InterfaceLanguage.Text("关于 Cage")));
         // The desktop pet switch, like Codex's: on keeps 月薪喵 (or another imported pet) on the desktop.
-        companion = new CompanionHost(this, script => Script(script), RestoreWindow);
+        companion = new CompanionHost(this, command => Script("window.dispatchEvent(new CustomEvent('cage-companion-command',{detail:" + command + "}));"), RestoreWindow);
         var petTrayItem = (ToolStripMenuItem)AddTrayItem("显示桌宠", TrayIconKind.None, (_, _) => ToggleCompanion());
         companion.EnabledChanged += enabled => {
             petTrayItem.Checked = enabled;

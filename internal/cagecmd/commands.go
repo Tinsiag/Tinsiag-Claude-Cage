@@ -17,7 +17,7 @@ func IsCommand(word string) bool {
 	switch word {
 	case "help", "--help", "-h", "version", "--version", "-V", "licenses", "agent", "verify-web-assets", "verify-vm-assets", "guest-os", "interface-language",
 		"container-runtime", "container-configure", "container-install-script", "container-network", "container-tap", "server-entry", "diagnostic-event", "diagnostics", "log-relay", "app-update",
-		"clipboard-files", "upload-files", "browser-file", "desktop-file", "share-project", "serve-desktop", "serve", "desktop", "prepare-update", "init", "stop", "list", "info",
+		"clipboard-files", "upload-files", "browser-file", "desktop-file", "share-project", "companion-bridge", "serve-desktop", "serve", "desktop", "prepare-update", "init", "stop", "list", "info",
 		"proxy-start", "proxy-stop", "vm-start", "up", "login", "shell", "run", "claude", "doctor", "access", "name", "check", "setup", "update", "update-tools", "hostagent", "start", "restart", "status", "install-cli", "account":
 		return true
 	}

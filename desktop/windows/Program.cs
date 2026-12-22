@@ -29,7 +29,9 @@ internal static class Program
             SmokeOutput = output;
             if (File.Exists(output)) File.Delete(output);
         }
-        else if (args.Length != 0) return 2;
+        // The desktop pet alone, for cage claude in a terminal.
+        var companionOnly = args is ["--companion"];
+        if (SmokeOutput == null && !companionOnly && args.Length != 0) return 2;
         // Exit before starting anything from this folder, including the backend
         // that supplies translations: a dialog would also keep this image busy.
         // The update helper opens the installed version when it finishes.
@@ -54,11 +56,12 @@ internal static class Program
         };
         if (RuntimeInformation.ProcessArchitecture != architecture || Environment.OSVersion.Version.Build < minimumBuild)
         {
-            if (SmokeOutput == null)
+            if (SmokeOutput == null && !companionOnly)
                 MessageBox.Show(InterfaceLanguage.Text("Cage 需要匹配的原生 Windows 架构。x64 需要 Windows 10 22H2 或更高版本，ARM64 需要 Windows 11 24H2 或更高版本。"), "Cage");
             return 1;
         }
         var key = InstanceKey();
+        if (companionOnly) return TerminalCompanion.Run(key);
         using var mutex = new Mutex(true, @"Local\Cage-" + key, out var owner);
         var desktopMarker = SingleInstance.DesktopMarker(key, SingleInstance.CurrentDesktop());
         if (!owner)

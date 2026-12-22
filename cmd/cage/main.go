@@ -505,6 +505,15 @@ func run() int {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 		return 0
 	}
+	if args[0] == "companion-bridge" {
+		if len(args) != 1 {
+			return 2
+		}
+		if err := workbench.CompanionBridge(context.Background(), path, os.Stdin, os.Stdout); err != nil {
+			return fail(err)
+		}
+		return 0
+	}
 	if args[0] == "serve-desktop" {
 		if err := workbench.ServeDesktop(path); err != nil {
 			return fail(err)
