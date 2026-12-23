@@ -82,12 +82,16 @@ var clipboardJS string
 //go:embed browser-vault.mjs
 var browserVault string
 
+//go:embed firefox-profile.py
+var firefoxProfile string
+
 //go:embed firefox.mjs
 var firefox string
 
 func firefoxSupportScript() string {
 	return "\nsudo tee /usr/local/lib/browser-wheel.mjs >/dev/null <<'CAGE_BROWSER_WHEEL'\n" + browserWheel + "\nCAGE_BROWSER_WHEEL\n" +
 		"sudo tee /usr/local/lib/browser-launch.mjs >/dev/null <<'CAGE_BROWSER_LAUNCH'\n" + browserLaunch + "\nCAGE_BROWSER_LAUNCH\n" +
+		"sudo tee /usr/local/lib/firefox-profile.py >/dev/null <<'FIREFOX_PROFILE'\n" + firefoxProfile + "\nFIREFOX_PROFILE\n" +
 		"sudo tee /usr/local/lib/firefox.mjs >/dev/null <<'CAGE_BROWSER_LAUNCH'\n" + firefox + "\nCAGE_BROWSER_LAUNCH\n"
 }
 

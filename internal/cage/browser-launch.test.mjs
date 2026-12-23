@@ -7,6 +7,42 @@ import { runInNewContext } from "node:vm";
 import { defaultBrowserExecutable } from "./browser-launch.mjs";
 import { prepareFirefox, Firefox } from "./firefox.mjs";
 
+test("Firefox allows Stripe's device frame and script without disabling tracking protection", async (t) => {
+  const profile = await mkdtemp(join(tmpdir(), "browser-profile-"));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  const startup = join(profile, "user.js");
+  const explicit = 'user_pref("privacy.trackingprotection.fingerprinting.enabled", true);';
+  await writeFile(startup, explicit);
+  for (const port of [null, 19001, 19002]) {
+    await prepareFirefox(profile, "en-US", port);
+    const prefs = await readFile(startup, "utf8");
+    assert.ok(prefs.includes(explicit));
+    assert.doesNotMatch(prefs, /privacy\.trackingprotection\..*", false/);
+    assert.ok(prefs.includes('user_pref("urlclassifier.features.fingerprinting.skipURLs", "https://m.stripe.network/inner.html,https://m.stripe.network/out-*.js");'));
+    assert.equal(prefs.match(/fingerprinting\.skipURLs/g)?.length, 1);
+    if (port) {
+      assert.ok(prefs.includes('user_pref("network.proxy.socks_port", ' + port + ');'));
+      assert.equal(prefs.match(/network\.proxy\.socks_port/g)?.length, 1);
+    }
+  }
+});
+
+test("upgrading a generated Firefox profile follows language changes but keeps a personal override", async (t) => {
+  const profile = await mkdtemp(join(tmpdir(), "browser-profile-"));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  const startup = join(profile, "user.js");
+  await writeFile(startup, 'user_pref("intl.accept_languages", "en-US,en");\n' +
+    'user_pref("intl.locale.requested", "en-US");\n' +
+    'user_pref("browser.shell.checkDefaultBrowser", false);\n' +
+    'user_pref("browser.aboutwelcome.enabled", false);\n');
+  await writeFile(join(profile, "prefs.js"), 'user_pref("intl.locale.requested", "en-US");\n' +
+    'user_pref("intl.accept_languages", "fr-FR,fr");\n');
+  await prepareFirefox(profile, "ja-JP");
+  const prefs = await readFile(startup, "utf8");
+  assert.ok(prefs.includes('user_pref("intl.locale.requested", "ja-JP");'));
+  assert.ok(!prefs.includes("intl.accept_languages"));
+});
+
 test("Firefox startup preserves saved profiles and applies the selected language", async (t) => {
   assert.equal(defaultBrowserExecutable, "/usr/bin/firefox-esr");
   const profile = await mkdtemp(join(tmpdir(), "browser-profile-"));

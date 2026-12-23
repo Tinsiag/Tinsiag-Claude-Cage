@@ -26,6 +26,70 @@ SECOND = "2" * 24
 
 
 class AccountPreferences(unittest.TestCase):
+    def test_browser_follows_language_changes_and_preserves_personal_settings(self):
+        prepare = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))["prepare_profile"]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, BROWSER_LANG="en-US"):
+            profile = Path(tmp)
+            startup = profile / "user.js"
+            saved = profile / "prefs.js"
+            prepare(profile)
+            self.assertIn('user_pref("intl.accept_languages", "en-US,en");', startup.read_text())
+            self.assertIn('user_pref("urlclassifier.features.fingerprinting.skipURLs", '
+                          '"https://m.stripe.network/inner.html,https://m.stripe.network/out-*.js");', startup.read_text())
+            saved.write_text('user_pref("intl.accept_languages", "en-US,en");\n'
+                             'user_pref("intl.locale.requested", "en-US");\n')
+            os.environ["BROWSER_LANG"] = "ja-JP"
+            prepare(profile)
+            self.assertIn('user_pref("intl.accept_languages", "ja-JP,ja");', startup.read_text())
+            self.assertIn('user_pref("intl.locale.requested", "ja-JP");', startup.read_text())
+            self.assertNotIn("en-US", startup.read_text())
+
+            saved.write_text('user_pref("intl.accept_languages", "fr-FR,fr");\n')
+            prepare(profile)
+            self.assertNotIn("intl.accept_languages", startup.read_text())
+            self.assertIn("fr-FR,fr", saved.read_text())
+
+    def test_browser_keeps_explicit_exceptions_and_language(self):
+        prepare = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))["prepare_profile"]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, BROWSER_LANG="en-US"):
+            profile = Path(tmp)
+            startup = profile / "user.js"
+            startup.write_text('user_pref("intl.accept_languages", "fr-FR,fr");\n')
+            (profile / "prefs.js").write_text('user_pref("urlclassifier.features.fingerprinting.skipURLs", "https://example.org/*");\n')
+            prepare(profile)
+            self.assertIn("fr-FR,fr", startup.read_text())
+            self.assertEqual(startup.read_text().count("intl.accept_languages"), 1)
+            self.assertNotIn("fingerprinting.skipURLs", startup.read_text())
+
+    def test_phone_desktop_upgrades_single_language_and_refreshes_proxy(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp, DISPLAY=":79",
+                                                              XDG_RUNTIME_DIR=tmp, BROWSER_LANG="ja-JP"):
+            root = Path(tmp)
+            profile = root / "LoginProfile/firefox"
+            profile.mkdir(parents=True)
+            startup = profile / "user.js"
+            startup.write_text('user_pref("network.proxy.type", 1);\n'
+                               'user_pref("network.proxy.socks", "127.0.0.1");\n'
+                               'user_pref("network.proxy.socks_port", 19001);\n'
+                               'user_pref("browser.shell.checkDefaultBrowser", false);\n'
+                               'user_pref("intl.accept_languages", "en-US");\n')
+            (root / "proxy").write_text("19002")
+            script = root / "phone-desktop/xdg-open"
+            script.parent.mkdir()
+            script.write_text((source.parent / "phone-desktop/xdg-open").read_text().replace("/run/phone-desktop", tmp))
+            shutil.copy(source.with_name("firefox-profile.py"), root)
+            with patch.object(sys, "argv", [str(script), "https://claude.ai/login"]), \
+                    patch("os.execv", side_effect=SystemExit(0)) as launch, self.assertRaises(SystemExit) as stop:
+                runpy.run_path(str(script))
+            self.assertEqual(stop.exception.code, 0)
+            self.assertIn(str(profile), launch.call_args.args[1])
+            prefs = startup.read_text()
+            self.assertIn('"ja-JP,ja"', prefs)
+            self.assertIn("https://m.stripe.network/inner.html", prefs)
+            self.assertIn('user_pref("network.proxy.socks_port", 19002);', prefs)
+            self.assertNotIn("19001", prefs)
+            self.assertNotIn("en-US", prefs)
+
     def test_login_handoff_does_not_depend_on_name_resolution(self):
         from http.client import HTTPConnection
         from urllib.parse import urlsplit
@@ -61,6 +125,7 @@ class AccountPreferences(unittest.TestCase):
                 for name in ("cookies.sqlite", "places.sqlite", "sessionstore.jsonlz4"):
                     self.assertEqual((profile / name).read_bytes(), b"previous data")
 
+    @patch.dict(os.environ, BROWSER_LANG="en-US")
     def test_browser_upgrade_removes_only_previous_preferences(self):
         opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
         with tempfile.TemporaryDirectory() as tmp:
@@ -84,7 +149,11 @@ class AccountPreferences(unittest.TestCase):
             opener["prepare_profile"](profile)
             expected = (personal +
                         'user_pref("browser.sessionstore.resume_from_crash", false);\n')
-            self.assertEqual(startup.read_text(), expected)
+            self.assertTrue(startup.read_text().startswith(expected))
+            self.assertNotIn("ja-JP", startup.read_text())
+            self.assertIn('"en-US,en"', startup.read_text())
+            self.assertFalse(set(old.splitlines()) & set(startup.read_text().splitlines()))
+            expected = startup.read_text()
             self.assertEqual(saved.read_text(), personal + 'user_pref("dom.max_script_run_time", 20);\n')
             custom = 'user_pref("network.trr.mode", 5);\nuser_pref("signon.rememberSignons", false);\n'
             saved.write_text(custom)
@@ -101,7 +170,9 @@ class AccountPreferences(unittest.TestCase):
                            'user_pref("browser.sessionstore.resume_from_crash", true);\n')
             (profile / "user.js").write_text(preferences)
             opener["prepare_profile"](profile)
-            self.assertEqual((profile / "user.js").read_text(), preferences)
+            result = (profile / "user.js").read_text()
+            self.assertTrue(result.startswith(preferences))
+            self.assertEqual(result.count("browser.sessionstore.resume_from_crash"), 1)
 
 
 class ClaudeAccountTests(unittest.TestCase):
@@ -1003,6 +1074,7 @@ printf '%s\\n' "$@"
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             path = Path(tmp)
             opener = path / "open.py"
+            shutil.copy(source.with_name("firefox-profile.py"), path)
             code = source.with_name("desktop-auth-browser.py").read_text()
             code = code.replace('"firefox-esr"', repr(str(path / "firefox-esr")))
             opener.write_text(code.replace('Path("/run", "desktop-"', 'Path(' + repr(tmp) + ', "desktop-"'))

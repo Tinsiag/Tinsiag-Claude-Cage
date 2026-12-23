@@ -251,3 +251,34 @@ func TestProxyDelayDistinguishesLoadedNodeFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestProxyConnectionCountAndUnavailableSnapshot(t *testing.T) {
+	s := testServer(t)
+	var unavailable atomic.Bool
+	serveDelayCore(t, s.profile, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/connections" || unavailable.Load() {
+			w.WriteHeader(503)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"connections": make([]struct{}, 123), "uploadTotal": 800})
+	})
+	for _, down := range []bool{false, true} {
+		unavailable.Store(down)
+		w := request(s, "GET", "/api/proxy/connections", s.origin, "", true)
+		var result struct {
+			Connected   *int
+			Connections []struct{}
+			UploadTotal *int
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+			t.Fatalf("snapshot: %s", w.Body.String())
+		}
+		if down {
+			if result.Connected != nil || result.UploadTotal != nil {
+				t.Error("unavailable core reported zero instead of unknown")
+			}
+		} else if result.Connected == nil || *result.Connected != 123 || len(result.Connections) != 100 {
+			t.Error("connection count truncated with the display list")
+		}
+	}
+}

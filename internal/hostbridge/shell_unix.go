@@ -9,10 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 func userShell() string {
@@ -60,6 +63,35 @@ func shellCommand(command, shell string) (*exec.Cmd, error) {
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return cmd, nil
+}
+
+// Both system tools replace themselves with the original shell. Keep its
+// process group, stdin and argument boundaries, including the entire -c body.
+func yieldToInteractiveWork(cmd *exec.Cmd) {
+	// Let exec report missing shells as start errors. Only pass an absolute
+	// executable name to the launcher, never an option or a PATH lookup.
+	if !filepath.IsAbs(cmd.Path) {
+		return
+	}
+	if _, err := exec.LookPath(cmd.Path); err != nil {
+		return
+	}
+	var tool, flag, level string
+	switch runtime.GOOS {
+	case "darwin":
+		tool, flag, level = "/usr/sbin/taskpolicy", "-c", "utility"
+	case "linux":
+		tool, flag, level = host.SystemTool("/usr/bin/nice"), "-n", "5"
+	default:
+		return // No desktop application on other Unix hosts.
+	}
+	// A minimal Linux installation may lack coreutils. Never substitute a
+	// program from the command's PATH or break an otherwise usable shell.
+	if _, err := exec.LookPath(tool); err != nil {
+		return
+	}
+	cmd.Args = append([]string{tool, flag, level, cmd.Path}, cmd.Args[1:]...)
+	cmd.Path = tool
 }
 
 // hideWindow does nothing here: programs open no window of their own.

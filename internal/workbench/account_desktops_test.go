@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -685,5 +686,38 @@ func TestAccountDesktopFailureDiagnostics(t *testing.T) {
 	msg := events[len(events)-1].Message
 	if !strings.Contains(msg, "action=stop") || !strings.Contains(strings.ToLower(msg), "bad configuration option") || strings.Contains(msg, s.profile) {
 		t.Fatalf("unusable or unredacted failure %s", msg)
+	}
+}
+
+func TestDesktopSwitchWaitsForOriginalJob(t *testing.T) {
+	s := testServer(t)
+	release := make(chan struct{})
+	job, err := s.submitJob("desktop-instance-start", func() error {
+		<-release
+		return errors.New("activation failed")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/agent/jobs/" + job.ID
+	read := func(query string) Job {
+		t.Helper()
+		w := request(s, "GET", path+query, s.origin, "", true)
+		var state Job
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &state) != nil || state.ID != job.ID {
+			t.Fatalf("switch status: %d %s", w.Code, w.Body.String())
+		}
+		return state
+	}
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	timer := time.AfterFunc(5*time.Second, unblock)
+	defer timer.Stop()
+	if !read("").Running {
+		t.Fatal("plain status request waited for the switch")
+	}
+	timer.Reset(30 * time.Millisecond)
+	if result := read("?wait=1"); result.Running || result.Error == "" {
+		t.Fatalf("wait did not return the failed activation: %+v", result)
 	}
 }

@@ -43,7 +43,7 @@ type job struct {
 type jobBuffer struct {
 	mu      sync.Mutex
 	summary cappedBuffer
-	ring    []byte
+	ring    outputTail
 	ringMax int
 	total   int
 }
@@ -60,14 +60,7 @@ func (b *jobBuffer) Write(p []byte) (int, error) {
 	defer b.mu.Unlock()
 	_, _ = b.summary.Write(p)
 	b.total += len(p)
-	if len(p) >= b.ringMax {
-		b.ring = append(b.ring[:0], p[len(p)-b.ringMax:]...)
-		return len(p), nil
-	}
-	b.ring = append(b.ring, p...)
-	if over := len(b.ring) - b.ringMax; over > 0 {
-		b.ring = append(b.ring[:0], b.ring[over:]...)
-	}
+	b.ring.write(p, b.ringMax)
 	return len(p), nil
 }
 
@@ -94,7 +87,7 @@ func (b *jobBuffer) snapshot() (output string, truncated bool, nextOffset int) {
 func (b *jobBuffer) readFrom(offset, maxChunk int) (chunk string, nextOffset, skipped int, truncated bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	base := b.total - len(b.ring)
+	base := b.total - len(b.ring.data)
 	if offset < base {
 		skipped = base - offset
 		offset = base
@@ -102,13 +95,12 @@ func (b *jobBuffer) readFrom(offset, maxChunk int) (chunk string, nextOffset, sk
 	if offset >= b.total {
 		return "", b.total, skipped, skipped > 0
 	}
-	start := offset - base
-	avail := b.ring[start:]
-	if maxChunk > 0 && len(avail) > maxChunk {
-		avail = avail[:maxChunk]
+	size := b.total - offset
+	if maxChunk > 0 && size > maxChunk {
+		size = maxChunk
 		truncated = true
 	}
-	return string(avail), offset + len(avail), skipped, truncated || skipped > 0
+	return b.ring.read(offset-base, size), offset + size, skipped, truncated || skipped > 0
 }
 
 // NewJobs returns an empty set of background commands.

@@ -41,6 +41,14 @@ func AgentStartService(ctx context.Context, configPath string) error {
 
 func (s *Server) agentRoutes(mux desktopclient.RouteRegistrar) {
 	mux.HandleFunc("GET /api/agent/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("wait") == "1" {
+			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+			s.jobs.wait(ctx, r.PathValue("id"))
+			cancel()
+			if r.Context().Err() != nil {
+				return
+			}
+		}
 		job, ok := s.jobs.find(r.PathValue("id"))
 		if !ok {
 			http.Error(w, "Original job no longer available", http.StatusGone)

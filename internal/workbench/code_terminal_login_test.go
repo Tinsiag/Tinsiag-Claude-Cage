@@ -397,6 +397,11 @@ func TestDesktopRefreshDiscardsOutdatedLogin(t *testing.T) {
 			id := strings.Repeat("b", 24)
 			var first atomic.Bool
 			mobileTestSSHRewrite(t, s, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, func(command string) string {
+				// The shared-session handshake is not a catalog observation.
+				// Reassign only when the fallback really inspects the display.
+				if strings.Contains(command, guestSessionReady) {
+					return "exit 1"
+				}
 				email := "current@example.org"
 				if first.CompareAndSwap(false, true) {
 					// The desktop was reassigned while inspection was in flight.

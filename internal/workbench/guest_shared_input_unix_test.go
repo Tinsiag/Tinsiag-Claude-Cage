@@ -36,6 +36,21 @@ func sharedGuest(t *testing.T, s *Server) (home string, starts *atomic.Int32) {
 	return home, starts
 }
 
+func TestDesktopInspectionReturnsLargeCatalogOverSharedConnection(t *testing.T) {
+	s := testServer(t)
+	_, starts := sharedGuest(t, s)
+	// Stopped instances also have entries. A large catalog exceeds the
+	// 64 KiB limit of a single status reply, even without identity data.
+	const probe = `import json
+rows = {f"{i:024x}": {"generation": 0, "running": False} for i in range(1200)}
+rows["default"] = {"generation": 420, "running": True}
+print(json.dumps(rows, separators=(",", ":")))`
+	all, err := s.readDesktopInspection(t.Context(), probe)
+	if err != nil || len(all) != 1201 || !all["default"].Running || all["default"].Generation != 420 || starts.Load() != 1 {
+		t.Fatalf("incomplete catalog: entries=%d default=%+v connections=%d error=%v", len(all), all["default"], starts.Load(), err)
+	}
+}
+
 func TestDesktopFilePollLargeDownloadListKeepsPendingChooser(t *testing.T) {
 	s := testServer(t)
 	_, starts := sharedGuest(t, s)

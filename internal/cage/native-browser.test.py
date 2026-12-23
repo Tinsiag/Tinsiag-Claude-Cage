@@ -95,6 +95,49 @@ class NativeBrowser(unittest.TestCase):
     def test_native_firefox(self):
         self.exercise("firefox")
 
+    def test_activation_waits_for_window_manager_to_publish_focus(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from Xlib import X, Xatom, display
+
+        # Act as the window manager on an otherwise empty Xvfb display.
+        # Openbox briefly clears _NET_ACTIVE_WINDOW during a handoff.
+        conn = display.Display()
+        self.addCleanup(conn.close)
+        root = conn.screen().root
+        active = conn.intern_atom("_NET_ACTIVE_WINDOW")
+        if root.get_full_property(conn.intern_atom("_NET_SUPPORTING_WM_CHECK"), X.AnyPropertyType):
+            self.skipTest("Needs Xvfb without another window manager")
+        root.change_attributes(event_mask=X.SubstructureNotifyMask)
+        target = root.create_window(0, 0, 400, 300, 0, X.CopyFromParent)
+        target.change_property(conn.intern_atom("_NET_WM_PID"), Xatom.CARDINAL, 32, [os.getpid()])
+        target.map()
+        for name, kind, value in (("_NET_SUPPORTED", Xatom.ATOM, active),
+                                  ("_NET_CLIENT_LIST", Xatom.WINDOW, target.id),
+                                  ("_NET_CLIENT_LIST_STACKING", Xatom.WINDOW, target.id)):
+            atom = conn.intern_atom(name)
+            root.change_property(atom, kind, 32, [value])
+            self.addCleanup(root.delete_property, atom)
+        self.addCleanup(root.delete_property, active)
+        conn.sync()
+        with ThreadPoolExecutor(1) as worker:
+            switch = worker.submit(api["activate"], os.getpid())
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if not conn.pending_events():
+                    time.sleep(.01)
+                    continue
+                event = conn.next_event()
+                if event.type == X.ClientMessage and event.client_type == active:
+                    self.assertEqual(event.window.id, target.id)
+                    break
+            else:
+                self.fail("activation request did not reach the window manager")
+            time.sleep(.15)
+            self.assertFalse(switch.done(), "switch returned before the window became active")
+            root.change_property(active, Xatom.WINDOW, 32, [target.id])
+            conn.sync()
+            switch.result(timeout=3)
+
     def test_switch_shared_display(self):
         from Xlib import X, Xatom, display
 

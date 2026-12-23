@@ -984,7 +984,8 @@ func (s *Server) proxyConnections(w http.ResponseWriter, r *http.Request) {
 		} `json:"connections"`
 	}
 	if err := managedproxy.API(r.Context(), s.profile, "GET", "/connections", nil, &response); err != nil {
-		jsonReply(w, map[string]any{"connections": []any{}, "uploadTotal": 0, "downloadTotal": 0})
+		// An unavailable snapshot must not look like an idle, reachable core.
+		jsonReply(w, map[string]any{"connections": []any{}, "connected": nil, "uploadTotal": nil, "downloadTotal": nil})
 		return
 	}
 	items := []any{}
@@ -998,7 +999,7 @@ func (s *Server) proxyConnections(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, map[string]any{"id": c.ID, "host": host, "port": c.Metadata.Port, "network": c.Metadata.Network, "upload": c.Upload, "download": c.Download})
 	}
-	jsonReply(w, map[string]any{"connections": items, "uploadTotal": response.Upload, "downloadTotal": response.Download})
+	jsonReply(w, map[string]any{"connected": len(response.Connections), "connections": items, "uploadTotal": response.Upload, "downloadTotal": response.Download})
 }
 func (s *Server) proxyLogs(w http.ResponseWriter, r *http.Request) {
 	p, err := managedproxy.Load(s.profile)

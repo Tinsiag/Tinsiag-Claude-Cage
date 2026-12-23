@@ -118,7 +118,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     [connections, setConnections] = useState({ connections: [] }),
     [logs, setLogs] = useState([]),
     [port, setPort] = useState(""),
-    [rates, setRates] = useState({ up: 0, down: 0 });
+    [rates, setRates] = useState(null);
   const [manual, setManual] = useState(emptyManual);
   const [routeDraft, setRouteDraft] = useState(null);
   const [routeTest, setRouteTest] = useState(null);
@@ -183,7 +183,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
   const wantConnections = tab === "connections";
   useEffect(() => {
     if (!windowVisible || (!wantConnections && !wantDiagnostics)) return;
-    let cancelled = false;
+    let cancelled = false, timer;
     const tick = async () => {
       try {
         if (wantDiagnostics) {
@@ -194,7 +194,14 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
           const result = await api("/proxy/connections"),
             now = Date.now();
           if (cancelled) return;
-          if (latest.current) {
+          if (result.connected === null) {
+            latest.current = null;
+            setRates(null);
+            setConnections(result);
+            return;
+          }
+          if (latest.current && result.uploadTotal >= latest.current.uploadTotal &&
+              result.downloadTotal >= latest.current.downloadTotal) {
             const seconds = (now - latest.current.time) / 1000;
             if (seconds > 0)
               setRates({
@@ -208,19 +215,25 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                     seconds,
                 ),
               });
-          }
+          } else setRates(null);
           latest.current = { ...result, time: now };
           setConnections(result);
         }
       } catch (e) {
-        if (!cancelled) setError(e.message);
+        if (cancelled) return;
+        if (wantConnections) {
+          latest.current = null;
+          setRates(null);
+          setConnections({ connected: null, connections: [] });
+        } else setError(e.message);
+      } finally {
+        if (!cancelled) timer = setTimeout(tick, 3000);
       }
     };
     tick();
-    const timer = setInterval(tick, 3000);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      clearTimeout(timer);
       latest.current = null;
     };
   }, [wantConnections, wantDiagnostics, windowVisible]);
@@ -2456,16 +2469,17 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
         <>
           <div className="proxy-metrics">
             <span>
-              {tr("上传") + " "}<strong>{bytes(rates.up)}/s</strong>
-              <small>{tr("累计") + " "}{bytes(connections.uploadTotal)}</small>
+              {tr("上传") + " "}<strong>{rates ? bytes(rates.up) + "/s" : "—"}</strong>
+              <small>{tr("累计") + " "}{connections.uploadTotal == null ? "—" : bytes(connections.uploadTotal)}</small>
             </span>
             <span>
-              {tr("下载") + " "}<strong>{bytes(rates.down)}/s</strong>
-              <small>{tr("累计") + " "}{bytes(connections.downloadTotal)}</small>
+              {tr("下载") + " "}<strong>{rates ? bytes(rates.down) + "/s" : "—"}</strong>
+              <small>{tr("累计") + " "}{connections.downloadTotal == null ? "—" : bytes(connections.downloadTotal)}</small>
             </span>
           </div>
           <p className="field-help">
-            {tr("显示当前核心的连接与流量，包含 Cage 自身检测请求；重启核心后累计值重置。")}
+            <strong>{tr("已连接")} {connections.connected ?? "—"}</strong>{" · "}
+            {tr("含检测请求，不含正在拨号的连接。列表最多显示 100 条，重启代理核心后累计流量清零。")}
           </p>
           <div className="proxy-node-list">
             {connections.connections.map((c) => (
@@ -2479,7 +2493,8 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                 </small>
               </div>
             ))}
-            {!connections.connections.length && (
+            {connections.connected === null && <p className="proxy-empty">{tr("不可用")}</p>}
+            {connections.connected === 0 && (
               <p className="proxy-empty">{tr("暂无活动连接")}</p>
             )}
           </div>

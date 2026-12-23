@@ -1177,7 +1177,7 @@
   "显示启动过程": "Muuji habka bilowga",
   "显示大小": "Cabbirka muujinta",
   "显示尺寸": "Cabbirka muujinta",
-  "显示当前核心的连接与流量，包含 Cage 自身检测请求；重启核心后累计值重置。": "Wuxuu muujiyaa xidhiidhada iyo taraafikada xudunta hadda, oo ay ku jiraan codsiyada hubinta ee Cage laftiisa; qiimayaasha la isu geeyay dib ayaa loo eber-gayn doonaa marka xudunta dib loo bilaabo.",
+  "含检测请求，不含正在拨号的连接。列表最多显示 100 条，重启代理核心后累计流量清零。": "Tirada waxaa ku jira codsiyada tijaabada, mana ku jiraan isku xirrada weli la samaynayo. Liisku wuxuu muujinayaa ilaa 100 isku xir. Marka matoorka wakiilka dib loo bilaabo, wadarta xogtu eber ayay ku noqotaa.",
   "普通会话": "Fadhi caadi ah",
   "普通会话与无痕会话分别管理。": "Fadhiyada caadiga ah iyo fadhiyada qarsoodiga ah si gooni ah ayaa loo maareeyaa.",
   "普通标签与无痕标签使用同一默认地址。保存后，新建网页立即生效。": "Tab-yada caadiga ah iyo tab-yada qarsoodiga ah waxay isticmaalaan isla ciwaanka caadiga ah. Kadib kaydinta, isbeddelku isla markiiba wuxuu ku dhaqan galaa boggaga cusub ee la furo.",

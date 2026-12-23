@@ -4,15 +4,10 @@ from contextlib import closing
 import json
 import os
 import re
-import secrets
-import threading
-from http.server import BaseHTTPRequestHandler
-from socketserver import TCPServer
 import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
@@ -217,17 +212,10 @@ def pref_lines(values):
     return {f'user_pref("{key}", {json.dumps(value)});' for key, value in values.items()}
 
 
-def replace_prefs(path, original, lines):
-    content = "".join(lines)
-    if content == original:
-        return
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
-        out.write(content)
-    os.replace(out.name, path)
-
-
 def prepare_profile(profile):
-    profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+    import runpy
+    prefs = runpy.run_path(str(Path(__file__).with_name("firefox-profile.py")))
+    replace_prefs = prefs["replace_prefs"]
     startup = profile / "user.js"
     saved = profile / "prefs.js"
     original = startup.read_text() if startup.exists() else ""
@@ -248,10 +236,7 @@ def prepare_profile(profile):
         locale = re.search(r'^user_pref\("intl\.locale\.requested", "([A-Za-z0-9-]+)"\);$', original, re.M)
         if locale:
             lang = locale[1]
-            legacy.update(pref_lines({
-                "intl.locale.requested": lang,
-                "intl.accept_languages": ",".join(dict.fromkeys([lang, lang.split("-")[0]])),
-            }))
+            legacy.update(pref_lines(prefs["language_prefs"](lang)))
         legacy.intersection_update(entries)
 
     # Update prefs.js before removing the old startup entries, so a failed
@@ -264,7 +249,6 @@ def prepare_profile(profile):
         replace_prefs(saved, content, [line for line in content.splitlines(keepends=True)
                                        if line.strip() not in obsolete])
 
-    lines = [line for line in original.splitlines(keepends=True) if line.strip() not in legacy]
     # Firefox defers interrupted sessions for manual restore instead of
     # opening a recovery tab alongside the homepage. Keep explicit choices.
     defaults = {CRASH_RESTORE: False}
@@ -272,12 +256,7 @@ def prepare_profile(profile):
         defaults.update({"browser.shell.checkDefaultBrowser": False,
                          "browser.aboutwelcome.enabled": False,
                          "browser.startup.homepage_override.mstone": "ignore"})
-    for key, value in defaults.items():
-        if not any(line.strip().startswith(f'user_pref("{key}",') for line in lines):
-            if lines and not lines[-1].endswith("\n"):
-                lines.append("\n")
-            lines.append(f'user_pref("{key}", {json.dumps(value)});\n')
-    replace_prefs(startup, original, lines)
+    prefs["prepare"](profile, defaults=defaults, legacy=legacy)
 
 
 def clean_environment(env=None):
@@ -408,6 +387,7 @@ def account_opener(args):
                     return 1
                 time.sleep(0.1)
     if desktop_pid and path.with_name("browser-only").is_file() and sign_in(urlsplit(data)):
+        import tempfile
         # Only this display may hand the login back. The service's runtime
         # directory disappears when Firefox stops. Never persist the URL.
         marker = path.with_name("login-desktop")
@@ -424,21 +404,28 @@ def account_opener(args):
     return send_account_address(path, data, login_id)
 
 
+def client_windows(connection):
+    from Xlib import X
+    root = connection.screen().root
+    # Prefer the topmost window when a process has several open.
+    for name in ("_NET_CLIENT_LIST_STACKING", "_NET_CLIENT_LIST"):
+        clients = root.get_full_property(connection.intern_atom(name), X.AnyPropertyType)
+        if clients:
+            return [connection.create_resource_object("window", wid) for wid in reversed(clients.value)]
+    return root.query_tree().children
+
+
 def close_browser_windows(children):
     # Closing a top-level window lets Firefox flush cookies on normal exit.
     # The same display can also contain Electron and other applications.
     from Xlib import X, display, error, protocol
     try:
         with closing(display.Display()) as connection:
-            root = connection.screen().root
-            clients = root.get_full_property(connection.intern_atom("_NET_CLIENT_LIST"), X.AnyPropertyType)
-            windows = ([connection.create_resource_object("window", wid) for wid in clients.value]
-                       if clients else root.query_tree().children)
             pids = {child.pid for child in children}
             wm_pid = connection.intern_atom("_NET_WM_PID")
             protocols = connection.intern_atom("WM_PROTOCOLS")
             close = connection.intern_atom("WM_DELETE_WINDOW")
-            for window in windows:
+            for window in client_windows(connection):
                 try:
                     owner = window.get_full_property(wm_pid, X.AnyPropertyType)
                     if owner and owner.value[0] in pids and close in (window.get_wm_protocols() or []):
@@ -461,6 +448,12 @@ def handoff(address):
     parts = urlsplit(address)
     if parts.path in ("", "/") and not parts.query and not parts.fragment:
         return address
+    # Window activation also invokes this module in a fresh interpreter.
+    # Only actual link handoffs need the HTTP server and its dependencies.
+    import secrets
+    import threading
+    from http.server import BaseHTTPRequestHandler
+    from socketserver import TCPServer
     path = "/" + secrets.token_urlsafe(24)
 
     class Redirect(BaseHTTPRequestHandler):
@@ -497,6 +490,52 @@ def handoff(address):
 
 
 def activate(pid):
+    import select
+    try:
+        from Xlib import X, Xatom, display, error, protocol
+    except ImportError:
+        # Older installations may have xdotool without python3-xlib.
+        return activate_legacy(pid)
+
+    try:
+        with closing(display.Display()) as connection:
+            root = connection.screen().root
+            active = connection.intern_atom("_NET_ACTIVE_WINDOW")
+            owner = connection.intern_atom("_NET_WM_PID")
+
+            def belongs_to_app(window):
+                try:
+                    prop = window.get_full_property(owner, Xatom.CARDINAL)
+                    return (prop and len(prop.value) == 1 and prop.value[0] == pid
+                            and window.get_attributes().map_state == X.IsViewable)
+                except error.BadWindow:
+                    return False
+
+            # Subscribe before raising the window. Openbox can clear the
+            # active property briefly between the old and new focus events.
+            root.change_attributes(event_mask=X.PropertyChangeMask)
+            target = next((w for w in client_windows(connection) if belongs_to_app(w)), None)
+            if target is None:
+                raise OSError("No visible window for this application")
+            root.send_event(protocol.event.ClientMessage(
+                window=target, client_type=active, data=(32, [2, X.CurrentTime, 0, 0, 0])),
+                event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+            deadline = time.monotonic() + 3
+            while True:
+                prop = root.get_full_property(active, Xatom.WINDOW)
+                if prop and len(prop.value) == 1 and prop.value[0] == target.id and belongs_to_app(target):
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or (not connection.pending_events() and
+                                      not select.select([connection], [], [], remaining)[0]):
+                    raise OSError("Application window did not become active")
+                for _ in range(connection.pending_events()):
+                    connection.next_event()
+    except (error.DisplayError, error.ConnectionClosedError, error.XError) as exc:
+        raise OSError("Application display unavailable") from exc
+
+
+def activate_legacy(pid):
     # With --pid alone, xdotool search consumes the next command as its
     # pattern. Resolve the ID separately on this account's private display.
     windows = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid)],

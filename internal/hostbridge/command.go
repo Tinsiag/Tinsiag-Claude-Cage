@@ -288,6 +288,10 @@ func execute(ctx context.Context, command, shell, dir, stdin string, extraEnv ma
 	if err != nil {
 		return commandOutput{}, err
 	}
+	// Synchronous and asynchronous describe how the caller waits. Both can
+	// launch a CPU-heavy renderer. Set priority before the shell can fork,
+	// without changing the controller, plugin servers or interactive PTYs.
+	yieldToInteractiveWork(cmd)
 	cmd.Dir = dir
 	cmd.Env = mergeEnv(cmd.Env, extraEnv)
 	if stdin != "" {
@@ -408,13 +412,45 @@ func (c Command) resolveDir(requested string) (dir, project string, err error) {
 	return "", "", fmt.Errorf("dir is outside the project directories: %s", requested)
 }
 
+// outputTail grows as needed, then overwrites the oldest bytes in place.
+// Jobs usually write many short progress lines between two reads.
+type outputTail struct {
+	data  []byte
+	start int
+}
+
+func (t *outputTail) write(p []byte, limit int) {
+	if len(p) >= limit {
+		t.data = append(t.data[:0], p[len(p)-limit:]...)
+		t.start = 0
+		return
+	}
+	n := min(limit-len(t.data), len(p))
+	t.data = append(t.data, p[:n]...)
+	p = p[n:]
+	if len(p) > 0 {
+		n = copy(t.data[t.start:], p)
+		copy(t.data, p[n:])
+		t.start = (t.start + len(p)) % limit
+	}
+}
+
+func (t *outputTail) read(offset, size int) string {
+	if size == 0 {
+		return ""
+	}
+	i := (t.start + offset) % len(t.data)
+	n := min(size, len(t.data)-i)
+	return string(t.data[i:i+n]) + string(t.data[:size-n])
+}
+
 // cappedBuffer keeps the start and the end of the output, since the end
 // usually holds the error and the start says what ran.
 type cappedBuffer struct {
 	limit   int
 	mu      sync.Mutex
 	head    bytes.Buffer
-	tail    []byte
+	tail    outputTail
 	dropped bool
 }
 
@@ -428,11 +464,10 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 		b.head.Write(p[:n])
 		p = p[n:]
 	}
-	b.tail = append(b.tail, p...)
-	if over := len(b.tail) - tailLimit; over > 0 {
-		b.tail = append(b.tail[:0], b.tail[over:]...)
+	if len(b.tail.data)+len(p) > tailLimit {
 		b.dropped = true
 	}
+	b.tail.write(p, tailLimit)
 	return written, nil
 }
 
@@ -445,8 +480,9 @@ func (b *cappedBuffer) truncated() bool {
 func (b *cappedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	tail := b.tail.read(0, len(b.tail.data))
 	if !b.dropped {
-		return b.head.String() + string(b.tail)
+		return b.head.String() + tail
 	}
-	return b.head.String() + "\n[... output truncated ...]\n" + string(b.tail)
+	return b.head.String() + "\n[... output truncated ...]\n" + tail
 }

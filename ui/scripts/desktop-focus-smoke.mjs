@@ -23,10 +23,20 @@ try {
   await page.route("**/api/claude-desktop/vnc-credentials", route => route.fulfill({ json: { password: "fixture" } }));
   state.status.vm_running = true;
   state.status.ready = true;
+  // The sidebar opens an account browser. Give the callback an existing
+  // account display to return to, independent of the default Desktop.
+  const account = { id: "1234567890abcdef12345678", label: "浏览器", running: true,
+    browser_profile: true, browser_only: true, browser_standalone: true, generation: 1 };
+  state.status.account_desktops_supported = true;
+  await page.route("**/api/desktop-instances", route => route.fulfill({ json: {
+    supported: true, instances: [account], accounts: [], redirects: {},
+  } }));
+  await page.route("**/api/desktop-instances/*/vnc-credentials", route =>
+    route.fulfill({ json: { password: "fixture", display_scale: 1 } }));
   await page.reload();
   await page.getByRole("button", { name: "打开浏览器", exact: true }).click();
-  const tabs = page.getByRole("tablist", { name: "浏览器标签页" });
-  await tabs.waitFor();
+  const accountCanvas = page.locator("#desktop-pane-" + account.id + " canvas");
+  await accountCanvas.waitFor();
   await page.waitForFunction(() => Boolean(window.testBrowserEvents?.onmessage));
   const notify = (desktopFocus) => page.evaluate(snapshot => {
     window.testBrowserEvents.onmessage({ data: JSON.stringify(snapshot) });
@@ -39,10 +49,10 @@ try {
   await page.locator(".claude-desktop-view .remote-text-input").waitFor({ state: "attached" });
   assert.equal(state.requests.some((r) => r.path === "/claude-desktop/start"), false);
   await page.getByRole("button", { name: "打开浏览器", exact: true }).click();
-  await tabs.waitFor();
+  await accountCanvas.waitFor();
   await notify(false);
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  assert.ok(await tabs.isVisible());
+  assert.ok(await accountCanvas.isVisible());
   assert.equal(await canvas.isVisible(), false);
   await notify(true);
   await canvas.waitFor();

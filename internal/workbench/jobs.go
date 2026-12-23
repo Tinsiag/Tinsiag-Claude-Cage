@@ -32,6 +32,7 @@ type jobManager struct {
 	state        Job
 	previous     Job
 	cancel       context.CancelFunc
+	done         <-chan struct{}
 	cancelBy     string
 	active       *jobExecution
 	afterSuccess func() error
@@ -82,6 +83,7 @@ func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, targ
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
+	m.done = ctx.Done()
 	m.afterSuccess = afterSuccess
 	previous := m.state
 	if previous.Canceled && previous.CanceledBy == "" && m.cancelBy != "" {
@@ -289,6 +291,23 @@ func supersededJob(previous, next Job) Job {
 		previous.CanceledBy = next.Initiator
 	}
 	return previous
+}
+
+// Wait for this admission only, including time spent waiting for the
+// operation lock. Replacement or cancellation also wakes the caller, which
+// must still read the original ID to distinguish cancellation from success.
+func (m *jobManager) wait(ctx context.Context, id string) {
+	m.mu.Lock()
+	if id != m.state.ID || !m.state.Running {
+		m.mu.Unlock()
+		return
+	}
+	done := m.done
+	m.mu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 // find returns the latest job or the job it replaced.

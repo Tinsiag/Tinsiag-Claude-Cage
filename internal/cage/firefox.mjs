@@ -1,7 +1,7 @@
 // Shared Firefox WebDriver BiDi transport. Each display owns its process and profile.
-import { spawn } from "node:child_process";
-import { mkdir, writeFile, rename } from "node:fs/promises";
-import { join } from "node:path";
+import { execFile, spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { stopFailedBrowser } from "./browser-launch.mjs";
 
 // Openbox focus can change without a navigation or a tab command.
@@ -23,11 +23,11 @@ function allocate() {
   throw new Error("Firefox 会话已满");
 }
 
+const runFile = promisify(execFile);
+const profileHelper = fileURLToPath(new URL("./firefox-profile.py", import.meta.url));
+
 export async function prepareFirefox(profile, language, proxyPort, downloadPath) {
-  await mkdir(profile, { recursive: true, mode: 0o700 });
   const prefs = {
-    "intl.accept_languages": [...new Set([language, language.split("-")[0]])].join(","),
-    "intl.locale.requested": language,
     "browser.shell.checkDefaultBrowser": false,
     "browser.aboutwelcome.enabled": false,
     "browser.startup.homepage_override.mstone": "ignore",
@@ -68,15 +68,7 @@ export async function prepareFirefox(profile, language, proxyPort, downloadPath)
     // BiDi's simulated focus leaves the old Openbox window on screen.
     prefs["focusmanager.testmode"] = false;
   }
-  const file = join(profile, "user.js");
-  await writeFile(
-    file + ".next",
-    Object.entries(prefs)
-      .map(([key, value]) => "user_pref(" + JSON.stringify(key) + ", " + JSON.stringify(value) + ");\n")
-      .join(""),
-    { mode: 0o600 },
-  );
-  await rename(file + ".next", file);
+  await runFile("/usr/bin/python3", ["-I", profileHelper, profile, language, JSON.stringify(prefs)]);
 }
 
 export class Firefox {

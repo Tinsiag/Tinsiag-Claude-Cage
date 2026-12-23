@@ -299,6 +299,10 @@ func runWindowsPythonProbe(ctx context.Context, program string, prefix []string,
 	return cmd.Run() == nil
 }
 
+func yieldToInteractiveWork(cmd *exec.Cmd) {
+	cmd.SysProcAttr.CreationFlags |= windows.BELOW_NORMAL_PRIORITY_CLASS
+}
+
 // hideWindow keeps a console program from opening a window of its own: the
 // application has no console for it to share.
 func hideWindow(cmd *exec.Cmd) {

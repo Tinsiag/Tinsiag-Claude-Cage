@@ -74,7 +74,7 @@ jobs:
         run: |
           docker build -t browser-fixture - <<'DOCKERFILE'
           FROM node:24-trixie-slim
-          RUN apt-get update && apt-get install -y --no-install-recommends firefox-esr xvfb xauth openbox x11-utils xdotool xsettingsd fonts-liberation \
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 firefox-esr xvfb xauth openbox x11-utils xdotool xsettingsd fonts-liberation \
             && install -d -o node -g node /home/cage-browser /etc/workbench
           ENV HOME=/home/cage-browser CAGE_POPUP_FIXTURE=1 CAGE_TEST_FIREFOX=/usr/bin/firefox-esr
           USER node

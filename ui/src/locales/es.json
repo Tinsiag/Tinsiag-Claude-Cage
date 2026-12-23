@@ -1178,7 +1178,7 @@
   "显示启动过程": "Mostrar el proceso de inicio",
   "显示大小": "Tamaño de visualización",
   "显示尺寸": "Tamaño de pantalla",
-  "显示当前核心的连接与流量，包含 Cage 自身检测请求；重启核心后累计值重置。": "Muestra las conexiones y el tráfico del núcleo actual, incluidas las solicitudes de comprobación de Cage; los acumulados se reinician al reiniciar el núcleo.",
+  "含检测请求，不含正在拨号的连接。列表最多显示 100 条，重启代理核心后累计流量清零。": "Se incluyen las pruebas, pero no las conexiones en curso de establecimiento. Se muestran hasta 100 conexiones. El tráfico acumulado se restablece al reiniciar el motor del proxy.",
   "普通会话": "Sesión normal",
   "普通会话与无痕会话分别管理。": "Las sesiones normales y de incógnito se gestionan por separado.",
   "普通标签与无痕标签使用同一默认地址。保存后，新建网页立即生效。": "Las pestañas normales y de incógnito usan la misma dirección predeterminada. Tras guardar, se aplica de inmediato a las páginas nuevas.",

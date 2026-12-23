@@ -20,6 +20,19 @@ memcmp = c.PyDLL('msvcrt' if os.name == 'nt' else None).memcmp
 memcmp.argtypes = (c.c_void_p, c.c_void_p, c.c_size_t)
 
 
+def equal_edge(a, b, start, end, *, suffix=False):
+    """Boundary of matching pixels from one edge of a row interval."""
+    lo, hi = 0, (end - start) // 4
+    while lo < hi:
+        pixels = (lo + hi + 1) // 2
+        offset = end - pixels * 4 if suffix else start
+        if memcmp(a+offset, b+offset, pixels*4):
+            hi = pixels - 1
+        else:
+            lo = pixels
+    return end - lo * 4 if suffix else start + lo * 4
+
+
 def scroll_region(current, previous, stride, height):
     """Propose a vertical offset and its horizontal extent in bytes."""
     new, old = memoryview(current).cast('B'), memoryview(previous).cast('B')
@@ -63,23 +76,32 @@ def scroll_region(current, previous, stride, height):
             continue
         if not memcmp(p+anchor, b+y*stride+anchor, band):
             continue
-        lo, hi = x1 // 4, anchor // 4
-        while lo < hi:
-            mid = (lo + hi) // 2
-            if memcmp(p+mid*4, q+mid*4, anchor-mid*4):
-                lo = mid + 1
-            else:
-                hi = mid
-        x1 = lo * 4
-        lo, hi = (anchor + band) // 4, x2 // 4
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if memcmp(p+anchor, q+anchor, mid*4-anchor):
-                hi = mid - 1
-            else:
-                lo = mid
-        x2 = lo * 4
+        x1 = equal_edge(p, q, x1, anchor, suffix=True)
+        x2 = equal_edge(p, q, anchor, x2)
     return shift, x1, x2
+
+
+def changed_columns(a, b, stride, rows, start, end):
+    """Bound a run of changed rows. Only search outside the known dirty area."""
+    left, right = end, start
+    for _ in range(rows):
+        if left > start and memcmp(a+start, b+start, left-start):
+            left = equal_edge(a, b, start, left)
+        if right < end and memcmp(a+right, b+right, end-right):
+            right = equal_edge(a, b, right, end, suffix=True)
+        if left == start and right == end:
+            break
+        a += stride
+        b += stride
+    return left, right
+
+
+def add_run(runs, y, n, left, right):
+    if (runs and runs[-1][0] + runs[-1][1] == y
+            and runs[-1][2] == left and runs[-1][3] == right):
+        runs[-1][1] += n
+    else:
+        runs.append([y, n, left, right])
 
 
 def updates(current, previous, stride, height):
@@ -90,39 +112,41 @@ def updates(current, previous, stride, height):
     shift, x1, x2 = scroll_region(current, previous, stride, height)
     a, b = c.addressof(current), c.addressof(previous)
     partial = x1 != 0 or x2 != stride
-    moves, changes = [], []
+    moves, changes, right_changes = [], [], []
     y = 0
     while y < height:
         i = y * stride
-        # Whole rows can be checked in blocks. For a partial scroll, the
-        # source and stationary margins have different row offsets.
-        n = 1 if partial else min(32, height - y)
+        # A floating button can narrow the sampled scroll region for the
+        # entire page. Test full-width runs independently above and below it.
+        n = min(32, height - y)
         while True:
-            if (shift and 0 <= y + shift <= height - n
-                    and (not x1 or not memcmp(a+i, b+i, x1))
-                    and (x2 == stride or not memcmp(a+i+x2, b+i+x2, stride-x2))
-                    and not memcmp(a+i+x1, b+i+shift*stride+x1, x2-x1 if partial else n*stride)):
-                runs = moves
+            moved = shift and 0 <= y + shift <= height - n
+            if moved and not memcmp(a+i, b+i+shift*stride, n*stride):
+                add_run(moves, y, n, 0, stride)
             elif not memcmp(a+i, b+i, n*stride):
-                runs = None
+                break
             elif n > 1:
                 n = 1
                 continue
+            elif partial and moved and not memcmp(a+i+x1, b+i+shift*stride+x1, x2-x1):
+                # A scrollbar or overlay beside the moved pixels can change
+                # independently. Repaint only the margins that changed.
+                add_run(moves, y, n, x1, x2)
+                if x1 and memcmp(a+i, b+i, x1):
+                    add_run(changes, y, n, 0, x1)
+                if x2 < stride and memcmp(a+i+x2, b+i+x2, stride-x2):
+                    add_run(right_changes, y, n, x2, stride)
             else:
-                runs = changes
+                add_run(changes, y, n, 0, stride)
             break
-        if runs is not None:
-            if runs and runs[-1][0] + runs[-1][1] == y:
-                runs[-1][1] += n
-            else:
-                runs.append([y, n])
         y += n
 
     # Copy in memmove order, before painting any newly exposed rows.
-    for y, n in (moves if shift > 0 else reversed(moves)):
-        yield y, n, shift, x1, x2
-    for y, n in changes:
-        yield y, n, 0, 0, stride
+    for y, n, left, right in (moves if shift > 0 else reversed(moves)):
+        yield y, n, shift, left, right
+    for y, n, start, end in changes + right_changes:
+        left, right = changed_columns(a+y*stride, b+y*stride, stride, n, start, end)
+        yield y, n, 0, left, right
 
 
 def tight_length(size):
@@ -147,20 +171,21 @@ def rectangles(current, plan, width, compressor):
         # Bound the Tight length even for an incompressible image. Keep
         # small patches lossless, but budget by pixels: a fast scroll can
         # reveal hundreds of thousands of pixels on a wide display.
-        large = rows * width > 48_000
-        block = min(512, 512000 // width)
+        span = (x2 - x1) // 4
+        large = rows * span > 48_000
+        block = min(512, 512000 // span)
         for top in range(y, y + rows, block):
             n = min(block, y + rows - top)
-            raw = pixels[top*stride:(top+n)*stride]
-            image = Image.frombytes('RGB', (width, n), raw, 'raw', 'BGRX')
+            raw = pixels[top*stride+x1:(top+n)*stride]
+            image = Image.frombytes('RGB', (span, n), raw, 'raw', 'BGRX', stride)
             if large:
                 buf = io.BytesIO()
                 image.save(buf, 'JPEG', quality=92, subsampling=0)
                 data = buf.getvalue()
-                yield pack('!HHHHiB', 0, top, width, n, 7, 0x90) + tight_length(len(data)) + data
+                yield pack('!HHHHiB', x1 // 4, top, span, n, 7, 0x90) + tight_length(len(data)) + data
             else:
                 data = compressor.compress(image.convert('RGBA').tobytes()) + compressor.flush(zlib.Z_SYNC_FLUSH)
-                yield pack('!HHHHiI', 0, top, width, n, 6, len(data)) + data
+                yield pack('!HHHHiI', x1 // 4, top, span, n, 6, len(data)) + data
 
 
 class Screen:

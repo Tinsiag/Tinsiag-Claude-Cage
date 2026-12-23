@@ -129,6 +129,14 @@ func NewEgress(c Config) (*Egress, error) {
 		Timeout: 20 * time.Second,
 		Transport: &http.Transport{
 			DialContext: e.DialContext, ForceAttemptHTTP2: true,
+			// Bound cold DoH bursts, but let a second tunnel make progress
+			// when the first stalls. HTTP/2 can serve the entire burst on
+			// either one. Unused dials outlive requests and never become
+			// idle if the resolver stops answering during TLS.
+			MaxConnsPerHost: 2, TLSHandshakeTimeout: dnsAttemptTimeout,
+			// Queue excess streams on the healthy session instead of
+			// redialing while the peer's HTTP/2 settings are in flight.
+			HTTP2:           &http.HTTP2Config{StrictMaxConcurrentRequests: true},
 			IdleConnTimeout: 90 * time.Second,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("DNS redirect refused") },
@@ -200,6 +208,23 @@ func proxyConnectionError(ctx context.Context, action string, err error) error {
 	return usererror.Wrap(action, err, "请检查代理；请求不会改为直连。")
 }
 
+// These replies reject the proxy tunnel itself. Trying another destination
+// through the same proxy cannot correct credentials or lift its rate limit.
+var (
+	errSOCKSAuth    = errors.New("SOCKS5 代理拒绝了认证，请核对代理账号和密码")
+	errProxyAuth    = errors.New("代理拒绝了认证（HTTP 407），请核对代理账号和密码")
+	errProxyLimited = errors.New("代理限制了连接请求（HTTP 429），请稍后重试并核对代理配额")
+)
+
+func proxyDenial(err error) error {
+	for _, cause := range []error{errSOCKSAuth, errProxyAuth, errProxyLimited} {
+		if errors.Is(err, cause) {
+			return cause
+		}
+	}
+	return nil
+}
+
 // DialContext is used for all guest TCP connections and DoH. DNS names are
 // passed to the proxy without resolving them on the host.
 func (e *Egress) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -228,6 +253,13 @@ func (e *Egress) DialContext(ctx context.Context, network, addr string) (net.Con
 		}
 		if _, err := handshake.DialWithConn(ctx, c, "tcp", addr); err != nil {
 			_ = c.Close()
+			// x/net/socks wraps its unexported negotiation errors in net.OpError.
+			if op, ok := errors.AsType[*net.OpError](err); ok && ctx.Err() == nil {
+				switch op.Err.Error() {
+				case "no acceptable authentication methods", "username/password authentication failed":
+					return nil, errSOCKSAuth
+				}
+			}
 			return nil, proxyConnectionError(ctx, "连接指定 SOCKS5 代理", err)
 		}
 		return e.wrapConn(c), nil
@@ -270,7 +302,13 @@ func (e *Egress) DialContext(ctx context.Context, network, addr string) (net.Con
 	if err != nil {
 		return nil, proxyConnectionError(ctx, "读取代理 CONNECT 响应", err)
 	}
-	if resp.StatusCode != http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusProxyAuthRequired:
+		return nil, errProxyAuth
+	case http.StatusTooManyRequests:
+		return nil, errProxyLimited
+	default:
 		return nil, fmt.Errorf("代理拒绝 CONNECT 请求（HTTP %d）；请求不会改为直连", resp.StatusCode)
 	}
 	conn.SetDeadline(time.Time{})
@@ -359,6 +397,11 @@ func (e *Egress) exchangeDNSWire(ctx context.Context, id uint16, wire []byte) (*
 		attemptCtx, done := dnsAttemptContext(ctx, attempt, failover)
 		client := e.dnsClient()
 		answer, retry, reason, attemptErr := exchangeDNSOnce(attemptCtx, client, endpoints[index], id, wire)
+		if denial := proxyDenial(attemptErr); denial != nil {
+			done()
+			e.logDNSFailure(reason, denial)
+			return nil, denial
+		}
 		timedOut := retry && attemptCtx.Err() != nil && ctx.Err() == nil
 		if timedOut {
 			e.retireDNSClient(client)
@@ -460,6 +503,9 @@ func exchangeDNSOnce(ctx context.Context, client *http.Client, endpoint string, 
 	req.Header.Set("Accept", "application/dns-message")
 	resp, err := client.Do(req)
 	if err != nil {
+		if denial := proxyDenial(err); denial != nil {
+			return nil, false, "proxy_denied", denial
+		}
 		return nil, true, classifyDNSTransportError(err), errors.New("cage DNS upstream unavailable; check the configured DoH endpoint through the selected proxy")
 	}
 	defer resp.Body.Close()

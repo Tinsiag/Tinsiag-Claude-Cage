@@ -12,7 +12,7 @@ func TestFirefoxProvisioningUsesOnlyFirefox(t *testing.T) {
 				t.Errorf("obsolete launcher in guest script: %s", retired)
 			}
 		}
-		for _, required := range []string{"/usr/bin/firefox-esr", "/usr/local/lib/firefox.mjs", "ExecStartPre=+/usr/local/libexec/browser-ports"} {
+		for _, required := range []string{"/usr/bin/firefox-esr", "/usr/local/lib/firefox.mjs", "/usr/local/lib/firefox-profile.py", "ExecStartPre=+/usr/local/libexec/browser-ports"} {
 			if !strings.Contains(script, required) {
 				t.Errorf("missing Firefox dependency: %s", required)
 			}

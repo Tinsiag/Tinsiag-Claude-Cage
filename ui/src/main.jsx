@@ -62,7 +62,7 @@ import { TERMINAL_LIMIT, endedTerminalTargets, liveTerminalCount, runningTermina
 import { InitializationGate } from "./initialization";
 import { EnvironmentStorage } from "./environment-storage";
 import { ProjectRecovery } from "./project-recovery";
-import { DesktopPanes, browserDisplayKey, useAccountDesktops, useRecentBrowsers } from "./account-desktops";
+import { DesktopPanes, accountDisplayKey, useAccountDesktops, useRecentDisplays } from "./account-desktops";
 import {
   CLAUDE_DESKTOP_UPDATE_CONFIRM,
   activeDesktopPaneID,
@@ -2120,14 +2120,17 @@ function App() {
     && !status.environment_update_required && !managementPage && !showHome;
   const ordinaryBrowser = browserTabs.length > 0 && !browserTabs.some(tab => tab.incognito || tab.login || tab.routeScoped);
   const single = accountDesktops.panes.length === 1 && accountDesktops.panes[0];
-  const reusable = item => item?.running && item.browser_profile && item.browser_only && item.generation
+  // Only local account displays can pause incremental updates. A shared
+  // Desktop must still confirm the requested window before it is shown.
+  const reusable = item => item?.running && item.browser_profile && item.generation
+    && (item.browser_only || (!isRemoteClient() && item.id !== "default"))
     && !loginWindows.some(login => login.id === item.id);
   const displayKey = desktopOpen
-    ? reusable(single) && browserDisplayKey(single)
+    ? reusable(single) && accountDisplayKey(single)
     : browserVisible && ordinaryBrowser && "web";
-  const recent = useRecentBrowsers(canRetain && !settingsOpen && displayKey);
-  const retainedBrowsers = (accountDesktops.catalog?.instances || []).filter(item =>
-    reusable(item) && recent.includes(browserDisplayKey(item)) && (desktopOpen ? item.id !== single.id : item.id === single.id));
+  const recent = useRecentDisplays(canRetain && !settingsOpen && displayKey);
+  const retainedDisplays = (accountDesktops.catalog?.instances || []).filter(item =>
+    reusable(item) && recent.includes(accountDisplayKey(item)) && (desktopOpen ? item.id !== single.id : item.id === single.id));
   const retainBrowser = canRetain && ordinaryBrowser && (!desktopOpen || recent.includes("web"));
   const enrollmentWindow = loginWindows.find(entry => entry.account_id === enrollmentAccountID);
   const returnTab = inLoginBrowser ? "terminal:" + terminalReturn.session :
@@ -2496,8 +2499,8 @@ function App() {
                 ? { left: tr("向左拆分"), right: tr("向右拆分"), top: tr("向上拆分"), bottom: tr("向下拆分") }[dropTarget.side]
                 : dropTarget.side === "left" ? tr("放到左侧") : tr("放到右侧")}
             </div>}
-            {!storageRecovery && (desktopOpen || retainedBrowsers.length > 0) && <DesktopPanes
-              retainedBrowsers={retainedBrowsers}
+            {!storageRecovery && (desktopOpen || retainedDisplays.length > 0) && <DesktopPanes
+              retainedDisplays={retainedDisplays}
               background={!desktopOpen}
               ref={accountDesktopControl}
               defaultControl={remote}

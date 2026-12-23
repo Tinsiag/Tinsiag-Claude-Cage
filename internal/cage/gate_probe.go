@@ -58,7 +58,7 @@ type exitProbeService struct {
 // IPv4 literal, ipify, GeoJS) so blocking or throttling one provider does not
 // prevent exit sampling.
 var exitProbeServices = []exitProbeService{
-	{id: "icanhazip", name: "主检测服务", endpoint: "https://ipv4.icanhazip.com/"},
+	{id: "icanhazip", name: "主检测服务", endpoint: "https://" + managedproxy.PrimaryProbeHost + "/"},
 	{id: "amazonaws", name: "AWS 备用服务", endpoint: "https://checkip.amazonaws.com/"},
 	{id: "akamai", name: "Akamai 备用服务", endpoint: "https://whatismyip.akamai.com/"},
 	{id: "cftrace", name: "IP 直连检测服务", endpoint: "https://1.1.1.1/cdn-cgi/trace", trace: true},
@@ -96,7 +96,7 @@ const (
 
 // An empty reachability URL skips the follow-up request after a timeout.
 func probeExitIP(ctx context.Context, e *Egress, reachability string) (string, error) {
-	transport := &http.Transport{Proxy: nil, DialContext: e.DialContext, DisableKeepAlives: true}
+	transport := &http.Transport{DialContext: e.DialContext, DisableKeepAlives: true, TLSHandshakeTimeout: exitProbeRequestTimeout}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: exitProbeRequestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("probe redirect refused") }}
 	return probeExitIPServices(ctx, client, exitProbeServices, exitProbeStagger, reachability)
@@ -204,6 +204,9 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 	allHandshakeInterruptions := true
 	allHandshakeUnanswered := true
 	started, pending := 1, 1
+	var denied error
+	selected, _ := ctx.Value(selectedRouteProbe{}).(bool)
+	checkPrimary := selected && services[0].endpoint == exitProbeServices[0].endpoint
 	start(0)
 	timer := time.NewTimer(stagger)
 	defer timer.Stop()
@@ -212,7 +215,13 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		select {
 		case result = <-results:
 		case <-timer.C:
-			if started < len(services) && ctx.Err() == nil {
+			// The core may already have reported a refusal while it is
+			// retrying the first dial. Wait for that result before adding
+			// more work. A valid answer or a website error still wins.
+			if started == 1 && checkPrimary && primaryProbeDenial(probeStarted) != nil {
+				continue
+			}
+			if denied == nil && started < len(services) && ctx.Err() == nil {
 				start(started)
 				started, pending = started+1, pending+1
 				timer.Reset(stagger)
@@ -226,6 +235,12 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		}
 		pending--
 		if result.err == nil {
+			// A dial can outlive its request. CloseIdleConnections only
+			// cancels dials whose callers have stopped waiting for them.
+			cancel()
+			for range pending {
+				<-results
+			}
 			return result.ip, nil
 		}
 		service := services[result.index]
@@ -241,6 +256,14 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 			allProxyConnectFailed = false
 		}
 		interrupted := result.timing.tlsError && connectionInterrupted(result.err)
+		// Keep any in-flight successes. Do not send the same credentials
+		// to more targets after a proxy-level denial. A 429 returned by an
+		// echo website is still eligible for a different echo service.
+		if rejection := proxyDenial(result.err); rejection != nil {
+			denied = usererror.New("代理连接", rejection.Error(), "外网保持关闭。", ErrProxyHandshakeFailed)
+		} else if denied == nil && result.index == 0 && checkPrimary && (interrupted || result.timing.tlsError && timedOut) {
+			denied = primaryProbeDenial(probeStarted)
+		}
 		if !interrupted {
 			allHandshakeInterruptions = false
 		}
@@ -253,7 +276,7 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		if !errors.Is(result.err, http.ErrSchemeMismatch) {
 			allSchemeMismatch = false
 		}
-		if pending == 0 && started < len(services) && ctx.Err() == nil {
+		if denied == nil && pending == 0 && started < len(services) && ctx.Err() == nil {
 			start(started)
 			started, pending = started+1, pending+1
 			timer.Reset(stagger)
@@ -261,6 +284,9 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 	}
 	if ctx.Err() != nil {
 		return "", usererror.Wrap("通过所选代理查询出口 IP", ctx.Err(), "外网保持关闭。")
+	}
+	if denied != nil {
+		return "", denied
 	}
 	reported := exitProbeFailureReports(services, failures)
 	detail := strings.Join(reported, "；")
@@ -271,7 +297,7 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		// a consequence, and what they suggest would not help. The core log is
 		// shared with other traffic, so it never explains a request that got
 		// an answer, a certificate or another error of its own.
-		if selected, _ := ctx.Value(selectedRouteProbe{}).(bool); !selected {
+		if !selected {
 			failure.Hop = ""
 		}
 		return "", dialFailureError(failure, reported, "外网保持关闭。", allTimedOut && onlyCoreTimeouts)
@@ -335,6 +361,18 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		return "", usererror.New("代理连接", detail, "未能通过所选代理建立连接，请检查代理核心与节点状态；外网保持关闭。", ErrProxyConnectFailed)
 	}
 	return "", errors.New("通过所选代理查询出口 IP 失败：" + detail + "。请检查所选代理，稍后重新检测。未能确认出口时，外网保持关闭。")
+}
+
+func primaryProbeDenial(since time.Time) error {
+	if store := diagnostics.Default(); store != nil {
+		events, _ := store.EventsSince(since, "proxy")
+		for _, event := range events {
+			if failure, ok := managedproxy.ParsePrimaryProbeDenial(event.Message); ok {
+				return dialFailureError(&failure, nil, "外网保持关闭。", false)
+			}
+		}
+	}
+	return nil
 }
 
 // coreDialFailure returns why the managed proxy core could not reach a node
@@ -493,6 +531,9 @@ func dialFailureError(failure *managedproxy.DialFailure, reported []string, clos
 		case "rejected":
 			reason = node + "拒绝了认证，隧道未建立"
 			next = "该节点的密码、UUID 或用户名与服务端不一致，或订阅已到期；请更新订阅或核对后重新导入并应用，或切换节点；" + closed
+		case "rate-limit":
+			reason = node + "限制了连接请求（HTTP 429），隧道未建立"
+			next = "请稍后重试，并向服务商核对连接频率和并发上限。" + closed
 		case "timeout":
 			reason = "已向" + node + "发出握手，但没有等到应答，隧道未建立"
 			next = "Hysteria2、TUIC 等基于 UDP 的节点，请确认本机网络和该节点端口放行 UDP；未设置 client-fingerprint 的 TLS 或 gRPC 节点，可在节点 YAML 中添加 client-fingerprint: safari 或 firefox 后重新导入并应用；也可切换节点。" + closed

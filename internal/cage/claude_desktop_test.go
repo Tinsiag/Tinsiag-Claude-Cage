@@ -248,6 +248,9 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 		}
 	}
 	scriptPath := filepath.Join(dir, "desktop-auth-browser.py")
+	if err := os.WriteFile(filepath.Join(dir, "firefox-profile.py"), []byte(firefoxProfile), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(scriptPath, []byte(desktopAuthBrowser), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -271,6 +274,7 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 			"XDG_RUNTIME_DIR=" + runtimeDir,
 			"LANG=en_US.UTF-8",
 			"TZ=Asia/Tokyo",
+			"BROWSER_LANG=de-DE",
 			"CAGE_LANGUAGE=en-US",
 			"CAGE_INTERNAL_MARKER=leak",
 			"TEST_CAPTURE=" + capture,
@@ -295,8 +299,8 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 	}
 
 	fresh, initial, _, _ := runCase("https://claude.ai/login")
-	if strings.Contains(initial, "intl.") || strings.Contains(strings.Join(fresh, " "), "--lang=") {
-		t.Fatalf("default Firefox locale was overridden: %v %v", fresh, initial)
+	if !strings.Contains(initial, `user_pref("intl.accept_languages", "de-DE,de");`) || strings.Contains(strings.Join(fresh, " "), "--lang=") {
+		t.Fatalf("configured Firefox language was not applied through the profile: %v %v", fresh, initial)
 	}
 	args, prefs, cageKeys, tz := runCase("https://claude.ai/oauth/authorize?state=test")
 	joined := strings.Join(args, " ")
