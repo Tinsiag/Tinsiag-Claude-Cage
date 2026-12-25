@@ -130,6 +130,8 @@ jobs:
         run: make test-vm
   macos:
     needs: workflow-checks
+    # This fork builds only the Windows package.
+    if: github.repository == 'Lee-xeo/Claude-Cage'
     uses: ./.github/workflows/macos-build.yml
     with:
       ref: ${{ github.sha }}
@@ -137,6 +139,7 @@ jobs:
       artifact_name: cage-macos-arm64-test
   macos-intel:
     needs: workflow-checks
+    if: github.repository == 'Lee-xeo/Claude-Cage'
     uses: ./.github/workflows/macos-intel-build.yml
     with:
       ref: ${{ github.sha }}
@@ -187,6 +190,7 @@ jobs:
       all_windows_versions: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' }}
   linux:
     needs: workflow-checks
+    if: github.repository == 'Lee-xeo/Claude-Cage'
     uses: ./.github/workflows/linux-build.yml
     with:
       ref: ${{ github.sha }}

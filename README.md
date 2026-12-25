@@ -31,7 +31,7 @@
 - **一键导出与导入整个环境。** 在“设置 → 环境与恢复 → 导出与导入”，把 Linux 环境连同代理节点、设置、Claude 账号和密码保险箱保存成一个加密文件。新装的 Cage 可在首次设置时直接导入，不用重新安装系统和配置节点；已有环境的 Cage 可以覆盖导入，原来的环境会保留为备份。宿主机上的项目文件夹需要另外复制。[使用说明](docs/guide/maintenance.md#导出与导入整个环境)
 - **修复 Windows Terminal 滚动残留。** 在 Windows Terminal 中使用 `cage claude` 时，上下滚动不再在左侧留下旧文字。
 - **自动跟进原项目。** 每 6 小时检查一次原项目的更新，没有冲突且基础检查通过时自动合并；有冲突时只提交 Issue 提醒，不改动 `main`。
-- **自动发布测试包。** `main` 分支的检查通过后，自动把 Windows、Linux 和 macOS 安装包发布到[本仓库的 Releases](https://github.com/Tinsiag/Tinsiag-Claude-Cage/releases)。这些测试包没有签名，也不会通过应用内更新推送，需要手动下载安装。
+- **自动发布测试包。** `main` 分支的检查通过后，自动把 Windows 安装包发布到[本仓库的 Releases](https://github.com/Tinsiag/Tinsiag-Claude-Cage/releases)。这些测试包没有签名，也不会通过应用内更新推送，需要手动下载安装。
 
 下文其余内容来自原项目，其中的官网和下载链接指向原项目的版本，不包含以上功能。
 

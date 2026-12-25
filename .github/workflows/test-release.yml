@@ -29,24 +29,6 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           name: cage-windows-amd64-test-windows-2025
           path: incoming/windows
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ github.event.workflow_run.id }}
-          name: cage-linux-amd64-test
-          path: incoming/linux
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ github.event.workflow_run.id }}
-          name: cage-macos-arm64-test
-          path: incoming/arm64
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ github.event.workflow_run.id }}
-          name: cage-macos-amd64-test
-          path: incoming/amd64
       - name: Verify and stage only public files
         shell: bash
         run: |
@@ -67,9 +49,6 @@ jobs:
           }
           packages = {
               'windows': {f'Cage-{version}-windows-amd64-setup-unsigned.exe', core, deps['qemuSource']['file'] + '.gz'},
-              'linux': {f'Cage-{version}-linux-amd64.deb', core},
-              'arm64': {f'Cage-{version}-macos-arm64-test.tar.gz'},
-              'amd64': {f'Cage-{version}-macos-amd64-test.tar.gz'},
           }
           out = Path('dist-preview')
           out.mkdir()
@@ -117,4 +96,4 @@ jobs:
           # each verified main build as the latest release.
           gh release create "$tag" dist-preview/* --target "$BUILD_SHA" --latest \
             --title "Cage $(tr -d '[:space:]' < VERSION) test build ${BUILD_SHA:0:7}" \
-            --notes "Unsigned test packages for Windows x64, Linux x64 and macOS (Apple Silicon and Intel). Commit $BUILD_SHA. Not for automatic updates."
+            --notes "Unsigned test package for Windows x64. Commit $BUILD_SHA. Not for automatic updates."
