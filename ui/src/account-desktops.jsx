@@ -345,7 +345,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   };
 }
 
-export function DesktopList({ model, disabled, selected, defaultRunning = false, onDefault, onDefaultStop }) {
+export function DesktopList({ model, disabled, showDisabled = disabled, selected, defaultRunning = false, onDefault, onDefaultStop }) {
   const tr = useTranslation();
   const { catalog, expanded, panes, pending } = model;
   const instances = desktopInstances(catalog);
@@ -389,7 +389,7 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
             className="sidebar-link"
             title={flatDesktopTooltip(sole, tr("默认 Desktop"))}
             aria-current={flatSelected ? "page" : undefined}
-            disabled={Boolean(pending) || disabled}
+            disabled={Boolean(pending) || (isDefaultSole && isSoleRunning ? showDisabled : disabled)}
             onClick={openSole}
             onContextMenu={focusRowActions}
             onKeyDown={(event) => {
@@ -445,7 +445,7 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
                   aria-label={isDefault ? undefined : `${title(a)} ${pending === a.id ? tr("· 处理中") : status}`}
                   aria-pressed={active}
                   className="sidebar-link"
-                  disabled={Boolean(pending) || disabled}
+                  disabled={Boolean(pending) || (isDefault && running ? showDisabled : disabled)}
                   onClick={isDefault ? onDefault : () => model.act(a, "start")}
                   onContextMenu={focusRowActions}
                   onKeyDown={(event) => {
@@ -500,6 +500,7 @@ export function DesktopPane({
   ready = true,
   visible,
   background = false,
+  paused = false,
   windowVisible = true,
   focused,
   onFocus,
@@ -531,6 +532,7 @@ export function DesktopPane({
   const current = useRef({ visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback });
   current.current = { visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback };
   const [message, setMessage] = useState("");
+  const connecting = message === "正在连接…" || message === "正在连接画面";
   useEffect(() => {
     if (!isBrowser || !focused || !screenVisible) return;
     const command = event => {
@@ -547,7 +549,7 @@ export function DesktopPane({
   }, [isBrowser, focused, screenVisible]);
   const [sizeError, setSizeError] = useState(false);
   const [connected, setConnected] = useState(false);
-  const streamWanted = screenVisible || (background && connected);
+  const streamWanted = screenVisible || ((background || paused) && connected);
   const [attempt, retry] = useState(0);
   const failures = useRef(0);
   const frameFallback = useRef(null);
@@ -652,8 +654,10 @@ export function DesktopPane({
         // The local link can request a fresh frame without a WAN round trip.
         // Keep continuous updates and stronger compression for remote links.
         const paceFrames = account.browser_profile && !isRemoteClient();
-        const reuse = paceFrames && (frameFallback.current?.path !== path ||
+        const displayKey = accountDisplayKey(account);
+        const reuse = paceFrames && !plainDisplays.has(displayKey) && (frameFallback.current?.path !== path ||
           frameFallback.current.generation !== account.generation);
+        let drawn = false;
         client = new RFB(container, runtimeSocketURL(path + (reuse ? "/vnc?frames=copy" : "/vnc")), {
           credentials: { password },
           cagePacedUpdates: paceFrames,
@@ -673,6 +677,9 @@ export function DesktopPane({
         client.compressionLevel = paceFrames ? 1 : 2;
         client.addEventListener("firstframe", () => {
           if (!live) return;
+          drawn = true;
+          // The ordinary stream works where frame reuse did not even start.
+          if (frameFallback.current?.unsupported) plainDisplays.add(displayKey);
           // A recovery stream only needs to cover this interruption.
           // The next connection should try frame reuse again.
           frameFallback.current = null;
@@ -774,14 +781,16 @@ export function DesktopPane({
           rfb.current = null;
           // Older displays may lack shared memory or damage notifications.
           // Reuse the normal reconnect path with Xvnc's own encoder.
-          if (reuse) frameFallback.current = { path, generation: account.generation };
+          if (reuse) frameFallback.current = { path, generation: account.generation, unsupported: !drawn };
           keys?.stop();
           stopSizing();
           input.current?.dispose();
           input.current = null;
           channel?.dispose();
           channel = undefined;
-          scheduleRetry("画面已断开");
+          // Only the way frames are sent failed. Nothing has to recover first.
+          if (reuse && !drawn) retry((v) => v + 1);
+          else scheduleRetry("画面已断开");
         });
         client.addEventListener("securityfailure", () => {
           scheduleRetry("画面连接校验失败");
@@ -867,11 +876,12 @@ export function DesktopPane({
         <DisplaySizeWarning className="account-desktop-message" onRetry={() => sizingRef.current?.retry()} />
       )}
       {message && (
-        <div className="account-desktop-message" role="status">
-          {localizeBackendMessage(message, tr)}{" "}
-          {message !== "正在连接…" && (
-            <button onClick={() => retry(attempt + 1)}>{tr("重新连接")}</button>
-          )}
+        <div className="account-desktop-message account-desktop-connection" role="status">
+          <RefreshCw className={connecting ? "spin" : ""} aria-hidden="true" />
+          <span>{localizeBackendMessage(message, tr)}</span>
+          {/* It keeps its place, so the text above does not move. */}
+          <button data-wait={connecting || undefined} style={message === "正在连接…" ? { visibility: "hidden" } : undefined}
+            onClick={() => retry(attempt + 1)}>{tr("重新连接")}</button>
         </div>
       )}
     </section>
@@ -880,37 +890,46 @@ export function DesktopPane({
 
 export const accountDisplayKey = item => item.id + ":" + item.generation;
 
-// Keep two recent local displays while switching accounts. Their paced
+// Displays whose frame reuse never drew anything, by accountDisplayKey. The
+// environment may lack what it needs, so later viewers do not try it again.
+const plainDisplays = new Set();
+
+// Long enough to work in a terminal and come back.
+const hiddenDisplayMs = 5 * 60 * 1000;
+
+// Keep two recent local displays while another view is in front. Their paced
 // viewers stop asking for pixels until shown. Continuous streams (remote
 // clients and the ordinary browser) retain only a brief round trip.
-export function useRecentDisplays(key) {
+// Without a key another view, such as a terminal, is in front. The displays
+// then age like any hidden one, and are released at once when keep ends.
+export function useRecentDisplays(key, keep) {
   const [recent, setRecent] = useState([]);
   const local = key !== "web" && !isRemoteClient();
   useEffect(() => {
-    if (!key) { setRecent([]); return; }
+    if (!keep) { setRecent([]); return; }
     // Each hidden display owns two canvases and, for local copy frames,
     // two full-resolution capture buffers. Age it from its own last use.
     const now = performance.now();
     setRecent(old => [
-      { key, expires: Infinity },
+      ...(key ? [{ key, expires: Infinity }] : []),
       ...old.filter(item => item.key !== key && item.expires > now)
         .slice(0, local ? 2 : 1)
         .map(item => ({
           key: item.key,
-          expires: Math.min(item.expires, now + (local && item.key !== "web" ? 15000 : 5000)),
+          expires: Math.min(item.expires, now + (local && item.key !== "web" ? hiddenDisplayMs : 5000)),
         })),
     ]);
-  }, [key, local]);
+  }, [key, keep, local]);
   useEffect(() => {
-    if (recent.length < 2) return;
     const next = Math.min(...recent.map(item => item.expires));
+    if (next === Infinity) return;
     const timer = setTimeout(() => {
       const now = performance.now();
       setRecent(old => old.filter(item => item.expires > now));
     }, Math.ceil(next - performance.now()));
     return () => clearTimeout(timer);
   }, [recent]);
-  return key ? recent.map(item => item.key).filter(id => id !== key).slice(0, local ? 2 : 1) : [];
+  return keep ? recent.map(item => item.key).filter(id => id !== key).slice(0, local ? 2 : 1) : [];
 }
 
 export const DesktopPanes = forwardRef(function DesktopPanes(
@@ -928,6 +947,8 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
     onFallback,
     onDetails,
     retainedDisplays = [],
+    retainDefault = false,
+    paused = false,
     background = false,
     renderDefault,
     defaultControl,
@@ -950,8 +971,12 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
   }, []);
   const defaultEntry = model.catalog?.instances?.find((item) => item.id === "default") || { id: "default", label: tr("默认 Desktop") };
   const panes = model.panes.length ? model.panes : [defaultEntry];
-  const displays = background ? panes : [...panes, ...retainedDisplays];
   const hasDefaultPane = panes.some((pane) => pane.id === "default");
+  const displays = [
+    ...(background ? [] : panes),
+    ...retainedDisplays,
+    ...(retainDefault && (background || !hasDefaultPane) ? [defaultEntry] : []),
+  ];
   const showDefaultHeader = panes.length > 1;
   const defaultCollapsed = showDefaultHeader && defaultToolbarCollapsed;
   const setDefaultCollapsed = (next) => {
@@ -1028,10 +1053,12 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
         )}
         {displays.map((a) => {
           if (a.id === "default") {
+            const hidden = background || !hasDefaultPane;
             return (
               <section
                 key={a.id}
                 id="desktop-pane-default"
+                hidden={hidden}
                 className={`account-desktop-pane split-default-pane ${defaultCollapsed ? "desktop-toolbar-collapsed" : ""}`.trim()}
                 aria-label={title(a)}
                 data-focused={activePaneID === a.id}
@@ -1061,7 +1088,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
                     </button>
                   </header>
                 )}
-                {renderDefault?.(activePaneID === a.id)}
+                {renderDefault?.(!hidden && activePaneID === a.id, hidden)}
                 {showDefaultHeader && defaultCollapsed && (
                   <div className="desktop-toolbar-rail">
                     <button
@@ -1088,6 +1115,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
           return <DesktopPane
             key={a.browser_profile ? accountDisplayKey(a) : a.id}
             background={hidden}
+            paused={paused}
             account={a} isBrowser={model.isBrowser(a)}
             showHeader={!a.browser_profile}
             toolbarCollapsible={a.number > 0}

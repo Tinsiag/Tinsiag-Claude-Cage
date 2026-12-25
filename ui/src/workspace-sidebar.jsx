@@ -87,6 +87,7 @@ function ProjectActionMenu({
   clientShare,
   ready,
   busy,
+  editsLocked,
   onClose,
   onEditor,
   onPin,
@@ -112,7 +113,7 @@ function ProjectActionMenu({
       <button
         type="button"
         role="menuitem"
-        disabled={busy || !onPin}
+        disabled={editsLocked || !onPin}
         onClick={() => onPin?.()}
       >
         {pinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}
@@ -121,7 +122,7 @@ function ProjectActionMenu({
       <button
         type="button"
         role="menuitem"
-        disabled={busy || clientShare || !onRename}
+        disabled={editsLocked || clientShare || !onRename}
         onClick={() => onRename?.()}
       >
         <Pencil size={15} aria-hidden="true" />
@@ -130,7 +131,7 @@ function ProjectActionMenu({
       <button
         type="button"
         role="menuitem"
-        disabled={busy || !onAppearance}
+        disabled={editsLocked || !onAppearance}
         onClick={() => onAppearance?.()}
       >
         <Palette size={15} aria-hidden="true" />
@@ -160,7 +161,7 @@ function ProjectActionMenu({
   );
 }
 
-function BrowserRow({ item, name, selected, disabled, model, actions, onOpen, onClaudeWeb, onStatus, flat = false }) {
+function BrowserRow({ item, name, selected, disabled, openDisabled = disabled, model, actions, onOpen, onClaudeWeb, onStatus, flat = false }) {
   const tr = useTranslation();
   const [menu, setMenu] = useState(null);
   const { loginWindows, enrollmentID, enrollmentAccountID, authorizeAccount, cancelAccountLogin } = actions;
@@ -177,7 +178,7 @@ function BrowserRow({ item, name, selected, disabled, model, actions, onOpen, on
   return <div className={"account-desktop-row browser-instance-row" + (selected ? " active" : "")}
     onContextMenu={hasMenu ? event => { event.preventDefault(); setMenu(menuAnchor(event, event.currentTarget.querySelector(".sidebar-link"))); } : undefined}>
     <button className="sidebar-link" title={name} aria-label={main ? tr("打开浏览器") : name}
-      aria-current={selected ? "page" : undefined} disabled={disabled}
+      aria-current={selected ? "page" : undefined} disabled={openDisabled}
       onClick={() => { setMenu(null); onOpen(); }}
       aria-keyshortcuts={hasMenu ? "Shift+F10" : undefined}
       onKeyDown={event => {
@@ -238,6 +239,7 @@ export function WorkspaceSidebar({
   active,
   home,
   busy,
+  editsLocked = busy,
   ready,
   running,
   runtimeLabel,
@@ -304,6 +306,8 @@ export function WorkspaceSidebar({
     name={item.account_id ? desktopTitle(item) : tr("浏览器")}
     selected={desktopOpen && accountDesktops.panes.some(p => p.id === item.id && accountDesktops.isBrowser(p))}
     disabled={blockedBrowser} model={accountDesktops} actions={browserActions}
+    // Showing a window that is already open only moves this view.
+    openDisabled={item.running && item.browser_only ? !ready || editsLocked || Boolean(accountDesktops.pending) : blockedBrowser}
     onOpen={() => accountDesktops.selectBrowser(item)} onStatus={onAccountStatus} />;
   const [allSessionsShown, setAllSessionsShown] = useState({});
   const [projectMenu, setProjectMenu] = useState(null);
@@ -415,6 +419,7 @@ export function WorkspaceSidebar({
           <DesktopList
             model={accountDesktops}
             disabled={!running || busy}
+            showDisabled={!running || editsLocked}
             selected={desktopOpen && (!accountDesktops.panes.length || accountDesktops.panes.some(p => !accountDesktops.isBrowser(p)))}
             defaultRunning={defaultDesktopRunning}
             onDefault={onClaudeDesktop}
@@ -425,7 +430,7 @@ export function WorkspaceSidebar({
             <button
               className="sidebar-link"
               onClick={onClaudeDesktop}
-              disabled={!running || busy}
+              disabled={!running || (defaultDesktopRunning ? editsLocked : busy)}
             >
               <Monitor size={17} />
               Claude Desktop
@@ -509,7 +514,7 @@ export function WorkspaceSidebar({
             </div>
             <button
               onClick={onSessionRefresh}
-              disabled={sessionRefreshing || busy || !running}
+              disabled={sessionRefreshing || editsLocked || !running}
               aria-busy={sessionRefreshing || undefined}
             >
               <RefreshCw size={14} aria-hidden="true" />
@@ -549,7 +554,7 @@ export function WorkspaceSidebar({
                   aria-expanded={expanded}
                   aria-keyshortcuts={projects.length > 1 ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
                   onContextMenu={event => {
-                    if (busy) return;
+                    if (editsLocked) return;
                     event.preventDefault();
                     const more = event.currentTarget.parentElement?.querySelector(".project-more-button") || event.currentTarget;
                     openProjectMenu(path, menuAnchor(event, more));
@@ -575,7 +580,7 @@ export function WorkspaceSidebar({
                   onLostPointerCapture={endProjectDrag}
                   onKeyDown={event => {
                     if ((event.key === "F10" && event.shiftKey) || event.key === "ContextMenu") {
-                      if (busy) return;
+                      if (editsLocked) return;
                       event.preventDefault();
                       const more = event.currentTarget.parentElement?.querySelector(".project-more-button") || event.currentTarget;
                       openProjectMenu(path, { anchor: more });
@@ -629,7 +634,7 @@ export function WorkspaceSidebar({
                   aria-haspopup="menu"
                   aria-expanded={projectMenu?.path === path}
                   aria-controls={projectMenu?.path === path ? "project-action-menu" : undefined}
-                  disabled={busy}
+                  disabled={editsLocked}
                   onClick={(event) => openProjectMenu(path, menuAnchor(event))}
                 >
                   <MoreHorizontal size={15} />
@@ -654,6 +659,7 @@ export function WorkspaceSidebar({
                       active={home || desktopOpen ? "" : active}
                       label={tr("{0} 的终端", (project))}
                       busy={busy}
+                      editsLocked={editsLocked}
                       ready={ready}
                       onSelect={(id, ...args) => {
                         const row = rows.find(row => row.id === id);
@@ -709,6 +715,7 @@ export function WorkspaceSidebar({
               active={home || desktopOpen ? "" : active}
               label={tr("其他终端")}
               busy={busy}
+              editsLocked={editsLocked}
               ready={ready}
               onSelect={onSelect}
               onClose={onClose}
@@ -744,6 +751,7 @@ export function WorkspaceSidebar({
       clientShare={isClientProjectPath(projectMenu.path)}
       ready={ready}
       busy={busy}
+      editsLocked={editsLocked}
       onClose={() => setProjectMenu(null)}
       onEditor={() => onEditor(projectMenu.path)}
       onPin={onProjectPin ? () => onProjectPin(projectMenu.path) : undefined}

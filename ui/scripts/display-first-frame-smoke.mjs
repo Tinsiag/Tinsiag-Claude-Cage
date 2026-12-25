@@ -41,7 +41,6 @@ for (const independent of [false, true]) {
     const { page, errors } = fixture;
     page.setDefaultTimeout(5000);
     await page.getByRole("button", { name: "Claude Desktop", exact: true }).click();
-    if (independent) await page.getByRole("button", { name: /工作账号.*运行中/ }).press("Enter");
     const canvas = page.locator(screen + " canvas");
     const waitWidth = width => page.waitForFunction(({ screen, width }) =>
       document.querySelector(screen + " canvas")?.width === width, { screen, width });
@@ -54,7 +53,14 @@ for (const independent of [false, true]) {
     const retry = page.getByRole("button", { name: independent ? "重新连接" : "重新连接画面", exact: true });
     assert.equal(display.stats.frames, 0);
     assert.equal(display.stats.connections, 1);
-    assert.ok(await retry.isVisible(), "handshake and resize alone left a blank pane without a reconnect button");
+    await retry.waitFor().catch(() => assert.fail("handshake and resize alone left a blank pane without a reconnect button"));
+    if (independent) {
+      const offset = await page.locator(".account-desktop-connection").evaluate(message => {
+        const box = message.getBoundingClientRect(), pane = message.parentElement.getBoundingClientRect();
+        return [box.x + box.width / 2 - pane.x - pane.width / 2, box.y + box.height / 2 - pane.y - pane.height / 2].map(Math.abs);
+      });
+      assert.ok(Math.max(...offset) < 2, "the connection state is not in the middle of the pane");
+    }
     const oldCanvas = await canvas.elementHandle();
     await retry.click();
     await oldCanvas.waitForElementState("hidden");

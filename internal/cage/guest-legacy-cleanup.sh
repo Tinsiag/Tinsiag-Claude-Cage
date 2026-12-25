@@ -84,16 +84,19 @@ LEGACY_RUNNING
 # Claude Desktop opened before the update keeps its former unit until it is
 # closed; the migration pointed the current names at it meanwhile.
 if ! systemctl is-active --quiet cage-claude-desktop.service; then
+  former_unit_removed=
   if [ "$(readlink /etc/systemd/system/desktop-session.service 2>/dev/null)" = cage-claude-desktop.service ]; then
     sudo rm -f /etc/systemd/system/desktop-session.service
+    former_unit_removed=1
   fi
   if [ "$(readlink /run/desktop-session 2>/dev/null)" = /run/cage-desktop ]; then
     sudo rm -f /run/desktop-session
   fi
   if [ -e /etc/systemd/system/cage-claude-desktop.service ]; then
     sudo rm -f /etc/systemd/system/cage-claude-desktop.service
+    former_unit_removed=1
   fi
-  sudo systemctl daemon-reload
+  if [ -n "$former_unit_removed" ]; then sudo systemctl daemon-reload; fi
 fi
 if legacy_running; then
   # Programs started before the update read the former variable names.

@@ -239,8 +239,10 @@ func (s *Server) guestMarketCatalogJSON(ctx context.Context) []byte {
 	s.hostMarket.mu.Lock()
 	entries := append([]hostbridge.MarketEntry(nil), s.hostMarket.entries...)
 	fetched := s.hostMarket.fetched
+	// A list that just could not be read is not waited for again.
+	unreachable := time.Since(s.hostMarket.failed) < time.Minute
 	s.hostMarket.mu.Unlock()
-	if len(entries) == 0 && ctx != nil {
+	if len(entries) == 0 && ctx != nil && !unreachable {
 		fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		if fresh, ts, err := s.hostMarketEntries(fetchCtx, false); err == nil && len(fresh) > 0 {
 			entries, fetched = fresh, ts

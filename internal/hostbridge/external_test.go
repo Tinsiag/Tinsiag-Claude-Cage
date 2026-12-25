@@ -809,3 +809,35 @@ func TestGateAndObserveFollowEachCallOnce(t *testing.T) {
 		t.Fatalf("phases %s", got)
 	}
 }
+
+// Plugins start together, yet the one that comes first in the directory keeps
+// a tool name both of them use, whichever of the two was up first.
+func TestPluginsStartTogetherInDirectoryOrder(t *testing.T) {
+	root := t.TempDir()
+	writePlugin(t, root, "a-first", "plain")
+	writePlugin(t, root, "b-second", "plain")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	second := make(chan struct{})
+	plugins, failures := LoadPlugins(ctx, root, LoadOptions{Env: func(ctx context.Context, m Manifest) ([]string, error) {
+		if m.Name == "b-second" {
+			close(second)
+			return nil, nil
+		}
+		select {
+		case <-second:
+			return nil, nil
+		case <-time.After(20 * time.Second):
+			return nil, errors.New("the second plugin waited for the first")
+		}
+	}})
+	for _, plugin := range plugins {
+		defer plugin.Close()
+	}
+	if len(plugins) != 1 || plugins[0].Manifest.Name != "a-first" {
+		t.Fatalf("loaded %d plugins, failures %v", len(plugins), failures)
+	}
+	if len(failures) != 1 || !strings.Contains(failures[0].Error(), "plugin b-second: tool name repeat_text is already in use") {
+		t.Fatalf("failures %v", failures)
+	}
+}

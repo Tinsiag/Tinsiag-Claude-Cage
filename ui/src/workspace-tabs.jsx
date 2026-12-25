@@ -32,7 +32,7 @@ export function TabIcon({ kind, favicon, agent, accountNumber, status, label, si
   return <Globe2 size={size} />;
 }
 
-function TerminalRowActions({ tab, title, pinned, busy, opening, onPin, onRename, onClose, onArchive, onSessionAccount }) {
+function TerminalRowActions({ tab, title, pinned, busy, editsLocked, opening, onPin, onRename, onClose, onArchive, onSessionAccount }) {
   const tr = useTranslation();
   const [menu, setMenu] = useState(null);
   const id = React.useId();
@@ -42,11 +42,11 @@ function TerminalRowActions({ tab, title, pinned, busy, opening, onPin, onRename
   const canSwitch = tab.historySession?.account_id && !tab.sessionRunningElsewhere && onSessionAccount;
   return (
     <div className="terminal-row-actions" role="group" aria-label={label}>
-      <button className="icon-button" disabled={busy} aria-label={pinned ? tr("取消置顶") : tr("置顶")}
+      <button className="icon-button" disabled={tab.cli_session_id ? busy : editsLocked} aria-label={pinned ? tr("取消置顶") : tr("置顶")}
         onClick={() => onPin(tab.id)}>
         <PinIcon size={14} />
       </button>
-      <button className="icon-button" disabled={busy} aria-label={label} aria-haspopup="menu"
+      <button className="icon-button" disabled={editsLocked} aria-label={label} aria-haspopup="menu"
         aria-expanded={Boolean(menu)} aria-controls={menu ? id : undefined}
         onClick={event => setMenu(menu ? null : menuAnchor(event))}>
         <MoreHorizontal size={15} />
@@ -55,7 +55,7 @@ function TerminalRowActions({ tab, title, pinned, busy, opening, onPin, onRename
         {canSwitch && <button role="menuitem" disabled={busy || opening} onClick={() => onSessionAccount(tab.historySession)}>
           <UsersRound size={15} />{tr("用其他账号继续")}
         </button>}
-        <button role="menuitem" disabled={busy} onClick={() => onRename(tab)}>
+        <button role="menuitem" disabled={editsLocked} onClick={() => onRename(tab)}>
           <Pencil size={15} />{tr("重命名")}
         </button>
         <div className="menu-separator" role="separator" />
@@ -262,6 +262,7 @@ export function WorkspaceTabs({
   active,
   label,
   busy,
+  editsLocked = busy,
   ready,
   onSelect,
   onClose,
@@ -286,7 +287,7 @@ export function WorkspaceTabs({
     return { to, after: dropAfter(row, clientY) };
   };
   const { drag, handlers } = useTabDrag({
-    enabled: (tab, event) => !busy && (ready || tab.kind === "terminal") &&
+    enabled: (tab, event) => !editsLocked && (ready || tab.kind === "terminal") &&
       !event.target.closest(".tab-close, .terminal-row-actions, .session-owner, [role=menu]"),
     clear: () => splitDrag.clear(),
     onHover(id, event) {
@@ -379,7 +380,7 @@ export function WorkspaceTabs({
                   if (event.key === "F2" && !event.repeat &&
                       !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
                     event.preventDefault();
-                    if (!busy) onRename(tab);
+                    if (!editsLocked) onRename(tab);
                     return;
                   }
                   if (event.key === "F10" && event.shiftKey) {
@@ -425,7 +426,7 @@ export function WorkspaceTabs({
                   <OwnerIcon size={15} aria-hidden="true" />
                 </span>}
                 <TerminalRowActions tab={tab} title={title} pinned={saved[tab.id]?.pinned}
-                  busy={busy} opening={opening} onPin={onPin} onRename={onRename}
+                  busy={busy} editsLocked={editsLocked} opening={opening} onPin={onPin} onRename={onRename}
                   onClose={onClose} onArchive={onArchive} onSessionAccount={onSessionAccount} />
             </div>
             {openError && <p id={errorID} className="sidebar-session-open-error" role="alert">{openError}</p>}

@@ -405,7 +405,7 @@ test("mixed split uses close icon for exit-split on both panes and lets the defa
   // Default split header collapses into the same rail while keeping renderDefault unconditional.
   assert.match(
     source,
-    /\{showDefaultHeader && !defaultCollapsed && \([\s\S]*?<\/header>\s*\)\}[\s\S]*?\{renderDefault\?\.\(activePaneID === a\.id\)\}\s*\{showDefaultHeader && defaultCollapsed && \(\s*<div className="desktop-toolbar-rail">/,
+    /\{showDefaultHeader && !defaultCollapsed && \([\s\S]*?<\/header>\s*\)\}[\s\S]*?\{renderDefault\?\.\(!hidden && activePaneID === a\.id, hidden\)\}\s*\{showDefaultHeader && defaultCollapsed && \(\s*<div className="desktop-toolbar-rail">/,
   );
   assert.match(css, /\.split-default-pane\.desktop-toolbar-collapsed > \.claude-desktop-view/);
 });

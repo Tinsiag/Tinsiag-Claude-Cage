@@ -137,6 +137,12 @@
 .account-desktop-screen {min-height:0;flex:1;overflow:hidden;}
 .account-desktop-screen > div {overflow:hidden !important;}
 .account-desktop-message {position:absolute;inset:auto 8px 8px;background:var(--paper);padding:6px;}
+/* There is no picture yet, so its place shows the connection state. */
+.account-desktop-connection {inset:50% auto auto 50%;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:14px;width:max-content;max-width:calc(100% - 32px);text-align:center;}
+.account-desktop-connection > span {font-size:1.1429rem;font-weight:550;}
+/* A normal connection draws within a second; offer the retry only after it. */
+.account-desktop-connection > button[data-wait] {animation:connection-retry 1s step-end;}
+@keyframes connection-retry {from {visibility:hidden;}}
 /* #1529: a numbered Desktop's account toolbar collapses into a narrow rail at
    the pane's inline end. The rail sits beside the display, never over it, so
    the remote app's menus stay clear while the display gets the full height. */

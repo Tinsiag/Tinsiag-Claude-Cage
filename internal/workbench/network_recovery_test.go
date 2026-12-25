@@ -64,7 +64,10 @@ func TestColdRouteWarmupRequiresFreshFullCheck(t *testing.T) {
 				}
 				_, _ = fmt.Fprint(w, `{"delay":1}`)
 			})
-			err = s.warmColdRoute(t.Context(), client, &previous, checking)
+			reached, err := s.warmColdRoute(t.Context(), client, &previous, checking)
+			if want := scenario != "target timeout"; reached != want {
+				t.Fatalf("route reached = %v, want %v", reached, want)
+			}
 			wantCalls := int32(1)
 			if scenario == "already open" {
 				wantCalls = 0
@@ -445,6 +448,125 @@ func TestNetworkRecoveryKeepsBackoffWhenGuestIsCalm(t *testing.T) {
 	s.jobs.close()
 	if running || !kept {
 		t.Fatalf("calm backoff was skipped: running=%v next=%s", running, s.recovery.Next)
+	}
+}
+
+func stubRecheckExitIP(t *testing.T, probe func(context.Context, cage.Config) (string, error)) {
+	t.Helper()
+	original := recheckExitIP
+	recheckExitIP = probe
+	t.Cleanup(func() { recheckExitIP = original })
+}
+
+// While the node is unreachable, a due recheck only records its failure. The
+// job it used to start held the lifecycle lock through every probe timeout.
+func TestUnreachableRouteReschedulesRecheckWithoutJob(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		routeAnswers     bool
+		exitErr          error
+		wantJob, applied bool
+	}{
+		{name: "node unreachable", exitErr: cage.ErrProxyConnectFailed, applied: true},
+		{name: "route answers", routeAnswers: true, wantJob: true},
+		{name: "only the warm-up target is blocked", wantJob: true},
+		{name: "probe cancelled", exitErr: context.Canceled, wantJob: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, gate := failedMonitoringServer(t)
+			serveDelayCore(t, s.profile, func(w http.ResponseWriter, r *http.Request) {
+				if !tc.routeAnswers {
+					w.WriteHeader(http.StatusGatewayTimeout)
+					return
+				}
+				_, _ = fmt.Fprint(w, `{"delay":1}`)
+			})
+			stubRecheckExitIP(t, func(context.Context, cage.Config) (string, error) {
+				if tc.routeAnswers {
+					t.Error("a reachable route was probed again")
+				}
+				s.mu.Lock()
+				message := s.networkRecoveryMessageLocked(time.Now())
+				s.mu.Unlock()
+				if !strings.Contains(message, "正在执行自动完整重检") {
+					t.Errorf("probe is not reported: %s", message)
+				}
+				return "8.8.8.8", tc.exitErr
+			})
+			if route := s.observeRecoveryRoute(t.Context()); route != (recoveryRoute{}) {
+				t.Fatalf("probed before the retry was due: %+v", route)
+			}
+			s.recovery.Next = time.Now().Add(-time.Second)
+			before := s.recovery
+			epoch := gate.Status().Epoch
+			route := s.observeRecoveryRoute(t.Context())
+			s.op.Lock()
+			s.recoverNetworkVia(route)
+			job := s.jobs.snapshot()
+			s.jobs.cancelRunning()
+			recovery := s.recovery
+			s.op.Unlock()
+			s.jobs.close()
+			if (job.Running && job.Kind == "network-recovery") != tc.wantJob {
+				t.Fatalf("job = %+v, want admitted = %v", job, tc.wantJob)
+			}
+			if gate.Status().Mode != cage.GateClosed {
+				t.Fatal("gate opened without a full check")
+			}
+			if !tc.applied {
+				return
+			}
+			if recovery.Attempts != before.Attempts+1 || !recovery.Next.After(time.Now().Add(20*time.Second)) || recovery.Epoch != epoch || gate.Status().Epoch != epoch {
+				t.Fatalf("failure did not keep the backoff: before=%+v after=%+v", before, recovery)
+			}
+			s.mu.Lock()
+			view := s.interruptionStatusLocked(time.Now())
+			s.mu.Unlock()
+			if view == nil || view.LastCheckedAt == nil || view.LastError == "" || view.Next == nil {
+				t.Fatalf("failed recheck is not shown: %+v", view)
+			}
+		})
+	}
+}
+
+// A retry replaced while its route was probed must not inherit the failure.
+func TestUnreachableRouteDoesNotApplyToNewerRetry(t *testing.T) {
+	s, gate := failedMonitoringServer(t)
+	s.recovery.Next = time.Now().Add(-time.Second)
+	route := recoveryRoute{recovery: s.recovery, err: cage.ErrProxyConnectFailed}
+	gate.Close("运行监测未能续期")
+	s.scheduleNetworkRecovery(gate.Status())
+	s.recovery.Next = time.Now().Add(-time.Second)
+	s.op.Lock()
+	s.recoverNetworkVia(route)
+	job := s.jobs.snapshot()
+	s.jobs.cancelRunning()
+	attempts := s.recovery.Attempts
+	s.op.Unlock()
+	s.jobs.close()
+	if !job.Running || job.Kind != "network-recovery" || attempts != 0 {
+		t.Fatalf("stale probe postponed the newer retry: job=%+v attempts=%d", job, attempts)
+	}
+}
+
+func TestUnreachableRouteEndsCheckOnlyWhenExitFails(t *testing.T) {
+	s, _ := grantedToolUpdateServer(t)
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubRecheckExitIP(t, func(context.Context, cage.Config) (string, error) { return "8.8.8.8", nil })
+	if evidence, err := s.unreachableRoute(t.Context(), cfg); evidence != "" || err != nil {
+		t.Fatalf("reachable exit ended the check: %q %v", evidence, err)
+	}
+	stubRecheckExitIP(t, func(context.Context, cage.Config) (string, error) { return "", cage.ErrProxyConnectFailed })
+	if evidence, err := s.unreachableRoute(t.Context(), cfg); evidence == "" || err != nil {
+		t.Fatalf("unreachable exit has no evidence: %q %v", evidence, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if evidence, err := s.unreachableRoute(ctx, cfg); evidence != "" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled check reported the node: %q %v", evidence, err)
 	}
 }
 

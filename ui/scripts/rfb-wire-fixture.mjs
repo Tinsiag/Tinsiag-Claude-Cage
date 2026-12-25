@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 
 // A bounded RFB display over real browser WebSockets. Playwright's WebSocket
 // replacement lacks the prototype properties checked by the shipped noVNC.
-export async function startDisplay(upstream, { frameInterval = 50, sharedClipboard = false, stallFirstHandshake = false, onCredentials, onUpload, onInput, onFrameRequest } = {}) {
+export async function startDisplay(upstream, { frameInterval = 50, sharedClipboard = false, stallFirstHandshake = false, onCredentials, onUpload, onInput, onFrameRequest, rejectFrameReuse = false } = {}) {
   const stats = { connections: 0, closed: 0, frames: 0, wheelPresses: 0, clipboardConnections: 0, clipboardUpdates: [], keys: [] };
   const sockets = new Set();
   const viewerSockets = new Map();
@@ -136,6 +136,8 @@ export async function startDisplay(upstream, { frameInterval = 50, sharedClipboa
         if (!length) { socket.destroy(); return; }
         if (rfb.length < length) return;
         if (type === 3) {
+          // An environment without the relay's dependencies ends it here.
+          if (rejectFrameReuse && url.searchParams.get("frames") === "copy") { socket.destroy(); return; }
           frameRequested = true;
           onFrameRequest?.(url.pathname);
         }

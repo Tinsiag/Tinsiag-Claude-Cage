@@ -49,6 +49,7 @@ type maintenanceOptions struct {
 	installHTTPSHosts []string
 	allowedAPTAppID   string
 	unreviewedPlugin  string
+	prelude           string // prepares the package sources; cage.DebianPrepareScript if empty
 }
 
 type syncWriter struct {
@@ -379,7 +380,7 @@ func StartGuestServices(ctx context.Context, configPath string, stdout, stderr i
 	if err != nil {
 		return err
 	}
-	return runMaintenanceScript(ctx, configPath, cfg, "CAGE_DISPLAY_SCALE="+scale+"\n"+themePrefix+cfg.StartScript(), maintenanceOptions{}, stdout, stderr)
+	return runMaintenanceScript(ctx, configPath, cfg, "CAGE_DISPLAY_SCALE="+scale+"\n"+themePrefix+cfg.StartScript(), maintenanceOptions{prelude: cage.StartPrelude}, stdout, stderr)
 }
 
 func RunMaintenanceScript(ctx context.Context, configPath, script string, stdout, stderr io.Writer) error {
@@ -440,7 +441,11 @@ func runMaintenanceScript(ctx context.Context, configPath string, cfg cage.Confi
 	command := "sudo systemd-run --quiet --pipe --wait --collect --unit=maintenance-operation --property=User=cage --property=RuntimeMaxSec=infinity --property=KillMode=control-group --setenv=HOME=/home/cage "
 	command = cfg.GuestProfile.Linux(command) + "--working-directory=" + shellescape.Quote(guestPath(s.environmentDir())) + " /bin/bash -se"
 	cmd := s.sshCommandWithForwarding(ctx, "-o", "ExitOnForwardFailure=yes", "-R", forward, "-T", s.sshTarget(), "--", command)
-	cmd.Stdin = strings.NewReader(maintenanceScriptWithAPTScope(cage.DebianPrepareScript+"\n"+script, proxy.token, containerenv.Configured(profile), opts.allowedAPTAppID))
+	prelude := opts.prelude
+	if prelude == "" {
+		prelude = cage.DebianPrepareScript
+	}
+	cmd.Stdin = strings.NewReader(maintenanceScriptWithAPTScope(prelude+"\n"+script, proxy.token, containerenv.Configured(profile), opts.allowedAPTAppID))
 	var output failureOutput
 	cmd.Stdout = output.writer(stdout)
 	cmd.Stderr = output.writer(safeStderr)

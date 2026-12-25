@@ -7,8 +7,9 @@ if ! command -v pulseaudio >/dev/null || ! command -v parec >/dev/null; then
 fi
 # The PulseAudio package's own group for clients of a shared server.
 getent group pulse-access >/dev/null || sudo groupadd --system pulse-access
-sudo usermod -a -G pulse-access cage
-sudo usermod -a -G pulse-access cage-browser
+# Rewriting the account database takes seconds; membership is lasting.
+case "$(id cage)" in *'(pulse-access)'*) ;; *) sudo usermod -a -G pulse-access cage ;; esac
+case "$(id cage-browser)" in *'(pulse-access)'*) ;; *) sudo usermod -a -G pulse-access cage-browser ;; esac
 sudo install -d -m 0755 /etc/workbench /etc/pulse/client.conf.d
 # On an older running environment PulseAudio owns the socket pathname.
 # Its systemd listener takes ownership once during component migration.
@@ -27,7 +28,7 @@ load-module module-native-protocol-unix socket=/run/audio-output/native auth-ano
 set-default-sink null
 set-default-source null_input
 PULSE
-sudo tee /etc/systemd/system/audio-output.socket >/dev/null <<'UNIT'
+cage_unit audio-output.socket <<'UNIT'
 [Unit]
 Description=Virtual audio listener
 [Socket]
@@ -46,7 +47,7 @@ export LISTEN_PID=$$ LISTEN_FDS=1
 exec /usr/bin/pulseaudio -n --daemonize=no --exit-idle-time=-1 --disallow-exit --disallow-module-loading --disable-shm=true --realtime=no --high-priority=no --use-pid-file=no --file=/etc/workbench/audio.pa
 SCRIPT
 sudo chmod 0755 /usr/local/libexec/audio-start
-sudo tee /etc/systemd/system/audio-output.service >/dev/null <<'UNIT'
+cage_unit audio-output.service <<'UNIT'
 [Unit]
 Description=Virtual audio service
 Requires=audio-output.socket
@@ -70,7 +71,7 @@ RestartSec=1
 TimeoutStopSec=5
 NoNewPrivileges=true
 UNIT
-sudo chmod 0644 /etc/workbench/audio.pa /etc/pulse/client.conf.d/99-audio-output.conf /etc/systemd/system/audio-output.socket /etc/systemd/system/audio-output.service
-sudo systemctl daemon-reload
+sudo chmod 0644 /etc/workbench/audio.pa /etc/pulse/client.conf.d/99-audio-output.conf
+cage_reload_units
 sudo systemctl reset-failed audio-output.service audio-output.socket 2>/dev/null || true
 sudo systemctl start audio-output.socket

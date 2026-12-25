@@ -38,6 +38,7 @@ import {
 import { api, native, nativeAvailable } from "./api";
 import { installCompanionBridge } from "./companion-bridge.mjs";
 import { clientKeyboard, clientStorageKey, getClientContext, isRemoteClient, runtimeURL, runtimeSocketURL } from "./client-context.mjs";
+import { eventSource } from "./event-stream.mjs";
 import { shareClipboard } from "./shared-clipboard.mjs";
 import { RemoteView, TerminalView, Modal } from "./views";
 import { BrowserFavorites } from "./browser-favorites";
@@ -110,7 +111,7 @@ import {
 } from "./workspace-state.mjs";
 import { SafetyPanel, interruptionReason } from "./safety";
 import { SafetyChecklistContext, SafetyMessage } from "./safety-message";
-import { networkLabel, networkState, exitStatusLabel } from "./safety-state.mjs";
+import { isNetworkJob, isUpdateJob, networkLabel, networkState, exitStatusLabel } from "./safety-state.mjs";
 import { needsProxySetup } from "./onboarding-state.mjs";
 import { NetworkLatency } from "./network-latency";
 import { NetworkSpeed } from "./network-speed";
@@ -293,6 +294,7 @@ function App() {
     browserStreamReady = useRef(false),
     browserSnapshot = useRef({ tabs: [] }),
     refreshStatus = useRef(null),
+    acceptedJob = useRef(null),
     lastJob = useRef(""),
     quitAfterStop = useRef(null);
   readyRef.current = Boolean(status?.ready);
@@ -300,9 +302,13 @@ function App() {
   const current = tabs.find((t) => t.id === active),
     terminal = !desktopOpen && current?.kind === "terminal",
     busy = Boolean(status?.job?.running),
+    networkJob = isNetworkJob(status?.job),
+    // Local edits and views already open need no environment operation, so a
+    // network check or a package update leaves them.
+    editsLocked = busy && !networkJob && !isUpdateJob(status.job),
     showHome = storageRecovery || !desktopOpen && (home || !status?.vm_running || !current);
   const setupProgress = status?.job?.setup_progress && (busy || status.job.error);
-  const cliSessions = useCLISessions(Boolean(status && !busy && !storageRecovery), windowVisible);
+  const cliSessions = useCLISessions(Boolean(status && (!busy || networkJob) && !storageRecovery), windowVisible);
   useEffect(() => {
     if (storageRecovery) {
       setDesktopOpen(false);
@@ -603,7 +609,7 @@ function App() {
   const runtimeLabel = tr(connectionError
     ? "连接中断"
     : busy
-      ? network.mode === "checking" || status?.job?.kind === "safety"
+      ? network.mode === "checking" || networkJob
         ? "检查中"
         : status?.job?.kind === "stop"
           ? "停止中"
@@ -741,7 +747,7 @@ function App() {
   const destination = (id, x, y) => {
     const box = workspaceBox.current?.getBoundingClientRect();
     const dragged = tabs.find(tab => tab.id === id);
-    if (!box || !dragged || busy || !running || desktopOpen || tabs.length < 2 ||
+    if (!box || !dragged || editsLocked || !running || desktopOpen || tabs.length < 2 ||
         (dragged.kind !== "terminal" && current?.kind !== "terminal" && !document.elementFromPoint(x, y)?.closest("[data-terminal-pane]")) ||
         x < box.left || x > box.right || y < box.top || y > box.bottom) return null;
 
@@ -808,6 +814,13 @@ function App() {
       notify(e.message);
       return null;
     }
+  };
+  // The controller has accepted this job. Show it before the next poll does.
+  const followJob = job => {
+    if (!job?.id) return;
+    acceptedJob.current = job;
+    setStatus(previous => previous && { ...previous, job });
+    refreshStatus.current?.();
   };
   const starting = useRef(false);
   const startEnvironment = async (options = {}) => {
@@ -1223,189 +1236,221 @@ function App() {
   useEffect(() => {
     let live = true,
       timer,
-      polling = false;
-    const poll = async () => {
-      if (!live || polling) return;
+      latest = null,
+      statusRound = null,
+      queuedStatus = null,
+      tabSync = null,
+      queuedTabs = null;
+    // The running round may already hold an older answer. Requests made
+    // meanwhile share one more round that starts right after it. The returned
+    // promise also covers the settings and tabs which that round refreshes.
+    const poll = () => {
+      if (!live) return Promise.resolve();
+      if (statusRound) return queuedStatus ||= statusRound.then(() => {
+        queuedStatus = null;
+        return poll();
+      });
       clearTimeout(timer);
-      polling = true;
-      let jobRunning = false, refreshTerminals = false;
+      statusRound = readStatus();
+      return statusRound.then(round => round.followUp);
+    };
+    const readStatus = async () => {
+      let jobRunning = false, followUp;
+      const accepted = acceptedJob.current;
       try {
         const next = await api("/status");
-        if (!live) return;
+        if (!live) return {};
+        const submitted = acceptedJob.current;
+        // A job accepted during this request is newer than its answer.
+        if (submitted !== accepted && submitted.id !== next.job.id) next.job = submitted;
+        latest = next;
         jobRunning = next.job.running;
         setStatus((previous) => (sameState(previous, next) ? previous : next));
         setStartRequest(pending => pending?.id && pending.id === next.job.id ? null : pending);
         setConnectionError("");
+        // Job progress must not wait for these slower reads.
+        const reads = [];
         if (
           !next.job.running &&
           next.job.id &&
           lastJob.current !== next.job.id
         ) {
           lastJob.current = next.job.id;
-          await refreshSettings();
-          if (next.job.error) notify(next.job.error);
+          reads.push(refreshSettings().then(() => {
+            if (live && next.job.error) notify(next.job.error);
+          }));
         }
-        if (next.ready) {
-          const receivedScope = terminalLayoutScope(next, clientStorageKey("cage-terminal-splits"));
-          const listRevision = terminalListRevision.current;
-          const verifyPanes = verifyMissingPanes.current;
-          const fetchBrowser = !next.environment_update_required && (!browserStreamReady.current || !initialized.current);
-          const [browserResult, t] = await Promise.all([
-            fetchBrowser ? api("/browser/tabs").then(result => {
-              if (live) setBrowserError("");
-              return result;
-            }).catch(error => {
-              if (live) setBrowserError(error.message);
-              return null;
-            }) : null,
-            api("/terminals"),
-          ]);
-          if (!live) return;
-          const b = browserResult ? liveBrowserSnapshot(browserResult, browserSnapshot.current.active) : browserSnapshot.current;
-          const legacyMetadata = readLocal(clientStorageKey("cage-tab-layout"), {})[next.environment_identity_directory || next.environment_directory || next.workspace] || {};
-          for (const item of t) {
-            const saved = legacyMetadata["terminal:" + item.id];
-            if (!item.cli_session_id || item.metadata_set || !saved || (!saved.title && !saved.pinned)) continue;
-            try {
-              const updated = await api("/terminals/" + item.id + "/metadata", {
-                ...(saved.title ? {title:saved.title} : {}), pinned:Boolean(saved.pinned),
-              });
-              Object.assign(item, {title:updated.title, custom_title:updated.custom_title, pinned:updated.pinned, metadata_set:true});
-            } catch { /* Keep the existing local label until the host accepts it. */ }
-          }
-          if (!live) return;
-          // A local edit confirmed after this GET started already owns newer tabs.
-          if (listRevision !== terminalListRevision.current) {
-            refreshTerminals = true;
-            return;
-          }
-          browserSnapshot.current = b;
-          setBrowser((previous) => (sameState(previous, b) ? previous : b));
-          const view = notificationViewRef.current;
-          // Reconnect to an already open authorization after a UI reload.
-          if (!loginReturn.current && !view.terminalReturn && view.desktopOpen && view.activeDesktopID) {
-            const current = t.find(item => item.kind === "claude-login" && !item.closed &&
-              item.browser_instance_id === view.activeDesktopID);
-            if (current) loginReturn.current = {
-              id: current.browser_instance_id, session: current.id,
-              origin: current.background_login ? "accounts" : "terminal",
-            };
-          }
-          const pending = view.terminalReturn || loginReturn.current;
-          if (pending) {
-            const destination = loginDestination(pending, t, view);
-            if (destination !== null) {
-              if (pending.request) setTerminalReturn(null);
-              else loginReturn.current = null;
-            }
-            if (destination === "claude-accounts") {
-              setDesktopOpen(false);
-              setManagementPage(destination);
-            } else if (destination) {
-              view.returnToTerminal(destination);
-            }
-          }
-          const logins = t.filter(item => item.background_login);
-          const ids = logins.filter(item => !item.closed && item.browser_instance_id).map(item => item.browser_instance_id);
-          setBackgroundBrowsers(previous => sameState(previous, ids) ? previous : ids);
-          const enrollment = accountLogin.current
-            ? logins.find(item => item.id === accountLogin.current && (item.claude_account_id || "") === loginAccount.current)
-            : logins.length === 1 ? logins[0] : undefined;
-          if (enrollment) {
-            accountLogin.current = enrollment.id;
-            loginAccount.current = enrollment.claude_account_id || "";
-            setEnrollmentID(enrollment.id);
-            setEnrollmentAccountID(enrollment.claude_account_id || "");
-          } else if (accountLogin.current) {
-            const usingAccountBrowser = accountBrowserLogin.current === accountLogin.current;
-            accountLogin.current = "";
-            accountBrowserLogin.current = "";
-            setEnrollmentID("");
-            setEnrollmentAccountID("");
-            void claudeProfiles.load();
-            if (!usingAccountBrowser && tabsBeforeLogin.current === activeRef.current) setManagementPage("claude-accounts");
-            tabsBeforeLogin.current = "";
-          }
-          const all = [
-            ...b.tabs,
-            // A controller returns a map snapshot. Use creation order for new
-            // entries; mergeTabs keeps the positions of existing IDs.
-            ...t.filter(item => !item.background_login)
-              .sort((a, b) => a.generation - b.generation)
-              .map((item) => ({
-                ...item,
-                id: "terminal:" + item.id,
-                sessionId: item.id,
-                terminalKind: item.kind,
-                kind: "terminal",
-              })),
-          ];
-          // The legacy client-wide tab remains the fallback when the environment
-          // has no saved selection or its saved tab no longer exists.
-          const restoredTab = receivedScope && receivedScope !== terminalTabsScopeRef.current
-            ? savedLayoutTab(receivedScope, all) : "";
-          terminalTabsScopeRef.current = receivedScope;
-          setTabs((previous) => mergeTabs(previous, all));
-          setTerminalTabsScope(receivedScope);
-          verifyPanes?.(receivedScope, all);
-          if (b.tabs.some(t => t.login && t.id === b.active) && !browserIds.current.has(b.active)) setManagementPage("");
-          if (!browserDismissed.current && initialized.current && b.active && b.active !== activeRef.current && !browserIds.current.has(b.active)) {
-            setDesktopOpen(false);
-            setHome(false);
-          }
-          if (restoredTab) {
-            setLayout({ active: restoredTab });
-          } else if (
-            !activeRef.current ||
-            !all.some((item) => item.id === activeRef.current) ||
-            (!browserDismissed.current && initialized.current &&
-              b.active &&
-              !browserIds.current.has(b.active))
-          ) {
-            // Let split reconciliation promote the remaining pane on close.
-            const activeExists = all.some(item => item.id === activeRef.current);
-            const splitGroup = terminalGroupsRef.current.find(tree => containsPane(tree, activeRef.current));
-            const waitForNeighbor = splitGroup && adjacentTerminal(splitGroup, activeRef.current,
-              new Set(t.map(item => "terminal:" + item.id)));
-            if (browserDismissed.current && !activeExists && !waitForNeighbor) setHome(true);
-            if (activeExists || (!layoutRef.current.other && !waitForNeighbor))
-              setActive(b.active || all[0]?.id || "");
-          }
-          browserIds.current = new Set(b.tabs.map((item) => item.id));
-          const focus = next.host_cli_browser;
-          if (focus?.id && focus.id !== lastHostCLIFocus.current) {
-            const tab = b.tabs.find(item => focus.tab ? item.id === focus.tab : item.id === b.active && item.login);
-            if (focus.desktop_instance_id) {
-              const desktops = notificationViewRef.current.accountDesktops;
-              const catalog = await desktops.refresh(true);
-              const entry = catalog?.instances?.find(item => item.id === focus.desktop_instance_id);
-              if (live && entry?.running && await desktops.act(entry, "focus")) {
-                lastHostCLIFocus.current = focus.id;
-                accountBrowserLogin.current = enrollment?.id || "";
-                setSettingsOpen(false);
-              }
-            } else if (tab) {
-              lastHostCLIFocus.current = focus.id;
-              browserDismissed.current = false;
-              setSettingsOpen(false);
-              setManagementPage("");
-              setDesktopOpen(false);
-              setHome(false);
-              setActive(tab.id);
-            }
-          }
-          initialized.current = true;
-        }
+        if (next.ready) reads.push(syncTabs());
+        followUp = Promise.all(reads);
       } catch (e) {
         if (live) setConnectionError(e.message);
       } finally {
-        polling = false;
-        if (live)
-          timer = setTimeout(
-            poll,
-            refreshTerminals ? 0 : jobRunning ? 1200 : windowVisibleRef.current ? 3000 : 15000,
-          );
+        statusRound = null;
+        if (live) timer = setTimeout(poll, jobRunning ? 1200 : windowVisibleRef.current ? 3000 : 15000);
       }
+      return { followUp };
+    };
+    const syncTabs = () => {
+      if (tabSync) return queuedTabs ||= tabSync.then(() => {
+        queuedTabs = null;
+        return live && latest.ready ? syncTabs() : undefined;
+      });
+      return tabSync = readTabs(latest).catch(e => {
+        if (live) setConnectionError(e.message);
+      }).then(changed => {
+        tabSync = null;
+        if (changed && live) void poll();
+      });
+    };
+    // Reports whether a local edit made this answer obsolete.
+    const readTabs = async next => {
+      const receivedScope = terminalLayoutScope(next, clientStorageKey("cage-terminal-splits"));
+      const listRevision = terminalListRevision.current;
+      const verifyPanes = verifyMissingPanes.current;
+      const fetchBrowser = !next.environment_update_required && (!browserStreamReady.current || !initialized.current);
+      const [browserResult, t] = await Promise.all([
+        fetchBrowser ? api("/browser/tabs").then(result => {
+          if (live) setBrowserError("");
+          return result;
+        }).catch(error => {
+          if (live) setBrowserError(error.message);
+          return null;
+        }) : null,
+        api("/terminals"),
+      ]);
+      // The environment stopped or changed while these lists were read.
+      if (!live || !latest.ready || terminalLayoutScope(latest, clientStorageKey("cage-terminal-splits")) !== receivedScope) return;
+      const b = browserResult ? liveBrowserSnapshot(browserResult, browserSnapshot.current.active) : browserSnapshot.current;
+      const legacyMetadata = readLocal(clientStorageKey("cage-tab-layout"), {})[next.environment_identity_directory || next.environment_directory || next.workspace] || {};
+      for (const item of t) {
+        const saved = legacyMetadata["terminal:" + item.id];
+        if (!item.cli_session_id || item.metadata_set || !saved || (!saved.title && !saved.pinned)) continue;
+        try {
+          const updated = await api("/terminals/" + item.id + "/metadata", {
+            ...(saved.title ? {title:saved.title} : {}), pinned:Boolean(saved.pinned),
+          });
+          Object.assign(item, {title:updated.title, custom_title:updated.custom_title, pinned:updated.pinned, metadata_set:true});
+        } catch { /* Keep the existing local label until the host accepts it. */ }
+      }
+      if (!live) return;
+      // A local edit confirmed after this GET started already owns newer tabs.
+      if (listRevision !== terminalListRevision.current) return true;
+      browserSnapshot.current = b;
+      setBrowser((previous) => (sameState(previous, b) ? previous : b));
+      const view = notificationViewRef.current;
+      // Reconnect to an already open authorization after a UI reload.
+      if (!loginReturn.current && !view.terminalReturn && view.desktopOpen && view.activeDesktopID) {
+        const current = t.find(item => item.kind === "claude-login" && !item.closed &&
+          item.browser_instance_id === view.activeDesktopID);
+        if (current) loginReturn.current = {
+          id: current.browser_instance_id, session: current.id,
+          origin: current.background_login ? "accounts" : "terminal",
+        };
+      }
+      const pending = view.terminalReturn || loginReturn.current;
+      if (pending) {
+        const destination = loginDestination(pending, t, view);
+        if (destination !== null) {
+          if (pending.request) setTerminalReturn(null);
+          else loginReturn.current = null;
+        }
+        if (destination === "claude-accounts") {
+          setDesktopOpen(false);
+          setManagementPage(destination);
+        } else if (destination) {
+          view.returnToTerminal(destination);
+        }
+      }
+      const logins = t.filter(item => item.background_login);
+      const ids = logins.filter(item => !item.closed && item.browser_instance_id).map(item => item.browser_instance_id);
+      setBackgroundBrowsers(previous => sameState(previous, ids) ? previous : ids);
+      const enrollment = accountLogin.current
+        ? logins.find(item => item.id === accountLogin.current && (item.claude_account_id || "") === loginAccount.current)
+        : logins.length === 1 ? logins[0] : undefined;
+      if (enrollment) {
+        accountLogin.current = enrollment.id;
+        loginAccount.current = enrollment.claude_account_id || "";
+        setEnrollmentID(enrollment.id);
+        setEnrollmentAccountID(enrollment.claude_account_id || "");
+      } else if (accountLogin.current) {
+        const usingAccountBrowser = accountBrowserLogin.current === accountLogin.current;
+        accountLogin.current = "";
+        accountBrowserLogin.current = "";
+        setEnrollmentID("");
+        setEnrollmentAccountID("");
+        void claudeProfiles.load();
+        if (!usingAccountBrowser && tabsBeforeLogin.current === activeRef.current) setManagementPage("claude-accounts");
+        tabsBeforeLogin.current = "";
+      }
+      const all = [
+        ...b.tabs,
+        // A controller returns a map snapshot. Use creation order for new
+        // entries; mergeTabs keeps the positions of existing IDs.
+        ...t.filter(item => !item.background_login)
+          .sort((a, b) => a.generation - b.generation)
+          .map((item) => ({
+            ...item,
+            id: "terminal:" + item.id,
+            sessionId: item.id,
+            terminalKind: item.kind,
+            kind: "terminal",
+          })),
+      ];
+      // The legacy client-wide tab remains the fallback when the environment
+      // has no saved selection or its saved tab no longer exists.
+      const restoredTab = receivedScope && receivedScope !== terminalTabsScopeRef.current
+        ? savedLayoutTab(receivedScope, all) : "";
+      terminalTabsScopeRef.current = receivedScope;
+      setTabs((previous) => mergeTabs(previous, all));
+      setTerminalTabsScope(receivedScope);
+      verifyPanes?.(receivedScope, all);
+      if (b.tabs.some(t => t.login && t.id === b.active) && !browserIds.current.has(b.active)) setManagementPage("");
+      if (!browserDismissed.current && initialized.current && b.active && b.active !== activeRef.current && !browserIds.current.has(b.active)) {
+        setDesktopOpen(false);
+        setHome(false);
+      }
+      if (restoredTab) {
+        setLayout({ active: restoredTab });
+      } else if (
+        !activeRef.current ||
+        !all.some((item) => item.id === activeRef.current) ||
+        (!browserDismissed.current && initialized.current &&
+          b.active &&
+          !browserIds.current.has(b.active))
+      ) {
+        // Let split reconciliation promote the remaining pane on close.
+        const activeExists = all.some(item => item.id === activeRef.current);
+        const splitGroup = terminalGroupsRef.current.find(tree => containsPane(tree, activeRef.current));
+        const waitForNeighbor = splitGroup && adjacentTerminal(splitGroup, activeRef.current,
+          new Set(t.map(item => "terminal:" + item.id)));
+        if (browserDismissed.current && !activeExists && !waitForNeighbor) setHome(true);
+        if (activeExists || (!layoutRef.current.other && !waitForNeighbor))
+          setActive(b.active || all[0]?.id || "");
+      }
+      browserIds.current = new Set(b.tabs.map((item) => item.id));
+      const focus = next.host_cli_browser;
+      if (focus?.id && focus.id !== lastHostCLIFocus.current) {
+        const tab = b.tabs.find(item => focus.tab ? item.id === focus.tab : item.id === b.active && item.login);
+        if (focus.desktop_instance_id) {
+          const desktops = notificationViewRef.current.accountDesktops;
+          const catalog = await desktops.refresh(true);
+          const entry = catalog?.instances?.find(item => item.id === focus.desktop_instance_id);
+          if (live && entry?.running && await desktops.act(entry, "focus")) {
+            lastHostCLIFocus.current = focus.id;
+            accountBrowserLogin.current = enrollment?.id || "";
+            setSettingsOpen(false);
+          }
+        } else if (tab) {
+          lastHostCLIFocus.current = focus.id;
+          browserDismissed.current = false;
+          setSettingsOpen(false);
+          setManagementPage("");
+          setDesktopOpen(false);
+          setHome(false);
+          setActive(tab.id);
+        }
+      }
+      initialized.current = true;
     };
     (async () => {
       try {
@@ -1563,7 +1608,7 @@ function App() {
     // pet they come through the stream of its bridge.
     const context = getClientContext();
     if (!status?.ready || context.mode !== "local" || context.client_only || (isWindows && nativeAvailable())) return;
-    const stream = new EventSource(runtimeURL("/notifications/events"));
+    const stream = new (eventSource())(runtimeURL("/notifications/events"));
     stream.addEventListener("notification", showNotification);
     return () => {
       stream.close();
@@ -1580,6 +1625,7 @@ function App() {
       api,
       openTerminal: (terminalId) => window.dispatchEvent(new CustomEvent("cage-notification-click", { detail: { terminal_id: terminalId } })),
       onNotification: showNotification,
+      EventSource: eventSource(),
     });
     companionBridgeRef.current = bridge;
     return () => {
@@ -1593,7 +1639,7 @@ function App() {
   }, [layout?.active, status?.ready]);
   useEffect(() => {
     if (!status?.ready) return;
-    const stream = new EventSource(runtimeURL("/browser/events"));
+    const stream = new (eventSource())(runtimeURL("/browser/events"));
     stream.addEventListener("clipboard", (event) => {
       remote.current?.receiveCopy?.(JSON.parse(event.data));
     });
@@ -1820,9 +1866,11 @@ function App() {
       if (handle) {
         event.preventDefault();
         event.stopImmediatePropagation();
+        // Switching between open tabs needs no environment operation.
         if (
-          !busy &&
+          (!busy || intent.type === "switch-index" || intent.type === "switch-relative") &&
           (status?.ready ||
+            (running && switchingTerminals && intent.type.startsWith("switch-")) ||
             (running && intent.type === "new-terminal") ||
             (intent.type === "close-tab" && terminal))
         )
@@ -2152,8 +2200,9 @@ function App() {
   const loginWindows = (accountDesktops.catalog?.instances || []).filter(entry =>
     entry.running && entry.browser_profile && (loginBrowsers.includes(entry.id) ||
       (enrollmentID && entry.account_id === enrollmentAccountID)));
-  const canRetain = running && status.ready && windowVisible && !connectionError && !storageRecovery
-    && !status.environment_update_required && !managementPage && !showHome;
+  const keepDisplays = Boolean(running && status.ready && windowVisible && !connectionError && !storageRecovery
+    && !status.environment_update_required);
+  const canRetain = keepDisplays && !managementPage && !showHome;
   const ordinaryBrowser = browserTabs.length > 0 && !browserTabs.some(tab => tab.incognito || tab.login || tab.routeScoped);
   const single = accountDesktops.panes.length === 1 && accountDesktops.panes[0];
   // Only local account displays can pause incremental updates. A shared
@@ -2161,12 +2210,17 @@ function App() {
   const reusable = item => item?.running && item.browser_profile && item.generation
     && (item.browser_only || (!isRemoteClient() && item.id !== "default"))
     && !loginWindows.some(login => login.id === item.id);
-  const displayKey = desktopOpen
-    ? reusable(single) && accountDisplayKey(single)
-    : browserVisible && ordinaryBrowser && "web";
-  const recent = useRecentDisplays(canRetain && !settingsOpen && displayKey);
+  const defaultShown = desktopOpen && (!accountDesktops.panes.length || single?.id === "default");
+  const displayKey = defaultShown
+    ? defaultDesktopRunning && !isRemoteClient() && "default"
+    : desktopOpen
+      ? reusable(single) && accountDisplayKey(single)
+      : browserVisible && ordinaryBrowser && "web";
+  // A terminal, the settings or a management page may be in front of them.
+  const recent = useRecentDisplays(canRetain && !settingsOpen && displayKey, keepDisplays);
   const retainedDisplays = (accountDesktops.catalog?.instances || []).filter(item =>
-    reusable(item) && recent.includes(accountDisplayKey(item)) && (desktopOpen ? item.id !== single.id : item.id === single.id));
+    reusable(item) && recent.includes(accountDisplayKey(item)) && !(desktopOpen && accountDesktops.panes.some(pane => pane.id === item.id)));
+  const retainDefault = defaultDesktopRunning && (displayKey === "default" || recent.includes("default"));
   const retainBrowser = canRetain && ordinaryBrowser && (!desktopOpen || recent.includes("web"));
   const enrollmentWindow = loginWindows.find(entry => entry.account_id === enrollmentAccountID);
   const returnTab = inLoginBrowser ? "terminal:" + terminalReturn.session :
@@ -2401,6 +2455,7 @@ function App() {
             active={managementPage ? "" : active}
             home={!managementPage && showHome}
             busy={busy || storageRecovery}
+            editsLocked={Boolean(editsLocked || storageRecovery)}
             ready={status.ready}
             running={running}
             runtimeLabel={runtimeLabel}
@@ -2543,8 +2598,10 @@ function App() {
                 ? { left: tr("向左拆分"), right: tr("向右拆分"), top: tr("向上拆分"), bottom: tr("向下拆分") }[dropTarget.side]
                 : dropTarget.side === "left" ? tr("放到左侧") : tr("放到右侧")}
             </div>}
-            {!storageRecovery && (desktopOpen || retainedDisplays.length > 0) && <DesktopPanes
+            {!storageRecovery && (desktopOpen || retainedDisplays.length > 0 || retainDefault) && <DesktopPanes
               retainedDisplays={retainedDisplays}
+              retainDefault={retainDefault}
+              paused={Boolean(desktopOpen && reusable(single) && recent.includes(accountDisplayKey(single)))}
               background={!desktopOpen}
               ref={accountDesktopControl}
               defaultControl={remote}
@@ -2561,10 +2618,11 @@ function App() {
               onStatus={notify}
               onFallback={(text, message) => setTransfer({ text, message })}
               onDetails={() => setDetails(true)}
-              renderDefault={(focused) => <ClaudeDesktop
-                uploads={desktopFiles.uploads}
+              renderDefault={(focused, hidden) => <ClaudeDesktop
+                uploads={hidden ? [] : desktopFiles.uploads}
                 onProjectOpened={async () => { await refreshSettings(); await refreshStatus.current?.(); }}
-                status={status} visible={!settingsOpen && !managementPage} remoteRef={remote} focused={focused}
+                status={status} visible={!hidden && !settingsOpen && !managementPage} retainWhileHidden={retainDefault}
+                remoteRef={hidden ? undefined : remote} focused={focused}
                 onStatus={notify} onFallback={(text, message) => setTransfer({ text, message })}
                 onDetails={() => setDetails(true)}
                 refreshSignal={defaultDesktopSignal}
@@ -2590,7 +2648,7 @@ function App() {
                     <div className="pane-body" onPointerDownCapture={() => {
                       if (!dualBrowser && liveBrowser?.id !== active) focusHeader(liveBrowser);
                     }}>
-                      {status.ready && <RemoteView ref={remote} retainWhileHidden={retainBrowser} visible={Boolean(liveBrowserVisible && !settingsOpen)}
+                      {status.ready && <RemoteView ref={browserVisible ? remote : undefined} retainWhileHidden={retainBrowser} visible={Boolean(liveBrowserVisible && !settingsOpen)}
                         copyScope={webPanes.map(tab => `${tab.id}:${tab.document || ""}`).join("|")}
                         focused={dualBrowser || liveBrowser?.id === active} keyboard={status.keyboard}
                         systemClipboard={browser.capabilities?.systemClipboard !== false}
@@ -2669,6 +2727,16 @@ function App() {
                           ? tr("导出环境")
                         : status.job.kind === "environment-import"
                           ? tr("导入环境")
+                        : status.job.kind === "proxy-network"
+                          ? tr("恢复代理连接")
+                        : networkJob
+                          ? tr("检查联网条件")
+                        : status.job.kind === "environment-tools"
+                          ? tr("更新环境工具")
+                        : status.job.kind === "claude-desktop-update"
+                          ? tr("更新 Claude Desktop")
+                        : status.job.kind === "claude-desktop-install"
+                          ? tr("安装 Claude Desktop")
                           : tr("正在准备 Cage 环境")
                       : running
                         ? !status.ready
@@ -2959,6 +3027,8 @@ function App() {
           onSaved={refreshSettings}
           onBrowserHome={next => setSettings(previous => ({ ...previous, ...next }))}
           onConfirm={confirm}
+          onJob={followJob}
+          onDetails={() => setDetails(true)}
         />
       )}
       {projectDialog && (
@@ -3175,6 +3245,8 @@ function App() {
           onSettings={openSettings}
           onOpenPage={openBrowserPage}
           onConfirm={confirm}
+          onJob={followJob}
+          onRefresh={() => refreshStatus.current?.()}
         />
       )}
       {dialogs}

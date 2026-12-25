@@ -17,7 +17,7 @@ import { claudeLoginLink, isClaudeLoginLink } from "./terminal-login-link.mjs";
 import { FitAddon } from "@xterm/addon-fit";
 import RFB from "../.generated/novnc/core/rfb.js";
 import { api, writeClipboard, nativeAvailable } from "./api";
-import { runtimeSocketURL } from "./client-context.mjs";
+import { isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
 import { readClipboardContent, transferFiles, hasFiles, imagePayload, prepareClipboardPaste, sendImage } from "./image-transfer";
 import { terminalClipboardText } from "./terminal-clipboard.mjs";
 import { openTerminalStream } from "./terminal-stream.mjs";
@@ -54,7 +54,10 @@ export const RemoteView = forwardRef(function RemoteView(
     [sizeError, setSizeError] = useState(false);
   const [warm, setWarm] = useState(false);
   const retain = retainWhileHidden && windowVisible && connection === "connected";
-  const streamWanted = screenVisible || (retain && warm);
+  // A paced viewer asks for no pixels while hidden, so its owner decides how
+  // long to keep it. The browser streams continuously and only bridges a glance.
+  const paced = desktop && !isRemoteClient();
+  const streamWanted = screenVisible || (retain && (paced || warm));
   useEffect(() => {
     if (!retain) { setWarm(false); return; }
     if (screenVisible) { setWarm(true); return; }
@@ -63,7 +66,10 @@ export const RemoteView = forwardRef(function RemoteView(
   }, [retain, screenVisible]);
   useEffect(() => {
     if (!screenVisible || !focused) input.current?.deactivate();
-    if (rfb.current) rfb.current.viewOnly = !screenVisible;
+    if (rfb.current) {
+      rfb.current.viewOnly = !screenVisible;
+      rfb.current.cagePaused = !screenVisible;
+    }
   }, [screenVisible, focused]);
   useEffect(() => { displayResize.current?.update(); }, [zoom]);
   useEffect(() => { input.current?.cancelCopy(); }, [copyScope]);
@@ -115,6 +121,7 @@ export const RemoteView = forwardRef(function RemoteView(
           runtimeSocketURL(`${desktopPrefix}/vnc`),
           {
             credentials: { password }, cageBrowserDisplay: !desktop,
+            cagePacedUpdates: paced,
             // The Linux browser scrolls its page by the distance of a trackpad
             // gesture. A menu or a second pane declines it and gets wheel steps.
             cageWheelSink: !desktop && pixel_wheel === true
@@ -267,7 +274,7 @@ export const RemoteView = forwardRef(function RemoteView(
       client?.disconnect();
       rfb.current = null;
     };
-  }, [attempt, streamWanted, desktop]);
+  }, [attempt, streamWanted, desktop, paced]);
   useEffect(() => {
     if (focused && screenVisible && connection === "connected") {
       const t = setTimeout(() => { if (!document.activeElement?.closest(".chrome")) rfb.current?.focus(); }, 80);

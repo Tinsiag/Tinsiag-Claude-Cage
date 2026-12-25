@@ -49,9 +49,16 @@ if ! cage_firefox_ready; then
 fi
 # Publish per-VM control credentials for the browser process and SSH owner only.
 sudo env CAGE_DISPLAY_SCALE="${CAGE_DISPLAY_SCALE:-2}" CAGE_WORKSPACE="$PWD" CAGE_USER_HOME="$HOME" python3 - <<'PYCONTROL'
-import json, os, secrets, grp, tempfile
+import json, os, secrets, grp, stat, tempfile
 from pathlib import Path
 def atomic_write(target, text, mode, gid=None):
+    # An unchanged file is on the disk already; flushing it again takes seconds.
+    try:
+        info = target.lstat()
+        if stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == mode and gid in (None, info.st_gid) and target.read_text() == text:
+            return
+    except (OSError, ValueError):
+        pass
     fd, name = tempfile.mkstemp(prefix='.' + target.name + '-', dir=target.parent)
     try:
         with os.fdopen(fd, 'w') as f:
@@ -101,6 +108,11 @@ import json, os, tempfile
 from pathlib import Path
 p = Path("/home/cage-browser/theme.json")
 theme = os.environ["GUEST_THEME"]
+try:
+    if json.loads(p.read_text()) == {"variant": theme}:
+        raise SystemExit
+except (OSError, ValueError):
+    pass
 fd, name = tempfile.mkstemp(prefix=".theme-", dir=p.parent)
 try:
     os.fchmod(fd, 0o600)
@@ -129,7 +141,7 @@ if not p.exists():
     shutil.copyfile('/etc/workbench/editor-theme.json', p)
 PYEDITOR
 # Systemd owns the editor independently of the SSH session and restarts crashes.
-(umask 077; tmp=$(mktemp "$HOME/.config/workbench/.editor-workspace.XXXXXX"); printf '%s' "$PWD" > "$tmp"; sync "$tmp" 2>/dev/null || true; mv -f "$tmp" "$HOME/.config/workbench/editor-workspace"; sync "$HOME/.config/workbench" 2>/dev/null || true)
+[ "$(cat "$HOME/.config/workbench/editor-workspace" 2>/dev/null)" = "$PWD" ] || (umask 077; tmp=$(mktemp "$HOME/.config/workbench/.editor-workspace.XXXXXX"); printf '%s' "$PWD" > "$tmp"; sync "$tmp" 2>/dev/null || true; mv -f "$tmp" "$HOME/.config/workbench/editor-workspace"; sync "$HOME/.config/workbench" 2>/dev/null || true)
 if ! systemctl is-active --quiet code-editor.socket && systemctl is-active --quiet code-editor.service; then
   # Release an older editor's TCP port before systemd takes the listener.
   sudo systemctl stop code-editor.service

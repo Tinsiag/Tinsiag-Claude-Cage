@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { api, native, nativeAvailable, writeClipboard } from "./api.js";
 import { getClientContext, runtimeURL } from "./client-context.mjs";
+import { eventSource } from "./event-stream.mjs";
 import { useTranslation } from "./interface-language.mjs";
 import {
   approvalChannelsForContext,
@@ -348,7 +349,7 @@ export function HostApprovalOverlay({ connectionKey }) {
     if (!channels.length) return;
 
     const streams = channels.map((channel) => {
-      const stream = new EventSource(channel.eventsUrl);
+      const stream = new (eventSource())(channel.eventsUrl);
       stream.addEventListener("request", (event) => {
         let payload;
         try {

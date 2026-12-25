@@ -35,7 +35,7 @@ import { AppearanceSettings } from "./appearance-settings";
 import { NotificationSettings } from "./notification-settings";
 import { ProxySettings } from "./proxy-settings";
 import { ExitPolicyFields } from "./exit-policy";
-import { canonicalExitPolicy } from "./safety-state.mjs";
+import { canonicalExitPolicy, isVersionJob } from "./safety-state.mjs";
 import { AgentAwakeSettings } from "./agent-awake-settings";
 import { AppClones } from "./app-clones";
 import { EnvironmentVersions } from "./environment-versions";
@@ -119,6 +119,8 @@ export function SettingsPanel({
   onSaved,
   onBrowserHome,
   onConfirm,
+  onJob,
+  onDetails,
   initialSection = "keyboard",
 }) {
   const tr = useTranslation();
@@ -362,7 +364,7 @@ export function SettingsPanel({
           {section === "vault" && <PasswordVaultSettings onConfirm={onConfirm} onDirty={setAccountDirty} />}
           {section === "account" && <AccountSettings busy={busy} onDirty={setAccountDirty} onConfirm={onConfirm} />}
           {/* The parts of this section that must wait for a job say so themselves; an export can be cancelled there. */}
-          <fieldset className="settings-fields" disabled={busy && !(section === "project" && (status.storage_recovery?.required || isPackageJob(status.job)))}>
+          <fieldset className="settings-fields" disabled={busy && !(section === "project" && (status.storage_recovery?.required || isPackageJob(status.job) || isVersionJob(status.job)))}>
             {section === "mobile" && (
               <MobilePairSettings
                 key={getClientContext().connection_id}
@@ -963,7 +965,7 @@ export function SettingsPanel({
                 {localMacVM && <AgentAwakeSettings />}
                 {status.local_vm_storage && !isRemoteClient() && <EnvironmentStorage status={status} onConfirm={onConfirm} />}
                 {status.local_vm_storage && !isRemoteClient() && !status.storage_recovery?.required && <EnvironmentPackage status={status} />}
-                {!status.storage_recovery?.required && <EnvironmentVersions status={status} onConfirm={onConfirm} />}
+                {!status.storage_recovery?.required && <EnvironmentVersions status={status} onConfirm={onConfirm} onJob={onJob} onDetails={onDetails} />}
                 {!status.storage_recovery?.required && <EnvironmentCache status={status} onConfirm={onConfirm} />}
                 {(!status.storage_recovery?.required || (status.local_vm_storage && !isRemoteClient())) && (
                   <EnvironmentDeviceReset

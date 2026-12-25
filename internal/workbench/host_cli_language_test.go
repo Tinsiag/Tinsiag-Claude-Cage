@@ -127,6 +127,18 @@ func TestHostCLILanguageColdStartInPrivateDirectory(t *testing.T) {
 	}
 }
 
+func TestHostCLILanguageTranslatesBusyOperation(t *testing.T) {
+	source := errJobBusy.Error() + "：当前正在应用代理节点。请等待完成，或先停止当前操作。"
+	for language, messages := range cliLanguages {
+		if got := messages.text(source); got != messages[errJobBusy.Error()] || got == "" {
+			t.Errorf("%s busy message = %q", language, got)
+		}
+	}
+	if got := cliMessages(nil).text(source); got != source {
+		t.Errorf("Chinese busy message changed: %q", got)
+	}
+}
+
 func TestHostCLILanguagePreservesAccountNames(t *testing.T) {
 	s := agentTestController(t)
 	setHostCLILanguage(t, s, "ru")

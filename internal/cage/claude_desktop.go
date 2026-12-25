@@ -140,7 +140,7 @@ CAGE_DESKTOP_DOWNLOAD_CONFIG
 // Provisioning is independent of the browser and never restarts it. Desktop
 // services are deliberately not enabled at boot: the user opens the app.
 func ClaudeDesktopProvisionScript() string {
-	return "set -euo pipefail\n" + clientRuntimeScript() + sharedClipboardScript() + nativeInputScript() + DesktopFileSupportScript() + displayGovernorScript() +
+	return "set -euo pipefail\n" + guestUnitFunctions + "\n" + clientRuntimeScript() + sharedClipboardScript() + nativeInputScript() + DesktopFileSupportScript() + displayGovernorScript() +
 		"sudo install -d -m 0755 /etc/workbench\n" +
 		"sudo tee /usr/local/lib/desktop-history.py >/dev/null <<'DESKTOP_HISTORY'\n" + desktopHistory + "\nDESKTOP_HISTORY\n" +
 		"sudo tee /usr/local/libexec/claude-desktop-session >/dev/null <<'CAGE_CLAUDE_SESSION'\n" + claudeDesktopSession + "\nCAGE_CLAUDE_SESSION\n" +
@@ -161,7 +161,7 @@ CAGE_CLAUDE_WINDOWS
 unit=/etc/systemd/system/desktop-session.service
 if ! { [ -L "$unit" ] && systemctl is-active --quiet desktop-session.service; }; then
   if [ -L /run/desktop-session ]; then sudo rm -f /run/desktop-session; fi
-  sudo tee /etc/systemd/system/.desktop-session.tmp >/dev/null <<'DESKTOP_UNIT'
+  cage_unit desktop-session.service <<'DESKTOP_UNIT'
 [Unit]
 Description=Claude Desktop session
 [Service]
@@ -180,9 +180,8 @@ KillMode=control-group
 TimeoutStartSec=` + unitSeconds(ClaudeDesktopStartTimeout) + `
 TimeoutStopSec=` + unitSeconds(claudeDesktopStopTimeout) + `
 DESKTOP_UNIT
-  sudo mv -f /etc/systemd/system/.desktop-session.tmp "$unit"
 fi
-sudo systemctl daemon-reload
+cage_reload_units
 `
 }
 

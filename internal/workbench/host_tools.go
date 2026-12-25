@@ -312,8 +312,9 @@ func (s *Server) startHostTools(serving bool, pages *hostTools) error {
 			return err
 		}
 	}
+	started := time.Now()
 	tools, approvals := s.loadHostPlugins(serving, pages)
-	diagnostics.Log("info", "host-tools", fmt.Sprintf("loaded pages=%d plugins=%d serving=%t", len(pages.plugins), len(tools.plugins), serving))
+	diagnostics.Log("info", "host-tools", fmt.Sprintf("loaded pages=%d plugins=%d serving=%t elapsed_ms=%d", len(pages.plugins), len(tools.plugins), serving, time.Since(started).Milliseconds()))
 	if !serving {
 		// Nothing is served and nothing forwarded; done only marks the end.
 		close(tools.done)

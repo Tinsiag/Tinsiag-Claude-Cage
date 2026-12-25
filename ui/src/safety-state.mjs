@@ -34,6 +34,30 @@ export function networkState(status, now = Date.now()) {
   return { mode: "unknown", label: "外网状态待确认" };
 }
 
+const networkJobs = new Set(["safety", "network-recovery", "proxy-network"]);
+
+// These jobs hold the environment's operation lock only to check or restore
+// the network. Nothing in the environment stops, so whatever does not need
+// that lock stays available while they run.
+export function isNetworkJob(job) {
+  return Boolean(job?.running && networkJobs.has(job.kind));
+}
+
+const updateJobs = new Set(["environment-tools", "claude-desktop-install", "claude-desktop-update", "desktop-app-install", "desktop-app-update"]);
+
+// These jobs take minutes to download and install packages. Terminals and
+// project files stay available meanwhile.
+export function isUpdateJob(job) {
+  return Boolean(job?.running && updateJobs.has(job.kind));
+}
+
+const versionJobs = new Set(["environment-update", "environment-tools", "claude-desktop-update"]);
+
+// The operations started, and followed, in the version section of the settings.
+export function isVersionJob(job) {
+  return Boolean(job?.running && versionJobs.has(job.kind));
+}
+
 export function canRepairShare(status) {
   return Boolean(status?.ready && !status.network_paused && networkState(status).mode === "closed" &&
     status.safety?.report?.checks?.some(check =>

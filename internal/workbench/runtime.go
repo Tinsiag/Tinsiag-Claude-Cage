@@ -636,6 +636,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 	if rebuild {
 		boot = append(boot, "--reset")
 	}
+	s.readHostMarketAhead(s.operationContext())
 	if err = s.runCage(boot...); err != nil {
 		return err
 	}
@@ -1015,7 +1016,7 @@ func (s *Server) networkMonitorBlockedReason() string {
 
 // Only this phase needs the lifecycle lock. Full safety observation runs in its
 // own loop, including while project operations hold the lifecycle lock.
-func (s *Server) monitorNetworkTick(observed proxyInterfaceObservation, timing *monitorTiming) {
+func (s *Server) monitorNetworkTick(observed proxyInterfaceObservation, route recoveryRoute, timing *monitorTiming) {
 	if reason := s.networkMonitorBlockedReason(); reason != "" {
 		timing.result = reason
 		return
@@ -1024,7 +1025,7 @@ func (s *Server) monitorNetworkTick(observed proxyInterfaceObservation, timing *
 	timing.stage("physical_interface_apply")
 	s.checkProxyHealth()
 	timing.stage("proxy_health")
-	s.recoverNetwork()
+	s.recoverNetworkVia(route)
 	timing.stage("recovery")
 	s.refreshProxySubscriptions()
 	timing.stage("subscriptions")
@@ -1065,6 +1066,12 @@ func (s *Server) runNetworkMonitorTick(ctx context.Context, skipped *int) {
 	}
 	observed := s.observeProxyInterface(ctx)
 	timing.stage("physical_interface")
+	var route recoveryRoute
+	// A changed or missing uplink is handled first, by its own rebind.
+	if observed.err == nil && (observed.configuration == "" || observed.bindingMatches) {
+		route = s.observeRecoveryRoute(ctx)
+		timing.stage("recovery_route")
+	}
 	if ctx.Err() != nil {
 		timing.result = "cancelled"
 		return
@@ -1074,7 +1081,7 @@ func (s *Server) runNetworkMonitorTick(ctx context.Context, skipped *int) {
 			timing.result = "cancelled"
 			return
 		}
-		s.monitorNetworkTick(observed, timing)
+		s.monitorNetworkTick(observed, route, timing)
 	})
 }
 

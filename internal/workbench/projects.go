@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,8 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 // connectProject is the shared project entry point. Callers hold the lifecycle
@@ -487,6 +490,47 @@ func (s *Server) rememberSharedProject(path string) error {
 	saved.Paths = append(saved.Paths, path)
 	return writePrivate(filepath.Join(s.profile, "projects.json"), saved)
 }
+
+// projectSharesAtOnce bounds how many project folders connect at the same time.
+const projectSharesAtOnce = 4
+
+// connectProjectShares connects the folders at the same time and returns the
+// error of each. One folder mounted over another would hide it, so a folder
+// that lies in or around an earlier one waits, and these keep their order.
+func (s *Server) connectProjectShares(folders []string) []error {
+	return connectShares(folders, s.ensureProjectShare)
+}
+
+func connectShares(folders []string, connect func(string) error) []error {
+	located := make([]string, len(folders))
+	for i, path := range folders {
+		located[i] = path
+		if resolved, err := paths.Resolve(path); err == nil {
+			located[i] = resolved
+		}
+	}
+	result := make([]error, len(folders))
+	var ordered []int
+	var connecting sync.WaitGroup
+	slots := make(chan struct{}, projectSharesAtOnce)
+	for i, path := range folders {
+		if slices.ContainsFunc(located[:i], func(earlier string) bool { return storagepath.Overlap(earlier, located[i]) }) {
+			ordered = append(ordered, i)
+			continue
+		}
+		slots <- struct{}{}
+		connecting.Go(func() {
+			defer func() { <-slots }()
+			result[i] = connect(path)
+		})
+	}
+	connecting.Wait()
+	for _, i := range ordered {
+		result[i] = connect(folders[i])
+	}
+	return result
+}
+
 func (s *Server) restoreProjectShares() {
 	var saved sharedProjects
 	if b, err := os.ReadFile(filepath.Join(s.profile, "projects.json")); err == nil {
@@ -506,8 +550,9 @@ func (s *Server) restoreProjectShares() {
 	}
 	var failures []projectShareError
 	firstRestored := ""
-	for _, path := range saved.Paths {
-		if err := s.ensureProjectShare(path); err != nil {
+	connected := s.connectProjectShares(saved.Paths)
+	for i, path := range saved.Paths {
+		if err := connected[i]; err != nil {
 			failures = append(failures, projectShareFailure(path, err))
 		} else {
 			if firstRestored == "" {

@@ -34,6 +34,7 @@ type jobManager struct {
 	previous     Job
 	cancel       context.CancelFunc
 	done         <-chan struct{}
+	pauseVersion uint64
 	cancelBy     string
 	active       *jobExecution
 	afterSuccess func() error
@@ -67,6 +68,9 @@ func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, targ
 			}
 			return m.state, nil
 		}
+		if m.joinsNetworkCheckLocked(kind, target, pauseVersion) {
+			return m.state, nil
+		}
 		if kind != "stop" {
 			return Job{}, fmt.Errorf("%w：当前正在%s。请等待完成，或先停止当前操作。", errJobBusy, jobName(m.state.Kind))
 		}
@@ -85,6 +89,7 @@ func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, targ
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
 	m.done = ctx.Done()
+	m.pauseVersion = pauseVersion
 	m.afterSuccess = afterSuccess
 	previous := m.state
 	if previous.Canceled && previous.CanceledBy == "" && m.cancelBy != "" {
@@ -160,6 +165,23 @@ func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, targ
 		m.finishLocked(execution, err)
 	}()
 	return m.state, nil
+}
+
+// joinsNetworkCheckLocked reports whether a requested network check is already
+// answered by the running one. Both collect all evidence again, so a repeated
+// click follows the accepted job. A cancelled check, or one admitted before a
+// manual pause, no longer represents the request and still reports busy.
+func (m *jobManager) joinsNetworkCheckLocked(kind, target string, pauseVersion uint64) bool {
+	if kind != "safety" || target != "" || m.pauseVersion != pauseVersion ||
+		m.state.Kind != "safety" && m.state.Kind != "network-recovery" {
+		return false
+	}
+	select {
+	case <-m.done:
+		return false
+	default:
+		return true
+	}
 }
 
 // Progress lines read from one pipe buffer arrive microseconds apart. Such an

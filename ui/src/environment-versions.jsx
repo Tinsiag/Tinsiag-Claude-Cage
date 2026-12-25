@@ -1,70 +1,77 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { RefreshCw } from "lucide-react";
 import { CLAUDE_DESKTOP_UPDATE_CONFIRM } from "./account-desktop-state.mjs";
 import { SafetyMessage } from "./safety-message";
+import { isVersionJob } from "./safety-state.mjs";
+import { localizeBackendMessage } from "./backend-message.mjs";
 import { useTranslation } from "./interface-language.mjs";
 
-export function EnvironmentVersions({ status, onConfirm }) {
+export function EnvironmentVersions({ status, onConfirm, onJob, onDetails }) {
   const tr = useTranslation();
   const [data, setData] = useState(null), [desktop, setDesktop] = useState(null), [error, setError] = useState(""), [loading, setLoading] = useState(false), [starting, setStarting] = useState(false);
-  const readDesktop = () => status.vm_running ? api("/claude-desktop").catch(() => null) : Promise.resolve(null);
+  const [jobError, setJobError] = useState(""), [jobID, setJobID] = useState("");
+  const revision = useRef(0), loaded = useRef(false);
+  const job = status.job, jobRunning = Boolean(job?.running);
   const refresh = async () => {
+    const current = ++revision.current;
     setLoading(true);
     try {
-      const [versions, desktopState] = await Promise.all([api("/environment/versions"), readDesktop()]);
+      const [versions, desktopState] = await Promise.all([
+        api("/environment/versions"),
+        status.vm_running ? api("/claude-desktop").catch(() => null) : null,
+      ]);
+      if (current !== revision.current) return;
+      loaded.current = true;
       setData(versions);
       setDesktop(desktopState?.installed ? desktopState : null);
       setError("");
-    } catch (e) { setError(e.message); }
-    finally { setLoading(false); }
+    } catch (e) {
+      if (current === revision.current) setError(e.message);
+    } finally {
+      if (current === revision.current) setLoading(false);
+    }
   };
   useEffect(() => {
-    let live = true;
-    setLoading(true);
-    Promise.all([api("/environment/versions"), readDesktop()])
-      .then(([next, desktopState]) => {
-        if (!live) return;
-        setData(next);
-        setDesktop(desktopState?.installed ? desktopState : null);
-        setError("");
-      })
-      .catch((e) => { if (live) setError(e.message); })
-      .finally(() => { if (live) setLoading(false); });
-    return () => { live = false; };
-  }, [status.vm_running, status.job?.running]);
-  const busy = Boolean(status.job?.running) || starting;
+    // The versions change when an operation ends. Reading them as it starts
+    // only makes the guest busier.
+    if (!jobRunning || !loaded.current) void refresh();
+  }, [status.vm_running, jobRunning]);
+  useEffect(() => () => { revision.current++; }, []);
+  const failure = result => result.error || (result.canceled ? tr("操作已取消") : "");
+  // The workbench already follows the running operation.
+  useEffect(() => {
+    if (!jobID || (job?.id === jobID && job.running)) return;
+    if (job?.id === jobID) setJobError(failure(job));
+    setJobID("");
+  }, [jobID, job]);
+  const busy = jobRunning || starting;
+  const start = async (path) => {
+    setStarting(true); setError(""); setJobError("");
+    try {
+      const accepted = await api(path, {});
+      if (accepted?.running) {
+        onJob(accepted);
+        setJobID(accepted.id);
+      } else if (accepted) {
+        setJobError(failure(accepted));
+        await refresh();
+      }
+    } catch (e) { setJobError(e.message); }
+    finally { setStarting(false); }
+  };
   const update = async (tools) => {
-    if (!(await onConfirm({
+    if (await onConfirm({
       title: tools ? "更新环境工具？" : "更新环境组件？",
       body: "请先保存浏览器和编辑器中的内容。浏览器、编辑器会短暂重启，编辑器内的终端可能结束；工作台终端、项目文件和登录状态会保留。",
       confirm: tools ? "更新工具" : "更新组件",
-    }))) return;
-    setStarting(true); setError("");
-    try { await api(tools ? "/environment/tools" : "/environment/update", {}); }
-    catch (e) { setError(e.message); }
-    finally { setStarting(false); }
+    })) await start(tools ? "/environment/tools" : "/environment/update");
   };
   const updateDesktop = async () => {
     const wasRunning = Boolean(desktop?.any_running ?? desktop?.running);
-    if (wasRunning && !(await onConfirm(CLAUDE_DESKTOP_UPDATE_CONFIRM))) return;
-    setStarting(true); setError("");
-    try {
-      let job = await api("/claude-desktop/update", {});
-      while (job?.running) {
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        job = await api("/agent/jobs/" + job.id);
-      }
-      if (job?.error || job?.canceled) throw new Error(job.error || tr("操作已取消"));
-      await refresh();
-    } catch (e) {
-      setError(e.message);
-      const latest = await readDesktop();
-      setDesktop(latest?.installed ? latest : null);
-    } finally {
-      setStarting(false);
-    }
+    if (!wasRunning || await onConfirm(CLAUDE_DESKTOP_UPDATE_CONFIRM)) await start("/claude-desktop/update");
   };
+  const updating = isVersionJob(job);
   const componentLabels = { current: "已同步", update_required: "需要更新", stopped: "环境已停止", unknown: "暂时无法确认" };
   const toolNames = { firefox: "浏览器", code_server: "文件编辑器", claude: "Claude Code", mise: "工具版本管理器", node: "Node.js", python: "Python", git: "Git", gh: "GitHub CLI", proxy: "代理核心" };
   const toolRows = data?.tools ? Object.entries(toolNames).filter(([key]) => data.tools[key]) : [];
@@ -80,7 +87,12 @@ export function EnvironmentVersions({ status, onConfirm }) {
           {desktop?.installed && <tr key="claude-desktop"><td>Claude Desktop</td><td>{desktop.version ? `v${desktop.version}` : "—"}</td><td>{tr("官方软件源")}</td></tr>}
         </tbody>
       </table>}
-      {(error || data?.error) && <p role="alert" className="error-message"><SafetyMessage message={error || data.error} /></p>}
+      {(jobError || error || data?.error) && <p role="alert" className="error-message"><SafetyMessage message={jobError || error || data.error} /></p>}
+      {(starting || updating) && <div className="environment-update-progress" role="status">
+        <RefreshCw size={15} className="spin" aria-hidden="true" />
+        <span>{updating && job.message ? localizeBackendMessage(job.message, tr) : tr("正在处理…")}</span>
+        {updating && <button type="button" className="text-button" onClick={onDetails}>{tr("查看进度")}</button>}
+      </div>}
       <div className="environment-version-actions">
         {/* A fixed label keeps the buttons after it in place while reading. */}
         <button disabled={loading || busy} aria-busy={loading} onClick={refresh}><RefreshCw size={14} className={loading ? "spin" : undefined} aria-hidden="true" />{tr("刷新版本")}</button>

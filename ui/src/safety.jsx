@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   ShieldCheck,
   ShieldAlert,
@@ -68,12 +68,14 @@ export function environmentCheck(status, tr, onConfirm) {
   const canRecheck = Boolean(status?.ready && status.safety?.gate);
   return {
     label: canRecheck ? tr("重新检测") : status?.vm_running ? tr("重启并检查") : tr("启动并检查"),
-    run: async () => {
+    // onSubmit runs once the user has confirmed, right before the request.
+    run: async (onSubmit) => {
       if (status.vm_running && !canRecheck && !(await onConfirm({
         title: status.safety?.gate ? tr("重启并检查") : tr("重启环境并加载检测组件？"),
         body: tr("当前终端会话将结束。请先保存文件，浏览器登录与项目文件会保留。"),
         confirm: tr("重启并检查"),
       }))) return;
+      onSubmit?.();
       return api(canRecheck ? "/safety/check" : "/start", {});
     },
   };
@@ -85,16 +87,23 @@ export function SafetyPanel({
   onSettings,
   onOpenPage,
   onConfirm,
+  onJob,
+  onRefresh,
 }) {
   const tr = useTranslation();
   const [error, setError] = useState(""),
-    [notice, setNotice] = useState("");
+    [notice, setNotice] = useState(""),
+    [submitting, setSubmitting] = useState(false),
+    [pausing, setPausing] = useState(false);
+  const requested = useRef(false);
   const network = networkState(status),
     safety = status.safety || {},
     report = safety.report;
-  const busy = Boolean(status.job?.running),
+  // The controller answers a request before its job reaches the next status.
+  const busy = submitting || Boolean(status.job?.running),
     online = network.mode === "open";
-  const summary = busy ? status.job.message : status.network_error || (network.dnsUnavailable
+  const progress = status.job?.running ? status.job.message : "正在处理…";
+  const summary = busy ? progress : status.network_error || (network.dnsUnavailable
     ? [tr("设置"), tr("网络与代理"), tr("测试加密 DNS")].join(" → ")
     : online
     ? tr("关键检查已通过，后台继续核对出口规则与环境配置。")
@@ -104,28 +113,36 @@ export function SafetyPanel({
     0;
   const total = report?.checks?.filter((c) => c.critical).length || 0;
   const check = environmentCheck(status, tr, onConfirm);
-  const run = async () => {
+  // Show the request at once and drop repeated clicks until it is answered.
+  const submit = async (request) => {
+    if (requested.current) return;
+    requested.current = true;
     setError("");
     try {
-      await check.run();
+      const job = await request(() => setSubmitting(true));
+      if (job) onJob?.(job);
     } catch (e) {
       setError(e.message);
+    } finally {
+      requested.current = false;
+      setSubmitting(false);
     }
   };
-  const repairShare = async () => {
-    setError("");
-    try {
-      await api("/safety/repair-share", {});
-    } catch (e) {
-      setError(e.message);
-    }
-  };
+  const run = () => submit(check.run);
+  const repairShare = () => submit((onSubmit) => {
+    onSubmit();
+    return api("/safety/repair-share", {});
+  });
   const pause = async () => {
     setError("");
+    setPausing(true);
     try {
       await api("/safety/close", {});
+      await onRefresh?.();
     } catch (e) {
       setError(e.message);
+    } finally {
+      setPausing(false);
     }
   };
   const copy = async () => {
@@ -147,10 +164,11 @@ export function SafetyPanel({
       footer={
         <>
           <span className="save-note">
-            {busy ? localizeBackendMessage(status.job.message, tr) : tr("外网关闭时，离线终端和文件仍可使用")}
+            {busy ? localizeBackendMessage(progress, tr) : tr("外网关闭时，离线终端和文件仍可使用")}
           </span>
           {(online || network.mode === "checking") && (
-            <button onClick={pause}>
+            <button disabled={pausing} aria-busy={pausing || undefined} onClick={pause}>
+              {pausing && <LoaderCircle size={15} className="spin" />}
               {network.mode === "checking" ? tr("取消检测并关闭外网") : tr("暂停外网")}
             </button>
           )}
@@ -159,7 +177,7 @@ export function SafetyPanel({
               {tr("在线恢复共享并重检")}
             </button>
           )}
-          <button className="primary" disabled={busy} onClick={run}>
+          <button className="primary" disabled={busy} aria-busy={busy || undefined} onClick={run}>
             {busy ? (
               <LoaderCircle size={15} className="spin" />
             ) : (

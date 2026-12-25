@@ -9,7 +9,25 @@ import {
   isGuestLocalURL,
   canonicalExitPolicy,
   isSafetyCheckMessage,
+  isNetworkJob,
+  isUpdateJob,
+  isVersionJob,
 } from "./safety-state.mjs";
+
+test("only network checks and package updates leave local edits available", () => {
+  for (const kind of ["safety", "network-recovery", "proxy-network"])
+    assert.equal(isNetworkJob({ kind, running: true }), true, kind);
+  for (const job of [undefined, null, {}, { kind: "start", running: true }, { kind: "stop", running: true }])
+    assert.equal(Boolean(isNetworkJob(job)), false, JSON.stringify(job));
+  for (const kind of ["environment-tools", "claude-desktop-update"]) {
+    assert.equal(isUpdateJob({ kind, running: true }), true, kind);
+    assert.equal(isUpdateJob({ kind, running: false }), false, kind);
+  }
+  assert.equal(isUpdateJob({ kind: "environment-update", running: true }), false, "a component update restarts the browser and editor");
+  assert.equal(isVersionJob({ kind: "environment-update", running: true }), true);
+  assert.equal(isVersionJob({ kind: "environment-update", running: false }), false);
+  assert.equal(isVersionJob({ kind: "start", running: true }), false);
+});
 
 test("check failures and incomplete evidence link to the checklist without tagging unrelated errors", () => {
   for (const message of [

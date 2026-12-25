@@ -3,6 +3,7 @@ import { httpErrorMessage, connectionErrorMessage, operationName, nativeFailureM
 import { assertConnection, connectionHeaders, getClientContext, isProjectSharesPath } from "./client-context.mjs";
 import { installAgentNativeConsumer } from "./agent-native.js";
 import { translate } from "./message-catalog.mjs";
+import { createRequestQueue, requestLane } from "./request-queue.mjs";
 
 let sessionRenewal;
 class WorkbenchUnreachable extends Error {}
@@ -42,7 +43,20 @@ async function renewSession() {
   }
   return sessionRenewal;
 }
-export async function api(path, body, method, headers = {}, { signal } = {}) {
+const enterQueue = createRequestQueue();
+export async function api(path, body, method, headers = {}, options = {}) {
+  const lane = requestLane(path, method || (body === undefined ? "GET" : "POST"));
+  if (!lane) return request(path, body, method, headers, options);
+  const connection = getClientContext().connection_id;
+  const leaveQueue = await enterQueue(lane, options.signal);
+  try {
+    // A read that waited belongs to the environment it was meant for.
+    assertConnection(connection);
+    return await request(path, body, method, headers, options);
+  }
+  finally { leaveQueue(); }
+}
+async function request(path, body, method, headers, { signal }) {
   const connection = getClientContext().connection_id;
   const options = {
     method: method || (body === undefined ? "GET" : "POST"),

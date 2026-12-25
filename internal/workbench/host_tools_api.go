@@ -603,7 +603,9 @@ type hostMarketCache struct {
 	mu      sync.Mutex
 	entries []hostbridge.MarketEntry
 	fetched time.Time
-	err     error
+	// failed is when the list last could not be read, zero after a success.
+	failed time.Time
+	err    error
 }
 
 type marketStatsCall struct {
@@ -692,7 +694,10 @@ func (s *Server) hostMarketEntries(ctx context.Context, refresh bool) ([]hostbri
 	fetch, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	entries, err := hostbridge.CommunityMarket.Fetch(fetch, hostMarketClient())
-	cache.err = err
+	cache.err, cache.failed = err, time.Time{}
+	if err != nil {
+		cache.failed = time.Now()
+	}
 	if err == nil {
 		cache.entries, cache.fetched = entries, time.Now()
 	} else if cache.fetched.IsZero() {
@@ -700,6 +705,29 @@ func (s *Server) hostMarketEntries(ctx context.Context, refresh bool) ([]hostbri
 		return nil, time.Time{}, err
 	}
 	return cache.entries, cache.fetched, cache.err
+}
+
+// readHostMarketAhead reads the list while the environment starts. The plugin
+// helper in the environment gets a copy of it as it starts, and would
+// otherwise hold up the connection until the list has arrived.
+func (s *Server) readHostMarketAhead(ctx context.Context) {
+	if s.clientOnly {
+		return
+	}
+	s.mu.Lock()
+	off := hostPluginsOff(s.preferences)
+	s.mu.Unlock()
+	if slices.Contains(off, cagePluginName) {
+		return
+	}
+	if _, err := os.Lstat(filepath.Join(s.hostPluginDir(), cagePluginName)); err != nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		_, _, _ = s.hostMarketEntries(ctx, false)
+	}()
 }
 
 type hostMarketEntryView struct {

@@ -23,7 +23,7 @@ printf '%s\n' "$device" > /run/memory-reserve-device
 trap - EXIT
 SCRIPT
 sudo chmod 0755 /usr/local/libexec/memory-reserve
-sudo tee /etc/systemd/system/memory-reserve.service >/dev/null <<'UNIT'
+cage_unit memory-reserve.service <<'UNIT'
 [Unit]
 Description=Compressed memory reserve
 After=systemd-modules-load.service
@@ -35,8 +35,8 @@ ExecStart=/usr/local/libexec/memory-reserve
 [Install]
 WantedBy=multi-user.target
 UNIT
-sudo systemctl daemon-reload
-sudo systemctl enable memory-reserve.service >/dev/null
+cage_reload_units
+cage_enable_unit memory-reserve.service
 if ! sudo systemctl start memory-reserve.service; then
   printf 'Compressed memory reserve unavailable; automatic host memory management remains enabled.\n' >&2
 fi

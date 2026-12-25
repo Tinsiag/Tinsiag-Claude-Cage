@@ -77,7 +77,7 @@ func TestGuestReadinessDefaultCoversColdStart(t *testing.T) {
 	if err := os.WriteFile(config, []byte(`{"token":"fixture-token"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Each poll sleeps one fake second; the fake clock only moves on sleep.
+	// The fake clock only moves on sleep, 0.2 seconds for each poll.
 	const fakeClock = `import runpy,sys,time
 now=[0.0]
 time.monotonic=lambda: now[0]
@@ -106,14 +106,14 @@ print('elapsed=%d' % now[0])`
 	if requests, output, err := run(0); err != nil || requests != 1 || !strings.Contains(output, "elapsed=0") {
 		t.Fatalf("ready browser was not accepted at once: requests=%d err=%v %s", requests, err, output)
 	}
-	if requests, output, err := run(90); err != nil || requests != 91 {
+	if requests, output, err := run(450); err != nil || requests != 451 {
 		t.Fatalf("90 second cold start was not tolerated: requests=%d err=%v %s", requests, err, output)
 	}
 	requests, output, err := run(1 << 30)
 	if err == nil || !strings.Contains(output, "did not become ready") {
 		t.Fatalf("never-ready browser did not fail: err=%v %s", err, output)
 	}
-	if requests < 120 || requests > 300 {
+	if requests < 600 || requests > 1500 {
 		t.Fatalf("cold start budget is not suitably bounded: %d polls", requests)
 	}
 }

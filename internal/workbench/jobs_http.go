@@ -29,7 +29,7 @@ func (s *Server) launchFromTarget(w http.ResponseWriter, initiator, kind, target
 	case errors.Is(err, errJobsClosed):
 		http.Error(w, "后台正在更新，请重新打开 Cage。", http.StatusServiceUnavailable)
 	case errors.Is(err, errJobBusy):
-		http.Error(w, "另一个操作仍在进行，请稍候", http.StatusConflict)
+		http.Error(w, err.Error(), http.StatusConflict)
 	case err != nil:
 		requestError(w, err)
 	default:

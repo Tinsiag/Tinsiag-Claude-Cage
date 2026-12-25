@@ -115,6 +115,55 @@ func TestJobManagerStopPreemptsAndFencesOldExecution(t *testing.T) {
 	}
 }
 
+func TestJobManagerJoinsRunningNetworkCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name, running, requested, target string
+		pauseVersion                     uint64
+		cancel, joined                   bool
+	}{
+		{name: "repeated check", running: "safety", requested: "safety", joined: true},
+		{name: "automatic recheck", running: "network-recovery", requested: "safety", joined: true},
+		{name: "paused since", running: "safety", requested: "safety", pauseVersion: 1},
+		{name: "cancelled check", running: "safety", requested: "safety", cancel: true},
+		{name: "share repair", running: "safety", requested: "safety", target: repairShareTarget},
+		{name: "other operation", running: "settings", requested: "safety"},
+		{name: "other request", running: "safety", requested: "proxy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var manager jobManager
+			var operation sync.Mutex
+			defer manager.close()
+			started, release := make(chan struct{}), make(chan struct{})
+			first, err := manager.submit(&operation, tc.running, 0, nil, nil, func() error {
+				close(started)
+				<-release
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer close(release)
+			awaitJobSignal(t, started)
+			if tc.cancel {
+				manager.cancelRunning()
+			}
+			job, err := manager.submitWithInitiatorTarget(&operation, tc.requested, tc.target, "", tc.pauseVersion, func() error {
+				t.Error("a request during another operation prepared side effects")
+				return nil
+			}, nil, func() error { t.Error("a request during another operation ran"); return nil })
+			if tc.joined {
+				if err != nil || job.ID != first.ID || !job.Running || job.Kind != tc.running {
+					t.Fatalf("request did not follow the running check: %+v %v", job, err)
+				}
+				return
+			}
+			if !errors.Is(err, errJobBusy) || !strings.Contains(err.Error(), jobName(tc.running)) {
+				t.Fatalf("busy error does not name the running operation: %v", err)
+			}
+		})
+	}
+}
+
 func TestJobManagerCancellationWhileWaitingFinishesState(t *testing.T) {
 	var manager jobManager
 	var operation sync.Mutex

@@ -65,7 +65,7 @@ fi
 resize2fs "$realdev" >/dev/null 2>&1 || true
 ROOTFS_GROW_EOF
 sudo chmod 0755 /usr/local/sbin/rootfs-grow
-sudo tee /etc/systemd/system/rootfs-grow.service >/dev/null <<'ROOTFS_GROW_UNIT'
+cage_unit rootfs-grow.service <<'ROOTFS_GROW_UNIT'
 [Unit]
 Description=Expand root filesystem when backing block device grows
 After=local-fs.target
@@ -76,8 +76,8 @@ ExecStart=/usr/local/sbin/rootfs-grow
 [Install]
 WantedBy=multi-user.target
 ROOTFS_GROW_UNIT
-sudo systemctl daemon-reload
-sudo systemctl enable rootfs-grow.service >/dev/null 2>&1 || true
+cage_reload_units
+cage_enable_unit rootfs-grow.service || true
 sudo /usr/local/sbin/rootfs-grow || true
 fi`
 

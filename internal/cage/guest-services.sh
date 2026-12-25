@@ -44,7 +44,7 @@ workspace=$(cat /home/cage/.config/workbench/editor-workspace)
 exec /usr/bin/code-server --socket /run/code-server/desktop/http.sock --config /home/cage/.config/workbench/code-server.yaml --disable-telemetry --disable-update-check --disable-workspace-trust --disable-proxy "$workspace"
 SCRIPT
 sudo chmod 0755 /usr/local/libexec/editor-start
-sudo tee /etc/systemd/system/code-editor.service >/dev/null <<'UNIT'
+cage_unit code-editor.service <<'UNIT'
 [Unit]
 Description=Code editor
 [Service]
@@ -64,14 +64,14 @@ TimeoutStopSec=15
 UNIT
 # Older code-server builds support a Unix socket but do not accept an
 # inherited listener. PID 1 queues first connections until the editor is ready.
-sudo tee /etc/systemd/system/code-editor.socket >/dev/null <<'UNIT'
+cage_unit code-editor.socket <<'UNIT'
 [Unit]
 Description=File editor listener
 [Socket]
 ListenStream=127.0.0.1:18080
 Service=code-editor-forward.service
 UNIT
-sudo tee /etc/systemd/system/code-editor-forward.service >/dev/null <<'UNIT'
+cage_unit code-editor-forward.service <<'UNIT'
 [Unit]
 Description=File editor connection
 Requires=code-editor.service
@@ -108,7 +108,7 @@ SCRIPT
 if ! grep -q '/etc/profile.d/workbench.sh' /etc/zsh/zshenv; then
   echo '. /etc/profile.d/workbench.sh' | sudo tee -a /etc/zsh/zshenv >/dev/null
 fi
-sudo tee /etc/systemd/system/browser-display.service >/dev/null <<'UNIT'
+cage_unit browser-display.service <<'UNIT'
 [Unit]
 Description=Virtual browser display
 Wants=display-governor.service
@@ -128,7 +128,7 @@ sudo tee /etc/workbench/openbox.xml >/dev/null <<'WINDOW_CONFIG'
 <applications><application type="normal"><decor>no</decor><maximized>yes</maximized></application></applications>
 </openbox_config>
 WINDOW_CONFIG
-sudo tee /etc/systemd/system/browser-window-manager.service >/dev/null <<'UNIT'
+cage_unit browser-window-manager.service <<'UNIT'
 [Unit]
 Description=Browser window geometry and focus (no desktop shell)
 Requires=browser-display.service
@@ -136,11 +136,13 @@ After=browser-display.service
 [Service]
 User=cage-browser
 Environment=DISPLAY=:77
+# Without its display it would fail, and the restart would stop the browser too.
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 200); do [ -S /tmp/.X11-unix/X77 ] && exit 0; sleep .05; done; exit 0'
 ExecStart=/usr/local/libexec/service-log /usr/bin/openbox --config-file /etc/workbench/openbox.xml
 LogNamespace=services
 Restart=on-failure
 UNIT
-sudo tee /etc/systemd/system/browser-session.service >/dev/null <<'UNIT'
+cage_unit browser-session.service <<'UNIT'
 [Unit]
 Description=Persistent browser
 Requires=browser-display.service browser-window-manager.service
@@ -161,7 +163,7 @@ RestartSec=2
 UNIT
 # Starts, restarts and stops with the display it paces. The display only
 # wants it: a guest without python3-xlib keeps its full refresh rate.
-sudo tee /etc/systemd/system/display-governor.service >/dev/null <<'UNIT'
+cage_unit display-governor.service <<'UNIT'
 [Unit]
 Description=Browser display pacing
 PartOf=browser-display.service
@@ -176,7 +178,7 @@ LogNamespace=services
 Restart=on-failure
 RestartSec=5
 UNIT
-sudo tee /etc/systemd/system/browser-web-viewer.service >/dev/null <<'UNIT'
+cage_unit browser-web-viewer.service <<'UNIT'
 [Unit]
 Description=Browser web access
 Requires=browser-display.service browser-web-viewer.socket
@@ -189,13 +191,13 @@ ExecStart=/usr/local/libexec/service-log /usr/bin/websockify --inetd --web=/usr/
 LogNamespace=services
 Restart=on-failure
 UNIT
-sudo tee /etc/systemd/system/browser-web-viewer.socket >/dev/null <<'UNIT'
+cage_unit browser-web-viewer.socket <<'UNIT'
 [Unit]
 Description=Browser web viewer listener
 [Socket]
 ListenStream=127.0.0.1:16080
 UNIT
-sudo systemctl daemon-reload
+cage_reload_units
 
 if ! grep -q 'WORKBENCH_TERMINAL_PROMPT' /home/cage/.bashrc; then
   sudo tee -a /home/cage/.bashrc >/dev/null <<'PROMPT'

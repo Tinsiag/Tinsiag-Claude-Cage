@@ -8,6 +8,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
@@ -85,6 +86,9 @@ func (s *Server) networkRecoveryStatusLocked(now time.Time) (string, *time.Time,
 		seconds := (r.Next.Sub(now) + time.Second - 1) / time.Second
 		return fmt.Sprintf("自动重检将在 %d 秒后尝试", seconds), &r.Next, ""
 	}
+	if s.recoveryProbing.Load() {
+		return "正在执行自动完整重检，通过后恢复联网", nil, ""
+	}
 	return "自动重检正在等待后台调度", nil, ""
 }
 
@@ -115,9 +119,61 @@ func recoveryMatches(r networkRecovery, state cage.GateStatus, configuration str
 	return r.RunID != "" && !paused && generation == r.PauseVersion && state.RunID == r.RunID && state.Configuration == r.Configuration && configuration == r.Configuration && state.Epoch == r.Epoch && state.Mode == cage.GateClosed
 }
 
+// recheckExitIP samples the exit from the host through the applied node.
+var recheckExitIP = cage.ProbeExitIP
+
+// recoveryRouteBudget covers a cold first connection and one exit sample.
+const recoveryRouteBudget = 35 * time.Second
+
+// recoveryRoute is the failure a probe outside the lifecycle lock found for
+// one due recheck. The zero value leaves the decision to the full check.
+type recoveryRoute struct {
+	recovery networkRecovery
+	err      error
+}
+
+// observeRecoveryRoute asks whether a due recheck can reach the applied node at
+// all. The full check holds the lifecycle lock and stops user operations, so a
+// computer that is offline must not repeat it at every retry. Only a failure
+// has an effect: a node that answers is still checked in full, and the host
+// exit sample that failed here is required to open the network.
+func (s *Server) observeRecoveryRoute(ctx context.Context) recoveryRoute {
+	s.mu.Lock()
+	r := s.recovery
+	due := r.RunID != "" && !r.coreUnavailable && !s.closing && !s.networkPaused && s.ready &&
+		!s.proxyNetworkLost && !s.jobs.snapshot().Running && !time.Now().Before(r.Next)
+	s.mu.Unlock()
+	if !due {
+		return recoveryRoute{}
+	}
+	// recoverNetwork postpones this attempt while memory is short.
+	if resources, err := cage.ReadResourceStatus(s.instanceDir()); err == nil && !hostPressureOnly(resources) &&
+		(resources.HostPressure || resources.Pressure && time.Since(resources.ObservedAt) <= 10*time.Second) {
+		return recoveryRoute{}
+	}
+	cfg, err := loadConfig(s.configPath)
+	if err != nil || cfg.Fingerprint() != r.Configuration {
+		return recoveryRoute{}
+	}
+	s.recoveryProbing.Store(true)
+	defer s.recoveryProbing.Store(false)
+	ctx, cancel := context.WithTimeout(ctx, recoveryRouteBudget)
+	defer cancel()
+	if managedproxy.WarmSelectedRoute(ctx, s.profile, proxyDelayPrimaryURL) == nil {
+		return recoveryRoute{}
+	}
+	// A cancelled probe says nothing about the node.
+	if _, err = recheckExitIP(ctx, cfg); err == nil || errors.Is(err, context.Canceled) {
+		return recoveryRoute{}
+	}
+	return recoveryRoute{recovery: r, err: err}
+}
+
 // Called with s.op held. Admission uses the ordinary job queue and never changes
 // saved network intent. The worker rechecks after acquiring s.op as well.
-func (s *Server) recoverNetwork() {
+func (s *Server) recoverNetwork() { s.recoverNetworkVia(recoveryRoute{}) }
+
+func (s *Server) recoverNetworkVia(route recoveryRoute) {
 	s.mu.Lock()
 	r := s.recovery
 	closing, paused, ready, jobRunning := s.closing, s.networkPaused, s.ready, s.jobs.snapshot().Running
@@ -187,6 +243,13 @@ func (s *Server) recoverNetwork() {
 			return
 		}
 		diagnostics.Log("info", "network", fmt.Sprintf("automatic recheck no longer waits for memory pressure after %s (guest=%t, host=%t)", waited.Round(time.Second), guestPressure, resources.HostPressure))
+	}
+	if route.err != nil && route.recovery == r {
+		// Record the attempt and its backoff without a job: there is no
+		// evidence to collect, and the gate is already closed.
+		timing.result = "route_unreachable"
+		_ = s.runNetworkRecovery(r, func() error { return route.err })
+		return
 	}
 	_, _ = s.submitJob("network-recovery", func() error { return s.runNetworkRecovery(r, s.runSafetyCheck) })
 }

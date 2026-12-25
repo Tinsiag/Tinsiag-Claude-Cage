@@ -46,11 +46,14 @@ printf applied > "$MANIFEST_DIR/applied"
 					startBody += "exit 7\n"
 				}
 				out, err := runGuestManifestStart(t, dir, startBody, initial, failure == "publish")
-				if (err != nil) != (failure != "none") {
+				// A manifest that is already published is not written again, so
+				// publishing it cannot fail either.
+				succeeds := failure == "none" || (failure == "publish" && initial == "current")
+				if (err == nil) != succeeds {
 					t.Fatalf("start: %v\n%s", err, out)
 				}
 				data, readErr := os.ReadFile(path)
-				if failure == "none" {
+				if succeeds {
 					var manifest GuestManifest
 					if readErr != nil || json.Unmarshal(data, &manifest) != nil || !manifest.Current() {
 						t.Fatalf("manifest not published: %s, %v", data, readErr)
@@ -1035,7 +1038,7 @@ func TestGuestStartRecoversFromTruncatedGuestFiles(t *testing.T) {
 	}
 
 	// 2. PYCONTROL recovers truncated/corrupt browser-control.json and preserves valid token.
-	ctrlStart := strings.Index(guestStart, "import json, os, secrets, grp, tempfile")
+	ctrlStart := strings.Index(guestStart, "import json, os, secrets, grp, stat, tempfile")
 	ctrlEnd := strings.Index(guestStart[ctrlStart:], "\nPYCONTROL")
 	if ctrlStart < 0 || ctrlEnd < 0 {
 		t.Fatal("PYCONTROL block not found")

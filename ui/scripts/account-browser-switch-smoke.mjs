@@ -22,11 +22,13 @@ const { page, browser, errors, state } = await createWorkbench({
   url: display.url, mockWebSockets: false,
   favoritesRequest: () => ({ json: { folders: [], items: [{ id: "saved", title: "旧收藏", url: instances[0].url }] } }),
   beforeNavigate: async (page, state) => {
+    await page.clock.install();
     await page.route("**/api/desktop-instances/*/browser-new", route => {
       favorites.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
       return route.fulfill({ json: { running: false } });
     });
     state.status.vm_running = state.status.ready = state.status.account_desktops_supported = true;
+    state.terminals = [{ id: "switch", kind: "shell", title: "切换终端", workspace: state.settings.workspace, generation: 1 }];
     await page.route("**/api/desktop-instances", route => route.fulfill({ json: {
       supported: true, instances: registered ? instances : instances.slice(1), accounts, redirects: {},
     }}));
@@ -65,6 +67,26 @@ try {
     return pane.locator("canvas").elementHandle();
   }
   const original = await select(0);
+  // A terminal, the home page or the settings in front of the display pauses
+  // it. Coming back must not repeat the handshake.
+  const firstPath = "/api/desktop-instances/" + instances[0].id + "/vnc";
+  const settings = page.getByRole("region", { name: "设置", exact: true });
+  for (const [name, leave, back] of [
+    ["terminal", () => page.locator(".sidebar-tab", { hasText: "切换终端" }).getByRole("tab").click(), () => select(0)],
+    ["home", () => page.getByRole("button", { name: "工作台", exact: true }).click(), () => select(0)],
+    ["settings", () => page.getByRole("button", { name: /^设置/ }).click(), () => page.keyboard.press("Escape")],
+  ]) {
+    await leave();
+    await (name === "settings" ? settings.waitFor() : original.waitForElementState("hidden"));
+    await page.waitForTimeout(200);
+    const hiddenRequests = requests.get(firstPath);
+    await page.waitForTimeout(300);
+    assert.equal(requests.get(firstPath), hiddenRequests, "a display behind the " + name + " kept requesting frames");
+    await back();
+    await settings.waitFor({ state: "hidden" });
+    await page.waitForFunction(canvas => canvas.isConnected && canvas.offsetWidth, original);
+    assert.equal(display.stats.connections, 1, "returning from the " + name + " reconnected the display");
+  }
   // The isolated server changes the pixel value on every update. Measure
   // presented frames, not just received packets, through a sustained scroll.
   const scroll = await original.evaluate(async canvas => {
@@ -146,9 +168,11 @@ try {
   assert.ok(await original.evaluate(canvas => canvas.isConnected));
   // Each idle display must release its canvas independently. Switching
   // between the other accounts must not extend its lifetime.
-  await page.waitForTimeout(8000);
+  await page.clock.fastForward("03:00");
   await select(0);
   await select(1);
+  assert.ok(await stale.evaluate(canvas => canvas.isConnected), "a display was released after a few minutes");
+  await page.clock.fastForward("02:30");
   await page.waitForFunction(canvas => !canvas.isConnected && (!canvas.width || !canvas.height), stale, { timeout: 10000 });
   assert.ok(await original.evaluate(canvas => canvas.isConnected), "a recent display was evicted with the idle one");
   // A guest lifecycle event invalidates the hidden display. Selecting a

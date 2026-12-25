@@ -140,6 +140,7 @@ type Server struct {
 	clientWorkspace         string
 	safety                  safetyState
 	recovery                networkRecovery
+	recoveryProbing         atomic.Bool
 	locations               map[string]Location
 	monitorCancel           context.CancelFunc
 	networkMonitorDone      chan struct{}
@@ -356,11 +357,11 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/host-tools/sync", s.getHostPluginSync)
 	mux.HandleFunc("POST /api/host-tools/sync", s.syncHostPlugin)
 	mux.HandleFunc("POST /api/host-tools/approvals/channel", s.remoteApprovalChannel)
-	mux.HandleFunc("GET /api/host-tools/approvals/events", s.endpoint().HostApprovalEvents)
+	mux.HandleFunc("GET /api/host-tools/approvals/events", desktopclient.EventSocket(s.endpoint().HostApprovalEvents))
 	mux.HandleFunc("POST /api/host-tools/approvals/{id}", s.endpoint().HostApprovalRespond)
 	mux.HandleFunc("POST /api/host-tools/client-bridge", s.remoteClientPluginBridge)
 	mux.HandleFunc("GET "+desktopclient.HostPluginIconPath, s.hostPluginIcon)
-	mux.HandleFunc("GET /api/notifications/events", s.notificationEvents)
+	mux.HandleFunc("GET /api/notifications/events", desktopclient.EventSocket(s.notificationEvents))
 	mux.HandleFunc("GET /api/companion/events", s.companionEvents)
 	mux.HandleFunc("GET /api/companion/desktop-control", s.companionDesktopControl)
 	mux.HandleFunc("POST /api/companion/desktop-control", s.companionDesktopControl)
@@ -414,7 +415,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/tailscale", s.tailnet)
 	mux.HandleFunc("POST /api/tailscale/{action}", s.tailnet)
 	mux.HandleFunc("GET /api/browser/tabs", s.browser)
-	mux.HandleFunc("GET /api/browser/events", s.browserEvents)
+	mux.HandleFunc("GET /api/browser/events", desktopclient.EventSocket(s.browserEvents))
 	mux.HandleFunc("POST /api/browser/clipboard", s.browserClipboard)
 	mux.HandleFunc("GET /api/browser/preferences", s.browserPreferences)
 	mux.HandleFunc("POST /api/browser/preferences", s.browserPreferences)

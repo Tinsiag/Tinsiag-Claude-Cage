@@ -233,7 +233,12 @@ PYCODE
 `
 }
 
-var GuestSetup = APTBootstrapScript + "\n" + toolInstallFunctions() + "\n" + guestDependencies + "\n" + browserServices()
+var GuestSetup = APTBootstrapScript + "\n" + guestUnitFunctions + "\n" + toolInstallFunctions() + "\n" + guestDependencies + "\n" + browserServices()
+
+// guestUnitFunctions install unit files and apply them only when they changed.
+//
+//go:embed guest-units.sh
+var guestUnitFunctions string
 
 //go:embed editor-theme.json
 var editorTheme string
@@ -367,6 +372,19 @@ func DebianPrepareScriptFor(preference string) string {
 	return "#!/bin/sh\n" + APTBootstrapScript + "\n" + debianMirrorChoice(preference) + DebianMirrorsScript
 }
 
+// StartPrelude replaces DebianPrepareScript for a start, which normally has
+// nothing to install. Probing the sources through the user's route takes from
+// seconds to most of a minute, so it runs beside the start; cage_apt_get waits
+// for it. A probe still running when the start ends is stopped with the start
+// and leaves the previous sources in place.
+var StartPrelude = APTBootstrapScript + `
+cage_debian_sources_done="$cage_maintenance_dir/debian-sources.done"
+{ (
+` + DebianMirrorsScript + `
+) >"$cage_maintenance_dir/debian-sources.log" 2>&1 || true; : >"$cage_debian_sources_done"; } </dev/null 2>/dev/null &
+cage_debian_sources_job=$!
+`
+
 //go:embed firefox-download.py
 var firefoxDownload string
 
@@ -423,6 +441,7 @@ cage_pin_firefox
 cage_apt_get update
 cage_install_firefox cage_apt_get
 cage_apt_get install -y --no-install-recommends python3-xlib || echo 'python3-xlib is unavailable; displays keep their full refresh rate.' >&2
+cage_apt_get install -y --no-install-recommends python3-pil || echo 'python3-pil is unavailable; browser displays use the ordinary frame stream.' >&2
 cage_apt_get install -y --no-install-recommends xsettingsd || echo 'xsettingsd is unavailable; displays keep their configured density.' >&2
 cage_install_tool mise
 cage_install_tool gh
@@ -468,8 +487,14 @@ if [ -n "$(getent passwd "$account_name" | cut -d: -f5)" ]; then sudo usermod -c
 unset account_name
 `
 
+// browserFilesAhead reads the browser's programs into the page cache while the
+// steps before its start run. From a disk that was just booted, loading them
+// is most of the time the browser needs to become ready.
+const browserFilesAhead = `(cat /usr/bin/Xtigervnc /usr/bin/openbox /usr/bin/node /usr/lib/firefox-esr/*.so /usr/lib/firefox-esr/omni.ja /usr/lib/firefox-esr/browser/omni.ja /usr/lib/firefox-esr/firefox-esr >/dev/null 2>&1 </dev/null || true) &
+`
+
 func componentStartScript() string {
-	return clearAccountComment + APTBootstrapScript + "\n" + guestMigrationScript + "\n" + claudeAccountScript() + toolInstallFunctions() + "\n" + browserServices() + "\nsudo tee /etc/workbench/editor-theme.json >/dev/null <<'CAGE_EDITOR_THEME'\n" + editorTheme + "\nCAGE_EDITOR_THEME\nif systemctl is-active --quiet code-editor.service; then sudo systemctl stop code-editor.service; fi\n" + guestStart + "\n" + guestLegacyCleanup
+	return clearAccountComment + browserFilesAhead + APTBootstrapScript + "\n" + guestUnitFunctions + "\n" + guestMigrationScript + "\n" + claudeAccountScript() + toolInstallFunctions() + "\n" + browserServices() + "\nsudo tee /etc/workbench/editor-theme.json >/dev/null <<'CAGE_EDITOR_THEME'\n" + editorTheme + "\nCAGE_EDITOR_THEME\nif systemctl is-active --quiet code-editor.service; then sudo systemctl stop code-editor.service; fi\n" + guestStart + "\n" + guestLegacyCleanup
 }
 
 func markGuestStart(body string) string {
@@ -495,16 +520,23 @@ sudo python3 - <<'CAGE_COMPONENT_MANIFEST'
 from pathlib import Path
 import os,tempfile
 p=Path('/etc/workbench/components.json')
+manifest=` + fmt.Sprintf("%q", string(manifest)) + `
+try: published=not p.is_symlink() and p.read_text()==manifest
+except (OSError,ValueError): published=False
 directory=os.open(p.parent,os.O_RDONLY)
 name=None
 try:
- fd,name=tempfile.mkstemp(prefix='.components-',dir=p.parent)
- with os.fdopen(fd,'w') as f:
-  f.write(` + fmt.Sprintf("%q", string(manifest)) + `)
-  os.chmod(name,0o644)
-  f.flush();os.fsync(f.fileno())
- os.replace(name,p)
- os.fsync(directory)
+ # Flushing takes seconds while the browser writes its profile. A manifest
+ # that is already published needs none; if a power loss brings the marker
+ # below back, the next start only repeats this one.
+ if not published:
+  fd,name=tempfile.mkstemp(prefix='.components-',dir=p.parent)
+  with os.fdopen(fd,'w') as f:
+   f.write(manifest)
+   os.chmod(name,0o644)
+   f.flush();os.fsync(f.fileno())
+  os.replace(name,p)
+  os.fsync(directory)
  legacy=p.parent.with_name('claude-cage')/'components.updating'
  try: legacy.unlink()
  except FileNotFoundError: pass
@@ -513,7 +545,7 @@ try:
   try: os.fsync(legacy_directory)
   finally: os.close(legacy_directory)
  p.with_suffix('.updating').unlink(missing_ok=True)
- os.fsync(directory)
+ if not published: os.fsync(directory)
 finally:
  if name is not None and os.path.exists(name): os.unlink(name)
  os.close(directory)
@@ -544,7 +576,7 @@ func (m GuestManifest) Current() bool {
 
 func guestDiagnostics() string {
 	return "sudo tee /usr/local/libexec/service-log >/dev/null <<'CAGE_LOG_RUN'\n" + diagnostics.GuestRunner() + "\nCAGE_LOG_RUN\nsudo chmod 0755 /usr/local/libexec/service-log\n" + `sudo install -d -m 0755 /etc/systemd/journald@services.conf.d
-sudo tee /etc/systemd/journald@services.conf.d/limits.conf >/dev/null <<'CAGE_JOURNAL'
+cage_replace_text /etc/systemd/journald@services.conf.d/limits.conf /run/workbench-journal-changed <<'CAGE_JOURNAL'
 [Journal]
 Storage=persistent
 SystemMaxUse=10M
@@ -556,6 +588,9 @@ MaxFileSec=1day
 RateLimitIntervalSec=30s
 RateLimitBurst=200
 CAGE_JOURNAL
-sudo systemctl try-restart systemd-journald@services.service
+if [ -e /run/workbench-journal-changed ]; then
+  sudo systemctl try-restart systemd-journald@services.service
+  sudo rm -f /run/workbench-journal-changed
+fi
 `
 }

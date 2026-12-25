@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
@@ -1021,21 +1022,37 @@ func (s *Server) checkExitPolicy(ctx context.Context, cfg cage.Config, ip string
 // Normal forwarding has a five-second dial deadline. Before checking a closed
 // or newly started route, let the core complete one longer connection. Even
 // a failed warm-up proceeds to the full check: this target may be blocked.
-func (s *Server) warmColdRoute(ctx context.Context, client *cage.GateClient, previous *cage.GateStatus, checking cage.GateStatus) error {
+// It reports whether the route answered, or was open and needed no warm-up.
+func (s *Server) warmColdRoute(ctx context.Context, client *cage.GateClient, previous *cage.GateStatus, checking cage.GateStatus) (bool, error) {
 	// BeginCheck advances the epoch once. A gap means the last published
 	// open state could predate a closure that the controller has yet to see.
 	if previous != nil && previous.Mode == cage.GateOpen && previous.RunID == checking.RunID &&
 		previous.Epoch+1 == checking.Epoch && previous.Configuration == checking.Configuration {
-		return nil
+		return true, nil
 	}
 	started := time.Now()
-	s.setMessage("正在检查代理出口和环境隔离…")
 	err := managedproxy.WarmSelectedRoute(ctx, s.profile, proxyDelayPrimaryURL)
 	_ = diagnostics.New(s.profile).Record("info", "safety-probe", fmt.Sprintf("stage=route-warmup elapsed_ms=%d error=%v", time.Since(started).Milliseconds(), err))
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
-	return client.CheckObservation(ctx, checking)
+	return err == nil, client.CheckObservation(ctx, checking)
+}
+
+// unreachableRoute explains why a check whose route warm-up failed cannot
+// pass: the host exit sample it requires fails as well. An empty result means
+// the node did answer, and the remaining checks run as usual.
+func (s *Server) unreachableRoute(ctx context.Context, cfg cage.Config) (string, error) {
+	started := time.Now()
+	ip, probeErr := recheckExitIP(ctx, cfg)
+	_ = diagnostics.New(s.profile).Record("info", "safety-probe", fmt.Sprintf("stage=route-exit elapsed_ms=%d error=%v ip=%s", time.Since(started).Milliseconds(), probeErr, ip))
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if probeErr == nil {
+		return "", nil
+	}
+	return diagnostics.Redact(usererror.Display("读取代理出口", probeErr, "").Error()), nil
 }
 
 // Show the first failure to the user. Recovery still needs to distinguish a
@@ -1084,6 +1101,14 @@ func (s *Server) finishSafetyCheck(client *cage.GateClient, owned cage.GateStatu
 
 func (s *Server) runSafetyCheck() error { return s.checkNetwork(false) }
 
+// inBackground starts an independent step of a check and returns a function
+// that waits for its result.
+func inBackground[T any](step func() (T, error)) func() (T, error) {
+	result := sync.OnceValues(step)
+	go func() { _, _ = result() }()
+	return result
+}
+
 func (s *Server) checkNetwork(repair bool) (returned error) {
 	defer func() {
 		s.mu.Lock()
@@ -1093,6 +1118,7 @@ func (s *Server) checkNetwork(repair bool) (returned error) {
 			s.safety.Error = ""
 		}
 	}()
+	s.setMessage("正在检查代理出口和环境隔离…")
 	if err := s.attach(); err != nil {
 		return err
 	}
@@ -1148,10 +1174,18 @@ func (s *Server) checkNetwork(repair bool) (returned error) {
 			saveReport()
 		}
 	}()
-	if err := s.warmColdRoute(ctx, client, previous, state); err != nil {
-		return err
-	}
+	// The warm-up stays on the host. The guest's boundary checks do not use the
+	// route, so they run meanwhile; every sample taken through it waits below.
+	checking := state
+	warmed := inBackground(func() (bool, error) { return s.warmColdRoute(ctx, client, previous, checking) })
+	defer func() {
+		cancel()
+		_, _ = warmed()
+	}()
 	if cfg.ExitPolicy.NeedsBinding() {
+		if _, err := warmed(); err != nil {
+			return err
+		}
 		s.setMessage("正在首次绑定此出口节点的 IP 或地区…")
 		s.mu.Lock()
 		options := locationOptions(s.preferences)
@@ -1340,6 +1374,26 @@ func (s *Server) checkNetwork(repair bool) (returned error) {
 		}
 	}
 	s.setMessage("正在通过固定检测通道检查代理与 DNS…")
+	reached, err := warmed()
+	if err != nil {
+		return err
+	}
+	if !reached {
+		evidence, err := s.unreachableRoute(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		if evidence != "" {
+			// The terminal, browser and host samples would each wait for the
+			// same node to time out. The other items stay unconfirmed.
+			set("proxy_transport", cage.CheckUnknown, evidence, "在网络与代理设置中确认节点已应用并能连接；再重新检测")
+			set("exit_consistency", cage.CheckUnknown, evidence, "选择非中国大陆出口，并核对静态 IP 或允许地区；静态 IP 和不限地区均须确认出口国家，已有基准不会随重检改变")
+			if err := report.Authorizes(state.RunID, cfg.Fingerprint(), time.Now()); err != nil {
+				return err
+			}
+			return errors.New("检测已取消，外网保持关闭")
+		}
+	}
 	network, err := s.terminalNetworkObservation(ctx, after, client.Status)
 	if err != nil {
 		return err
@@ -1364,6 +1418,9 @@ func (s *Server) checkNetwork(repair bool) (returned error) {
 		set("dns_transport", result, evidence, "检查 DNS 配置、代理连通性与环境组件")
 	}
 	s.setMessage("正在读取隔离浏览器的实际配置…")
+	// The host sample uses its own connection: neither the counters of the
+	// environment's network layer nor the failure drill below involve it.
+	hostExit := inBackground(func() (string, error) { return cage.ProbeExitIP(ctx, cfg) })
 	browser, browserErr := s.browserExitObservation(ctx, cfg)
 	_ = diagnostics.New(s.profile).Record("info", "safety-probe", fmt.Sprintf("stage=browser error=%v observation=%+v", browserErr, browser))
 	if browserErr == nil {
@@ -1382,8 +1439,13 @@ func (s *Server) checkNetwork(repair bool) (returned error) {
 		return err
 	}
 	owned = faultStart
-	fault, faultErr := s.guestObservation(ctx, map[string]any{"stage": "network"})
+	// Both must fail while the fault is set, and the counters read afterwards
+	// must show each of them, so they need not wait for one another.
+	faultTerminal := inBackground(func() (guestObservation, error) {
+		return s.guestObservation(ctx, map[string]any{"stage": "network"})
+	})
 	faultBrowser, faultBrowserErr := s.browserObservation(ctx, cfg, true)
+	fault, faultErr := faultTerminal()
 	faultEnd, err := client.Status(ctx)
 	_ = diagnostics.New(s.profile).Record("info", "safety-probe", fmt.Sprintf("stage=fault terminal_error=%v browser_error=%v status_error=%v terminal=%+v browser=%+v counters_before=%+v counters_after=%+v", faultErr, faultBrowserErr, err, fault, faultBrowser, faultStart.Counters, faultEnd.Counters))
 	if err != nil {
@@ -1400,7 +1462,7 @@ func (s *Server) checkNetwork(repair bool) (returned error) {
 	}
 	owned = normal
 	s.setMessage("正在核对静态 IP 或动态地区范围…")
-	hostIP, hostErr := cage.ProbeExitIP(ctx, cfg)
+	hostIP, hostErr := hostExit()
 	_ = diagnostics.New(s.profile).Record("info", "safety-probe", fmt.Sprintf("stage=host-exit error=%v ip=%s", hostErr, hostIP))
 	result, message := cage.CheckPassed, "终端、浏览器与宿主检测出口均未命中大陆网段，定位为非中国大陆且符合已保存的 IP 变化规则；此结论限于检测采样"
 	if missing := incompleteExitSamples(hostIP, hostErr, network.Egress, network.err, browser.Network, browserErr); missing != "" {

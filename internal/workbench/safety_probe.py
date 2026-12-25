@@ -1,5 +1,6 @@
 """Bounded guest probes. Output contains observations, never file contents."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import errno
 import ipaddress
 import json
@@ -257,9 +258,12 @@ except OSError: print('unknown')
         else:
             result["shared_file_status"] = "error"
 
-if args["stage"] in ("network", "terminal-egress"):
+if args["stage"] == "terminal-egress":
     result["egress"] = probe("/egress")
 if args["stage"] == "network":
-    result["dns"] = probe("/dns")
+    # Independent requests, each with its own counter in the network layer.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        egress, dns = pool.submit(probe, "/egress"), pool.submit(probe, "/dns")
+    result["egress"], result["dns"] = egress.result(), dns.result()
 
 print(json.dumps(result))

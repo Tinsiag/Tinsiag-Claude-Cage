@@ -43,7 +43,7 @@ func (a *HostAgent) waitForFinalRequirements(ctx context.Context, bootDeadline t
 }
 
 func (a *HostAgent) waitForRequirements(ctx context.Context, label string, requirements []requirement) error {
-	const retries = 200
+	const retries = int(10 * time.Minute / requirementInterval)
 	fn := a.waitForRequirement
 	if *a.instConfig.OS == limatype.WINDOWS {
 		fn = a.waitForWinRequirement
@@ -51,6 +51,10 @@ func (a *HostAgent) waitForRequirements(ctx context.Context, label string, requi
 
 	return checkRequirements(ctx, label, requirements, retries, fn)
 }
+
+// The guest is usually ready moments after a failed probe, and every wait here
+// adds to the time an environment needs to start.
+const requirementInterval = 500 * time.Millisecond
 
 // A zero attempt limit retries until the supplied context expires.
 func checkRequirements(ctx context.Context, label string, requirements []requirement, retries int, fn func(requirement) error) error {
@@ -79,7 +83,7 @@ func checkRequirements(ctx context.Context, label string, requirements []require
 			select {
 			case <-ctx.Done():
 				return fmt.Errorf("waiting for the %s requirement %#q: %w: %w", label, req.description, ctx.Err(), err)
-			case <-time.After(3 * time.Second):
+			case <-time.After(requirementInterval):
 			}
 		}
 	}

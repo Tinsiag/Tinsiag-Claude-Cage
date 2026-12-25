@@ -937,6 +937,10 @@ type LoadOptions struct {
 	Include func(Manifest) bool
 }
 
+// pluginsStartingAtOnce keeps a long list of plugins from starting that many
+// programs, and that many connections to the environment, in one moment.
+const pluginsStartingAtOnce = 5
+
 // LoadPlugins starts every plugin found in the subdirectories of dir that
 // supports this system. A plugin that fails to load, or offers a tool or prompt
 // name already taken, is left out and reported; the others still load. Not
@@ -953,10 +957,16 @@ func LoadPlugins(ctx context.Context, dir string, options LoadOptions) ([]*Exter
 		}
 		return nil, []error{err}
 	}
-	var loaded []*External
-	var failures []error
-	names := slices.Clone(taken)
-	promptNames := slices.Clone(takenPrompts)
+	// Starting a program takes a second or more, most of it waiting, so they
+	// start together. What is loaded, what is refused and which of two equal
+	// tool names is kept still follow the order of the directory.
+	type candidate struct {
+		plugin  *External
+		started error
+		failure error
+	}
+	var candidates []*candidate
+	refuse := func(err error) { candidates = append(candidates, &candidate{failure: err}) }
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -965,12 +975,12 @@ func LoadPlugins(ctx context.Context, dir string, options LoadOptions) ([]*Exter
 		manifest, err := LoadManifest(path)
 		if err != nil {
 			if !os.IsNotExist(err) {
-				failures = append(failures, fmt.Errorf("%s: %w", entry.Name(), err))
+				refuse(fmt.Errorf("%s: %w", entry.Name(), err))
 			}
 			continue
 		}
 		if manifest.Name != entry.Name() {
-			failures = append(failures, fmt.Errorf("%s: the directory must be named after the plugin, %s", entry.Name(), manifest.Name))
+			refuse(fmt.Errorf("%s: the directory must be named after the plugin, %s", entry.Name(), manifest.Name))
 			continue
 		}
 		if !manifest.Supported() || slices.Contains(off, manifest.Name) || manifest.Unavailable(version, true) == NeedsNewerApplication {
@@ -989,7 +999,33 @@ func LoadPlugins(ctx context.Context, dir string, options LoadOptions) ([]*Exter
 		} else if options.Env != nil {
 			plugin.Env = func(ctx context.Context) ([]string, error) { return options.Env(ctx, manifest) }
 		}
-		if err := plugin.Start(ctx); err != nil {
+		candidates = append(candidates, &candidate{plugin: plugin})
+	}
+	var starting sync.WaitGroup
+	slots := make(chan struct{}, pluginsStartingAtOnce)
+	for _, c := range candidates {
+		if c.plugin == nil {
+			continue
+		}
+		slots <- struct{}{}
+		starting.Go(func() {
+			defer func() { <-slots }()
+			c.started = c.plugin.Start(ctx)
+		})
+	}
+	starting.Wait()
+
+	var loaded []*External
+	var failures []error
+	names := slices.Clone(taken)
+	promptNames := slices.Clone(takenPrompts)
+	for _, c := range candidates {
+		if c.failure != nil {
+			failures = append(failures, c.failure)
+			continue
+		}
+		plugin, manifest := c.plugin, c.plugin.Manifest
+		if err := c.started; err != nil {
 			failures = append(failures, err)
 			// One that needs a project folder waits, not running, for the
 			// next project to be opened (see Restart).

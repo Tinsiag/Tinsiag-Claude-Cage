@@ -21,6 +21,7 @@ export function ClaudeDesktop({
   status,
   onProjectOpened,
   visible,
+  retainWhileHidden = false,
   remoteRef,
   focused = true,
   onStatus,
@@ -185,6 +186,7 @@ export function ClaudeDesktop({
             desktop
             focused={focused}
             visible={visible && !updating}
+            retainWhileHidden={retainWhileHidden && !updating}
             keyboard={status.keyboard}
             onStatus={onStatus}
             onFallback={onFallback}

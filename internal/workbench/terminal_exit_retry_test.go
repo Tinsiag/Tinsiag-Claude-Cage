@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -94,6 +97,49 @@ func TestTerminalRetryNeedsFreshEgressCountersAndRetainsDNS(t *testing.T) {
 				t.Fatalf("missing failure stage: %s", result.dnsFailureEvidence())
 			}
 		})
+	}
+}
+
+// The guest asks for the exit and the resolver at the same time, and reports
+// each answer under its own name.
+func TestTerminalNetworkStageAsksForBothAtOnce(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		if python, err = exec.LookPath("python"); err != nil {
+			t.Skip("python unavailable")
+		}
+	}
+	// Windows has a python3 that only opens the Microsoft Store.
+	if err := exec.Command(python, "-c", "").Run(); err != nil {
+		t.Skip("python does not run here")
+	}
+	var arrived sync.WaitGroup
+	arrived.Add(2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived.Done()
+		arrived.Wait() // neither answer is sent before both requests are here
+		if r.URL.Path == "/dns" {
+			w.WriteHeader(503)
+			_, _ = fmt.Fprint(w, `{"error":"dns_unavailable"}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"ip":"8.8.8.8"}`)
+	}))
+	defer server.Close()
+	// A command line on Windows is too short for the probe.
+	script := filepath.Join(t.TempDir(), "probe.py")
+	if err := os.WriteFile(script, []byte(strings.ReplaceAll(guestSafetyProbe, "http://198.18.0.254", server.URL)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	data, err := exec.CommandContext(ctx, python, script, base64.StdEncoding.EncodeToString([]byte(`{"stage":"network"}`))).Output()
+	if err != nil {
+		t.Fatal(err, string(data))
+	}
+	var result guestObservation
+	if err = json.Unmarshal(data, &result); err != nil || result.Egress.Status != 200 || result.Egress.IP != "8.8.8.8" || result.DNS.Status != 503 {
+		t.Fatalf("answers were lost or swapped: %s error=%v", data, err)
 	}
 }
 

@@ -4,6 +4,8 @@
 # lock. Retry only an actual holder, never a permission or download failure.
 cage_apt_get() {
   local status errors remaining archives='' options
+  # A start chooses the package sources in the background (cage.StartPrelude).
+  while [[ -n ${cage_debian_sources_done:-} && ! -e $cage_debian_sources_done ]] && kill -0 "$cage_debian_sources_job" 2>/dev/null; do sleep 0.1; done
   : "${cage_apt_deadline:=$((SECONDS + cage_apt_lock_wait))}"
   while :; do
     remaining=$((cage_apt_deadline - SECONDS))

@@ -23,7 +23,7 @@ def wait(config_path='/etc/workbench/browser-control.json', browser_url='http://
                     return
         except (OSError, ValueError, urllib.error.URLError):
             pass
-        time.sleep(1)
+        time.sleep(0.2)
     raise SystemExit('Cage browser did not become ready within %d seconds. Inspect the guest service logs and retry.' % timeout)
 
 

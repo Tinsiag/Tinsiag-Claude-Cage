@@ -104,7 +104,7 @@ func (current EndpointSource) Routes() *DiscoverableMux {
 	current.handle(mux, "POST /api/client/language", (*Endpoint).InterfaceLanguage)
 	current.handle(mux, "GET /api/client/notifications", (*Endpoint).NotificationPreferences)
 	current.handle(mux, "POST /api/client/notifications", (*Endpoint).NotificationPreferences)
-	current.handle(mux, "GET /api/client/approvals/events", (*Endpoint).HostApprovalEvents)
+	mux.HandleFunc("GET /api/client/approvals/events", EventSocket(func(w http.ResponseWriter, r *http.Request) { current().HostApprovalEvents(w, r) }))
 	current.handle(mux, "POST /api/client/approvals/{id}", (*Endpoint).HostApprovalRespond)
 	current.handle(mux, "GET /api/client/browser-extensions", (*Endpoint).LocalBrowserExtensions)
 	current.handle(mux, "POST /api/client/browser-extensions", (*Endpoint).LocalBrowserExtensions)

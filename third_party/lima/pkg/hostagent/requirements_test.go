@@ -112,7 +112,7 @@ exec sh -c "$program"
 func TestRequirementWaitStopsBetweenProbes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, userCancel := range []bool{false, true} {
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), requirementInterval/2)
 			calls := 0
 			err := checkRequirements(ctx, "final", []requirement{{description: "boot marker"}}, 0, func(requirement) error {
 				calls++

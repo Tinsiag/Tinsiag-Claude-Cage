@@ -45,6 +45,11 @@ func (m cliMessages) text(source string) string {
 	}
 	if label, detail, ok := strings.Cut(source, "："); ok {
 		switch label {
+		case errJobBusy.Error():
+			// The catalog has no names for the running operation.
+			if translated, ok := m[label]; ok {
+				return translated
+			}
 		case "项目目录无法访问", "无法验证项目目录的读写权限":
 			if format, ok := m[label+"：%s"]; ok {
 				return fmt.Sprintf(format, detail)

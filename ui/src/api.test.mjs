@@ -17,6 +17,7 @@ test("address input retains loopback inside guest and rejects active schemes", (
 });
 
 import { api, native, nativeAvailable } from "./api.js";
+import { getClientContext, setClientContext } from "./client-context.mjs";
 function nativeRuntime(t, fetcher, bridge) {
   const saved = {
     fetch: globalThis.fetch,
@@ -69,6 +70,23 @@ test("cancelling while reading a session catalog preserves the reason and sends 
   controller.abort();
   await assert.rejects(pending, error => error === controller.signal.reason);
   assert.deepEqual(paths, ["/api/cli/sessions"]);
+});
+test("a read that waited for its turn is not sent to another environment", async t => {
+  const context = getClientContext();
+  t.after(() => setClientContext(context));
+  setClientContext({ mode: "local", connection_id: "one" });
+  const paths = [], answers = [];
+  nativeRuntime(t, path => { paths.push(path); return new Promise(resolve => answers.push(resolve)); }, () => {});
+  const reads = ["/desktop-instances", "/proxy", "/claude-desktop", "/cli/sessions"].map(path => api(path).catch(error => error.code));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(paths.length, 3);
+  const click = api("/environment/tools", {}).catch(error => error.code);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(paths.at(-1), "/api/environment/tools", "a click waited for the reads");
+  setClientContext({ mode: "local", connection_id: "two" });
+  for (const answer of answers) answer(json({}));
+  assert.deepEqual(await Promise.all([...reads, click]), Array(5).fill("connection_changed"));
+  assert.equal(paths.length, 4);
 });
 test("Linux native calls survive WebKit's transient messageHandlers objects", async (t) => {
   const calls = [];
