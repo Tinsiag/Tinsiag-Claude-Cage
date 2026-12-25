@@ -154,6 +154,63 @@ func TestNotificationDispatchDeduplicatesAndStreamsSSE(t *testing.T) {
 	}
 }
 
+// The window that shows the pet takes both kinds of events from one stream.
+func TestNotificationStreamCarriesTheCompanion(t *testing.T) {
+	s := testServer(t)
+	ts := httptest.NewServer(http.HandlerFunc(s.notificationEvents))
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	open := func(query string) func() (string, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: desktopclient.TrustedViewProof(s.token)})
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		lines := bufio.NewScanner(resp.Body)
+		return func() (name, data string) {
+			t.Helper()
+			for lines.Scan() {
+				if after, ok := strings.CutPrefix(lines.Text(), "event: "); ok {
+					name = after
+				} else if after, ok := strings.CutPrefix(lines.Text(), "data: "); ok {
+					return name, after
+				}
+			}
+			t.Fatalf("the stream ended: %v", lines.Err())
+			return
+		}
+	}
+
+	plain := open("")
+	if s.companion.watched() {
+		t.Fatal("a window without the pet counts as one that shows it")
+	}
+	s.companion.publish(companionEvent{Kind: "activity", TerminalID: "t1", Activity: json.RawMessage(`{"busy":true}`)})
+	both := open("?companion=1")
+	for _, want := range []string{`"desktop-control"`, `"terminal_id":"t1"`} {
+		if name, data := both(); name != "companion" || !strings.Contains(data, want) {
+			t.Fatalf("the current state came as %s %s, want %s", name, data, want)
+		}
+	}
+	s.companion.publish(companionEvent{Kind: "activity", TerminalID: "t2", Activity: json.RawMessage(`{"busy":false}`)})
+	if name, data := both(); name != "companion" || !strings.Contains(data, `"terminal_id":"t2"`) {
+		t.Fatalf("got %s %s", name, data)
+	}
+	s.notifications.publish(notificationEvent{ID: "n1", Kind: "turn_completed", TerminalID: "t1"})
+	for _, next := range []func() (string, string){both, plain} {
+		if name, data := next(); name != "notification" || !strings.Contains(data, `"id":"n1"`) {
+			t.Fatalf("got %s %s", name, data)
+		}
+	}
+}
+
 func TestNotificationWatcherSharesChannelStateRoot(t *testing.T) {
 	source := cliEventsWatchSource()
 	var root string

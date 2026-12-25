@@ -70,3 +70,12 @@ func TestDiskSpaceBeforeVMDirectoryExists(t *testing.T) {
 	}
 	t.Logf("first-run space check: %d GiB available on target", got)
 }
+
+func TestSmallFilesOnly(t *testing.T) {
+	if SmallFilesOnly(t.TempDir()) || SmallFilesOnly(filepath.Join(t.TempDir(), "missing")) {
+		t.Fatal("the test volume is reported as FAT")
+	}
+	if volume := os.Getenv("CAGE_TEST_FAT32_VOLUME"); volume != "" && !SmallFilesOnly(volume) {
+		t.Fatal("FAT32 was not recognized")
+	}
+}

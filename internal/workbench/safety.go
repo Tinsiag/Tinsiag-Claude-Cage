@@ -1442,7 +1442,7 @@ func isMaintenanceInstallJob(kind string) bool {
 // failure drill. Lost supervision eventually closes existing guest connections.
 func (s *Server) networkMonitorBlockedLocked() bool {
 	job := s.jobs.snapshot()
-	return s.closing || s.networkPaused || (job.Running && !isMaintenanceInstallJob(job.Kind))
+	return s.closing || s.networkPaused || (job.Running && !isMaintenanceInstallJob(job.Kind) && !s.packages.online)
 }
 
 // keepNetworkAliveDuringInstall periodically renews the egress lease while a

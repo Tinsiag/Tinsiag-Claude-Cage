@@ -20,6 +20,8 @@ const JOB_NAMES = new Set([
   "关闭 Claude Desktop",
   "重置环境与换机",
   "恢复旧环境",
+  "导出环境",
+  "导入环境",
   "本次操作",
 ]);
 
@@ -41,6 +43,14 @@ const deviceValueMessages = [
 ];
 
 const memorySnapshot = "本次瞬时采样：可用物理内存 {0}，系统提交余量（提交上限减已提交量）{1}";
+
+// Messages of an environment export or import that name a value.
+const packageMessages = [
+  [/^导出包约 ([\d.]+) GiB，所选磁盘只有 (\d+) GiB 可用空间$/, "导出包约 {0} GiB，所选磁盘只有 {1} GiB 可用空间"],
+  [/^导入需要约 (\d+) GiB 可用空间，环境存储所在磁盘只有 (\d+) GiB$/, "导入需要约 {0} GiB 可用空间，环境存储所在磁盘只有 {1} GiB"],
+  [/^导出包由 Cage (\S+) 创建，本机是 (\S+)，请先更新本机的 Cage$/, "导出包由 Cage {0} 创建，本机是 {1}，请先更新本机的 Cage"],
+  [/^导出包来自 (\S+) 处理器的电脑，不能在本机的 (\S+) 处理器上使用$/, "导出包来自 {0} 处理器的电脑，不能在本机的 {1} 处理器上使用"],
+];
 
 // Codes of the browser's SSH connection failures (internal/workbench/
 // browser_ssh.go). Each is translated once as a whole message, whatever
@@ -157,6 +167,30 @@ export const backendMessageKeys = [
   "内置核心未就绪；不会直连回退",
   // Device diagnostics.
   ...deviceValueMessages.map(([, key]) => key),
+  // Environment export and import
+  "导出环境",
+  "导入环境",
+  "正在写入导出包",
+  "正在校验导出包",
+  "正在解包并校验",
+  "正在切换环境…",
+  "新环境未能启动，正在换回原来的环境…",
+  "新环境未能启动，已换回原来的环境：{0}",
+  "这不是 Cage 导出包，请选择 .cagepkg 文件",
+  "这个导出包由更新版本的 Cage 创建，请先更新本机的 Cage",
+  "导出包密码不正确，或文件已损坏",
+  "导出包已损坏或不完整，请重新复制文件，或在原电脑重新导出",
+  "请填写导出包的完整路径",
+  "找不到这个导出包，请检查文件位置",
+  "该文件已存在，请换一个文件名",
+  "保存位置不存在，请先选择一个已有的文件夹",
+  "请把导出包保存到 Cage 数据目录以外的位置",
+  "所选磁盘是 FAT32 格式，存不下超过 4 GB 的文件，请换一个磁盘",
+  "这台电脑上还没有可以导出的 Linux 环境",
+  "请先在本机的「设置 → 账户」设置密码，再导出或导入环境",
+  "Cage 账户密码不正确",
+  "密码不正确。旧环境使用导入前的 Cage 账户密码",
+  ...packageMessages.map(([, key]) => key),
   "浏览器观测",
   "浏览器 UA 与 Client Hints",
   "WebGL 渲染正确性",
@@ -518,6 +552,10 @@ export function localizeBackendMessage(message, localize = translate) {
     const match = trimmed.match(pattern);
     if (match) return translateTemplate(localize, key, match[1]) ?? trimmed;
   }
+  for (const [pattern, key] of packageMessages) {
+    const match = trimmed.match(pattern);
+    if (match) return translateTemplate(localize, key, match[1], match[2]) ?? trimmed;
+  }
   for (const [prefix, key] of deviceValueMessages) {
     if (trimmed.startsWith(prefix)) return translateTemplate(localize, key, trimmed.slice(prefix.length)) ?? trimmed;
   }
@@ -652,6 +690,12 @@ export function localizeBackendMessage(message, localize = translate) {
   }
   if ((m = trimmed.match(/^设置已保存，([\s\S]+)$/))) {
     return translateTemplate(localize, "设置已保存，{0}", localizeBackendMessage(m[1], localize)) ?? trimmed;
+  }
+  if ((m = trimmed.match(/^(.+) · ([\d.]+ \/ [\d.]+ GiB)$/))) {
+    return `${localizeBackendMessage(m[1], localize)} · ${m[2]}`;
+  }
+  if ((m = trimmed.match(/^新环境未能启动，已换回原来的环境：([\s\S]+)$/))) {
+    return translateTemplate(localize, "新环境未能启动，已换回原来的环境：{0}", localizeBackendMessage(m[1], localize)) ?? trimmed;
   }
   if ((m = trimmed.match(/^程序提前结束（退出码 (-?\d+)），未返回可识别的原因$/))) {
     return translateTemplate(localize, "程序提前结束（退出码 {0}），未返回可识别的原因", m[1]) ?? trimmed;

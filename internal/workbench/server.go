@@ -159,6 +159,7 @@ type Server struct {
 	closeOnce               sync.Once
 	closeErr                error
 	deviceReset             deviceResetHooks
+	packages                environmentPackages
 	abandonedVMState        func(context.Context, string) (bool, error)
 	controlPublished        bool
 
@@ -209,7 +210,11 @@ func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 	defer s.clientState.UIApprovals.Close()
 	defer s.remote.Close()
 	if workload {
-		if err = cage.RecoverStorage(context.Background(), profile, nil); err != nil {
+		err = cage.RecoverStorage(context.Background(), profile, nil)
+		if err == nil {
+			_, err = s.recoverSwitch()
+		}
+		if err != nil {
 			s.failStorageRecovery(err)
 		}
 		s.instanceID, err = ensureRemoteInstance(profile)
@@ -220,6 +225,7 @@ func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 		if err != nil {
 			return err
 		}
+		s.recallImport()
 		defer s.account.lock()
 		defer func() { returned = errors.Join(returned, s.closeService()) }()
 		if b, e := os.ReadFile(filepath.Join(profile, "workbench.json")); e == nil {
@@ -362,6 +368,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/environment/guest-profile/preview", s.guestProfileOptions)
 	s.registerCacheMaintenance(mux)
 	s.registerDeviceReset(mux)
+	s.registerEnvironmentPackage(mux)
 	mux.HandleFunc("GET /api/environment/guest-systems", s.guestInstallation)
 	mux.HandleFunc("DELETE /api/environment/guest-systems", s.guestInstallation)
 	mux.HandleFunc("GET /api/environment/storage", s.environmentStorage)

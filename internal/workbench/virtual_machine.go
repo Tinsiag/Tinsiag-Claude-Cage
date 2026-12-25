@@ -6,9 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/envpackage"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
@@ -27,6 +30,11 @@ func (s *Server) withEnvironmentLima(fn func(*vm.Lima) error) error {
 	if err != nil {
 		return err
 	}
+	return s.withLimaAt(location, fn)
+}
+
+// withLimaAt is withEnvironmentLima for a caller that holds the storage lock.
+func (s *Server) withLimaAt(location cage.StorageLocation, fn func(*vm.Lima) error) error {
 	home, err := cage.ProfileLimaHome(s.profile, location.Custom)
 	if err != nil {
 		return err
@@ -36,6 +44,52 @@ func (s *Server) withEnvironmentLima(fn func(*vm.Lima) error) error {
 		state = filepath.Dir(home)
 	}
 	return vm.WithLimaAt(home, state, location.Custom, fn)
+}
+
+func nativePlatform() (arch, vmType string) { return vm.NativePlatform() }
+
+// exportedVM describes the VM for a package. To package it, the caller holds
+// the storage lock, which takes a stopped VM.
+func (s *Server) exportedVM(ctx context.Context, location cage.StorageLocation) (header envpackage.Header, files []envpackage.File, err error) {
+	var p vm.Portable
+	err = s.withLimaAt(location, func(l *vm.Lima) error {
+		p, err = l.Export(ctx, cage.InstanceName(s.profile, s.environmentDir()))
+		return err
+	})
+	if err != nil {
+		return header, nil, err
+	}
+	usage, err := cage.DiskImageUsage(p.Dir)
+	if err != nil {
+		return header, nil, err
+	}
+	files = append(files, envpackage.File{Name: "vm/lima.yaml", Data: p.Config})
+	for _, name := range packagedVM {
+		if name == "lima.yaml" || name == "disk" {
+			continue
+		}
+		data, err := readPackaged(filepath.Join(p.Dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return header, nil, err
+		}
+		files = append(files, envpackage.File{Name: "vm/" + name, Data: data})
+	}
+	header = envpackage.Header{GOOS: runtime.GOOS, DiskFormat: p.DiskFormat, DiskBytes: p.DiskBytes, RequiredBytes: usage.HostAllocatedBytes}
+	header.Arch, header.VMType = vm.NativePlatform()
+	return header, append(files, envpackage.File{Name: "vm/disk", Path: p.Disk}), nil
+}
+
+// prepareImportedVM makes the VM unpacked into dir safe to start here, and
+// returns the capacity of its disk.
+func (s *Server) prepareImportedVM(ctx context.Context, dir string) (diskBytes int64, err error) {
+	err = s.withEnvironmentLima(func(l *vm.Lima) error {
+		diskBytes, err = l.PrepareImported(ctx, dir)
+		return err
+	})
+	return diskBytes, err
 }
 
 func (s *Server) hookCurrentLima(ctx context.Context, name string) (vm.IdentityInfo, error) {

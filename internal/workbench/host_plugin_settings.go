@@ -79,63 +79,89 @@ func (a *localAccount) withPluginSecrets(mutate bool, fn func(map[string]map[str
 	if len(a.key) != 32 {
 		return errPluginSecretsLocked
 	}
-	mac := hmac.New(sha256.New, a.key)
+	path := filepath.Join(filepath.Dir(a.path), pluginSecretsFile)
+	secrets, err := openPluginSecrets(path, a.key)
+	if err != nil {
+		return err
+	}
+	if err = fn(secrets); err != nil || !mutate {
+		return err
+	}
+	sealed, err := sealPluginSecrets(secrets, a.key)
+	if err != nil {
+		return err
+	}
+	if err = writePrivate(path, sealed); err != nil {
+		return errors.New("插件密钥未能保存，请检查磁盘空间与权限")
+	}
+	return nil
+}
+
+func pluginSecretsAEAD(account []byte) (cipher.AEAD, error) {
+	mac := hmac.New(sha256.New, account)
 	mac.Write([]byte(pluginSecretsDomain))
 	key := mac.Sum(nil)
 	defer clear(key)
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	aead, err := cipher.NewGCM(block)
+	return cipher.NewGCM(block)
+}
+
+// openPluginSecrets reads the secrets sealed under the account's data key.
+func openPluginSecrets(path string, account []byte) (map[string]map[string]string, error) {
+	aead, err := pluginSecretsAEAD(account)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	path := filepath.Join(filepath.Dir(a.path), pluginSecretsFile)
 	secrets := map[string]map[string]string{}
 	raw, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return errors.New("无法读取插件密钥")
+	if os.IsNotExist(err) {
+		return secrets, nil
 	}
-	if err == nil {
-		if host.CheckPrivateFile(path) != nil {
-			return errors.New("插件密钥文件权限不安全")
-		}
-		var sealed vaultEnvelope
-		if len(raw) > pluginSecretsLimit*2 || json.Unmarshal(raw, &sealed) != nil || sealed.Version != 1 || len(sealed.Nonce) != aead.NonceSize() {
-			return errors.New("插件密钥文件损坏；现有文件未修改")
-		}
-		plain, err := aead.Open(nil, sealed.Nonce, sealed.Data, []byte(pluginSecretsDomain))
-		if err != nil {
-			return errors.New("插件密钥无法解密；现有文件未修改")
-		}
-		defer clear(plain)
-		if len(plain) > pluginSecretsLimit || json.Unmarshal(plain, &secrets) != nil {
-			return errors.New("插件密钥内容无效；现有文件未修改")
-		}
-		if secrets == nil {
-			secrets = map[string]map[string]string{}
-		}
+	if err != nil {
+		return nil, errors.New("无法读取插件密钥")
 	}
-	if err = fn(secrets); err != nil || !mutate {
-		return err
+	if host.CheckPrivateFile(path) != nil {
+		return nil, errors.New("插件密钥文件权限不安全")
+	}
+	var sealed vaultEnvelope
+	if len(raw) > pluginSecretsLimit*2 || json.Unmarshal(raw, &sealed) != nil || sealed.Version != 1 || len(sealed.Nonce) != aead.NonceSize() {
+		return nil, errors.New("插件密钥文件损坏；现有文件未修改")
+	}
+	plain, err := aead.Open(nil, sealed.Nonce, sealed.Data, []byte(pluginSecretsDomain))
+	if err != nil {
+		return nil, errors.New("插件密钥无法解密；现有文件未修改")
+	}
+	defer clear(plain)
+	if len(plain) > pluginSecretsLimit || json.Unmarshal(plain, &secrets) != nil {
+		return nil, errors.New("插件密钥内容无效；现有文件未修改")
+	}
+	if secrets == nil {
+		secrets = map[string]map[string]string{}
+	}
+	return secrets, nil
+}
+
+func sealPluginSecrets(secrets map[string]map[string]string, account []byte) (vaultEnvelope, error) {
+	aead, err := pluginSecretsAEAD(account)
+	if err != nil {
+		return vaultEnvelope{}, err
 	}
 	plain, err := json.Marshal(secrets)
 	if err != nil {
-		return err
+		return vaultEnvelope{}, err
 	}
 	defer clear(plain)
 	if len(plain) > pluginSecretsLimit {
-		return errors.New("插件密钥过多，请删除不再使用的密钥")
+		return vaultEnvelope{}, errors.New("插件密钥过多，请删除不再使用的密钥")
 	}
 	nonce := make([]byte, aead.NonceSize())
 	if _, err = rand.Read(nonce); err != nil {
-		return err
+		return vaultEnvelope{}, err
 	}
-	if err = writePrivate(path, vaultEnvelope{1, nonce, aead.Seal(nil, nonce, plain, []byte(pluginSecretsDomain))}); err != nil {
-		return errors.New("插件密钥未能保存，请检查磁盘空间与权限")
-	}
-	return nil
+	return vaultEnvelope{1, nonce, aead.Seal(nil, nonce, plain, []byte(pluginSecretsDomain))}, nil
 }
 
 func pluginSettingsOf(manifest hostbridge.Manifest) []hostbridge.Setting {

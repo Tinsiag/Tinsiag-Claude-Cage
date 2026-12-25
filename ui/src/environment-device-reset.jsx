@@ -5,6 +5,8 @@ import { InlineSelect } from "./inline-select";
 import { SafetyMessage } from "./safety-message";
 import { activeInterfaceLanguage, translate, useTranslation } from "./interface-language.mjs";
 import { useMaintenanceJob } from "./use-maintenance-job";
+import { RestoreEnvironment } from "./environment-package";
+import { formatBytes } from "./environment-package-state.mjs";
 import "./environment-device-reset.css";
 
 const customTextFields = [
@@ -19,13 +21,6 @@ const customDimensions = [
   ["display", "Linux 虚拟显示"],
   ["browser", "浏览器初始窗口"],
 ];
-
-function formatBytes(bytes) {
-  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
-}
 
 export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
   const tr = useTranslation();
@@ -42,6 +37,7 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
   const [itemsInitialized, setItemsInitialized] = useState(false);
   const [irreversible, setIrreversible] = useState(false);
   const [customProfile, setCustomProfile] = useState({});
+  const [replaced, setReplaced] = useState(null);
   const wasJobRunning = useRef(false);
   const pendingLoad = useRef(null);
   useEffect(() => () => pendingLoad.current?.abort(), []);
@@ -610,13 +606,13 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
               {(info.archives || []).map((archive) => (
                 <div className="setting-summary-row" key={archive.id}>
                   <span>
-                    {new Date(archive.created_at * 1000).toLocaleString(activeInterfaceLanguage())} · {archive.previous_hostname || archive.id} ·{" "}
+                    {new Date(archive.created_at * 1000).toLocaleString(activeInterfaceLanguage())} · {archive.kind === "import" ? tr("导入前的环境") : archive.previous_hostname || archive.id} ·{" "}
                     {archive.state === "deleting" ? tr("删除未完成") : formatBytes(archive.bytes)}
                   </span>
                   <span className="device-reset-archive-actions">
                     <button
                       disabled={busy || storageRecovery || archive.state === "deleting"}
-                      onClick={() => restoreRecord("archive", archive.id, archive.previous_hostname || archive.id)}
+                      onClick={() => archive.kind === "import" ? setReplaced(archive) : restoreRecord("archive", archive.id, archive.previous_hostname || archive.id)}
                     >
                       {tr("回滚到此旧机")}
                     </button>
@@ -655,6 +651,7 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
         </p>
       )}
       {(error || maintenance.readError) && <p role="alert" className="error-message"><SafetyMessage message={error || maintenance.readError} /></p>}
+      {replaced && <RestoreEnvironment archive={replaced} onClose={() => setReplaced(null)} onStarted={job => { setReplaced(null); maintenance.accept(job); }} />}
     </section>
   );
 }

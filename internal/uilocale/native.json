@@ -92,7 +92,10 @@
     "显示桌宠": "顯示桌寵",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "還沒有桌寵，請先匯入 Codex 格式的桌寵資料夾",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "選擇含有 pet.json 和精靈圖的 Codex 桌寵資料夾（例如 ~/.codex/pets 下的某個桌寵）",
-    "未选择桌宠": "未選擇桌寵"
+    "未选择桌宠": "未選擇桌寵",
+    "导出环境": "匯出環境",
+    "选择导出包": "選擇匯出包",
+    "Cage 导出包 (*.cagepkg)": "Cage 匯出包 (*.cagepkg)"
   },
   "ru": {
     "Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。": "Cage уже запущен, но его окно сейчас не удаётся открыть. Откройте Cage через панель задач.",
@@ -187,7 +190,10 @@
     "显示桌宠": "Показывать питомца",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "Питомца пока нет. Сначала импортируйте папку питомца Codex.",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "Выберите папку питомца Codex с pet.json и спрайт-листом (например, в ~/.codex/pets)",
-    "未选择桌宠": "Питомец не выбран"
+    "未选择桌宠": "Питомец не выбран",
+    "导出环境": "Экспорт среды",
+    "选择导出包": "Выбрать пакет экспорта",
+    "Cage 导出包 (*.cagepkg)": "Пакет экспорта Cage (*.cagepkg)"
   },
   "ar": {
     "Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。": "Cage قيد التشغيل بالفعل، لكن تعذّر إظهار نافذته حاليًا. يرجى فتح Cage من شريط المهام.",
@@ -282,7 +288,10 @@
     "显示桌宠": "إظهار حيوان سطح المكتب الأليف",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "لا يوجد حيوان أليف بعد. استورد أولاً مجلد حيوان Codex الأليف.",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "اختر مجلد حيوان Codex الأليف الذي يحتوي على pet.json وورقة الرسوم (مثل مجلد ضمن ~/.codex/pets)",
-    "未选择桌宠": "لم يتم اختيار حيوان أليف"
+    "未选择桌宠": "لم يتم اختيار حيوان أليف",
+    "导出环境": "تصدير البيئة",
+    "选择导出包": "اختيار حزمة التصدير",
+    "Cage 导出包 (*.cagepkg)": "حزمة تصدير Cage (*.cagepkg)"
   },
   "fa": {
     "Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。": "Cage در حال اجراست، اما فعلاً نمی‌توان پنجره آن را نمایش داد. لطفاً Cage را از نوار وظیفه باز کنید.",
@@ -377,7 +386,10 @@
     "显示桌宠": "نمایش حیوان خانگی دسکتاپ",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "هنوز حیوان خانگی ندارید. ابتدا پوشه حیوان خانگی Codex را وارد کنید.",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "پوشه حیوان خانگی Codex دارای pet.json و برگه تصاویر را انتخاب کنید (مثلاً یکی در ~/.codex/pets)",
-    "未选择桌宠": "حیوان خانگی انتخاب نشد"
+    "未选择桌宠": "حیوان خانگی انتخاب نشد",
+    "导出环境": "صادر کردن محیط",
+    "选择导出包": "انتخاب بستهٔ خروجی",
+    "Cage 导出包 (*.cagepkg)": "بستهٔ خروجی Cage (*.cagepkg)"
   },
   "ko": {
     "Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。": "Cage가 이미 실행 중이지만 지금은 창을 표시할 수 없습니다. 작업 표시줄에서 Cage를 여세요.",
@@ -472,7 +484,10 @@
     "显示桌宠": "데스크톱 펫 표시",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "아직 펫이 없습니다. 먼저 Codex 펫 폴더를 가져오세요.",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "pet.json과 스프라이트 시트가 있는 Codex 펫 폴더를 선택하세요(예: ~/.codex/pets 아래의 폴더)",
-    "未选择桌宠": "펫을 선택하지 않았습니다"
+    "未选择桌宠": "펫을 선택하지 않았습니다",
+    "导出环境": "환경 내보내기",
+    "选择导出包": "내보내기 패키지 선택",
+    "Cage 导出包 (*.cagepkg)": "Cage 내보내기 패키지 (*.cagepkg)"
   },
   "es": {
     "Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。": "Cage ya se está ejecutando, pero su ventana no se puede mostrar en este momento. Abra Cage desde la barra de tareas.",
@@ -567,7 +582,10 @@
     "显示桌宠": "Mostrar mascota de escritorio",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "Aún no hay mascota. Importa primero una carpeta de mascota de Codex.",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "Elige una carpeta de mascota de Codex con pet.json y su hoja de sprites (por ejemplo, una dentro de ~/.codex/pets)",
-    "未选择桌宠": "No se eligió ninguna mascota"
+    "未选择桌宠": "No se eligió ninguna mascota",
+    "导出环境": "Exportar entorno",
+    "选择导出包": "Seleccionar paquete de exportación",
+    "Cage 导出包 (*.cagepkg)": "Paquete de exportación de Cage (*.cagepkg)"
   },
   "my": {
     "Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。": "Cage လည်ပတ်နေပြီဖြစ်သော်လည်း ဝင်းဒိုးကို ယခု ပြန်ခေါ်၍ မရသေးပါ။ Taskbar မှ Cage ကို ဖွင့်ပါ။",
@@ -662,7 +680,10 @@
     "显示桌宠": "ဒက်စ်တော့ အိမ်မွေးတိရစ္ဆာန်ကို ပြပါ",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "အိမ်မွေးတိရစ္ဆာန် မရှိသေးပါ။ Codex အိမ်မွေးတိရစ္ဆာန် ဖိုင်တွဲကို ဦးစွာ တင်သွင်းပါ။",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "pet.json နှင့် sprite sheet ပါသော Codex အိမ်မွေးတိရစ္ဆာန် ဖိုင်တွဲကို ရွေးပါ (ဥပမာ ~/.codex/pets အောက်ရှိ တစ်ခု)",
-    "未选择桌宠": "အိမ်မွေးတိရစ္ဆာန် မရွေးရသေးပါ"
+    "未选择桌宠": "အိမ်မွေးတိရစ္ဆာန် မရွေးရသေးပါ",
+    "导出环境": "ပတ်ဝန်းကျင်ကို ထုတ်ယူရန်",
+    "选择导出包": "ထုတ်ယူမှုအထုပ်ကို ရွေးပါ",
+    "Cage 导出包 (*.cagepkg)": "Cage ထုတ်ယူမှုအထုပ် (*.cagepkg)"
   },
   "be": {
     "Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。": "Cage ужо запушчана, але яе акно зараз не ўдаецца адкрыць. Адкрыйце Cage праз панэль задач.",
@@ -757,7 +778,10 @@
     "显示桌宠": "Паказваць гадаванца на стале",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "Гадаванца пакуль няма. Спачатку імпартуйце папку гадаванца Codex.",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "Выберыце папку гадаванца Codex з pet.json і спрайтамі (напрыклад, у ~/.codex/pets)",
-    "未选择桌宠": "Гадаванец не выбраны"
+    "未选择桌宠": "Гадаванец не выбраны",
+    "导出环境": "Экспарт асяроддзя",
+    "选择导出包": "Выбраць пакет экспарту",
+    "Cage 导出包 (*.cagepkg)": "Пакет экспарту Cage (*.cagepkg)"
   },
   "ps": {
     "Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。": "Cage دمخه روان دی، خو کړکۍ یې اوس مهال نه شي راښکاره کېدای. مهرباني وکړئ Cage د ټاسک بار څخه پرانیزئ.",
@@ -852,7 +876,10 @@
     "显示桌宠": "د ډیسکټاپ کورنی ژوی ښکاره کړئ",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "تر اوسه کورنی ژوی نشته. لومړی د Codex کورني ژوي فولډر وارد کړئ.",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "د Codex د کورني ژوي هغه فولډر وټاکئ چې pet.json او د انځورونو پاڼه لري (لکه په ~/.codex/pets کې یو)",
-    "未选择桌宠": "کورنی ژوی ونه ټاکل شو"
+    "未选择桌宠": "کورنی ژوی ونه ټاکل شو",
+    "导出环境": "چاپیریال صادر کړئ",
+    "选择导出包": "د صادرولو کڅوړه وټاکئ",
+    "Cage 导出包 (*.cagepkg)": "د Cage د صادرولو کڅوړه (*.cagepkg)"
   },
   "prs": {
     "Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。": "Cage از قبل در حال اجرا است، اما فعلاً پنجرهٔ آن نمایش داده نمی‌شود. لطفاً Cage را از نوار وظیفه باز کنید.",
@@ -947,7 +974,10 @@
     "显示桌宠": "نمایش حیوان خانگی دسکتاپ",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "هنوز حیوان خانگی ندارید. نخست پوشه حیوان خانگی Codex را وارد کنید.",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "پوشه حیوان خانگی Codex دارای pet.json و برگه تصاویر را انتخاب کنید (مثلاً یکی در ~/.codex/pets)",
-    "未选择桌宠": "حیوان خانگی انتخاب نشد"
+    "未选择桌宠": "حیوان خانگی انتخاب نشد",
+    "导出环境": "صادر کردن محیط",
+    "选择导出包": "انتخاب بستهٔ خروجی",
+    "Cage 导出包 (*.cagepkg)": "بستهٔ خروجی Cage (*.cagepkg)"
   },
   "am": {
     "Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。": "Cage አስቀድሞ እየሠራ ነው፤ ነገር ግን መስኮቱን ለጊዜው ማምጣት አልተቻለም። እባክዎ Cageን ከተግባር አሞሌው ይክፈቱ።",
@@ -1042,7 +1072,10 @@
     "显示桌宠": "የዴስክቶፕ የቤት እንስሳን አሳይ",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "እስካሁን የቤት እንስሳ የለም። መጀመሪያ የCodex የቤት እንስሳ አቃፊ ያስመጡ።",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "pet.json እና የምስል ሉህ ያለው የCodex የቤት እንስሳ አቃፊ ይምረጡ (ለምሳሌ በ~/.codex/pets ስር ያለ)",
-    "未选择桌宠": "የቤት እንስሳ አልተመረጠም"
+    "未选择桌宠": "የቤት እንስሳ አልተመረጠም",
+    "导出环境": "አካባቢን ወደ ውጪ ላክ",
+    "选择导出包": "የኤክስፖርት ጥቅል ይምረጡ",
+    "Cage 导出包 (*.cagepkg)": "የ Cage ኤክስፖርት ጥቅል (*.cagepkg)"
   },
   "so": {
     "Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。": "Cage hore ayuu u socdaa, laakiin daaqadda hadda lama soo saari karo. Fadlan Cage ka fur barta hawlaha (taskbar).",
@@ -1137,7 +1170,10 @@
     "显示桌宠": "Muuji xayawaanka desktop-ka",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "Weli xayawaan ma jiro. Marka hore soo deji gal xayawaanka Codex.",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "Dooro gal xayawaanka Codex oo leh pet.json iyo xaashida sawirrada (tusaale mid ku jira ~/.codex/pets)",
-    "未选择桌宠": "Xayawaan lama dooran"
+    "未选择桌宠": "Xayawaan lama dooran",
+    "导出环境": "Dhoofi deegaanka",
+    "选择导出包": "Dooro xirmada dhoofinta",
+    "Cage 导出包 (*.cagepkg)": "Xirmada dhoofinta Cage (*.cagepkg)"
   },
   "ti": {
     "Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。": "Cage ድሮ ይሰርሕ ኣሎ፡ ግን መስኮቱ ንግዚኡ ክቐርብ ኣይከኣለን። በጃኹም Cage ካብ ባር ዕማማት (taskbar) ክፈቱ።",
@@ -1232,7 +1268,10 @@
     "显示桌宠": "ናይ ዴስክቶፕ ዘቤታዊ እንስሳ ኣርኢ",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "ክሳብ ሕጂ ዘቤታዊ እንስሳ የለን። መጀመርታ ናይ Codex ዘቤታዊ እንስሳ ፎልደር ኣእትዉ።",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "pet.json ን ሉሕ ስእልታትን ዘለዎ ናይ Codex ዘቤታዊ እንስሳ ፎልደር ምረጹ (ንኣብነት ኣብ ~/.codex/pets ዘሎ)",
-    "未选择桌宠": "ዘቤታዊ እንስሳ ኣይተመርጸን"
+    "未选择桌宠": "ዘቤታዊ እንስሳ ኣይተመርጸን",
+    "导出环境": "ከባቢ ኣውጽእ",
+    "选择导出包": "ጥቕሊል ኤክስፖርት ምረጽ",
+    "Cage 导出包 (*.cagepkg)": "ጥቕሊል ኤክስፖርት Cage (*.cagepkg)"
   },
   "fr": {
     "Cage 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage。": "Cage est déjà en cours d'exécution, mais sa fenêtre ne peut pas être affichée pour le moment. Ouvrez Cage depuis la barre des tâches.",
@@ -1327,6 +1366,9 @@
     "显示桌宠": "Afficher le compagnon de bureau",
     "还没有桌宠，请先导入 Codex 格式的桌宠文件夹": "Aucun compagnon pour l'instant. Importez d'abord un dossier de compagnon Codex.",
     "选择含有 pet.json 和精灵图的 Codex 桌宠文件夹（例如 ~/.codex/pets 下的某个桌宠）": "Choisissez un dossier de compagnon Codex contenant pet.json et sa planche de sprites (par exemple dans ~/.codex/pets)",
-    "未选择桌宠": "Aucun compagnon choisi"
+    "未选择桌宠": "Aucun compagnon choisi",
+    "导出环境": "Exporter l'environnement",
+    "选择导出包": "Sélectionner un paquet d'exportation",
+    "Cage 导出包 (*.cagepkg)": "Paquet d'exportation Cage (*.cagepkg)"
   }
 }

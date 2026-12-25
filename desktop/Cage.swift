@@ -844,6 +844,21 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             panel.message = CageLanguage.text(storage ? "请选择用于保存镜像和虚拟磁盘的空文件夹。" : "仅此文件夹会与 Cage 共享。请选择具体项目。")
             nativeFilePanelOpen = true
             panel.beginSheetModal(for:window) { response in self.nativeFilePanelOpen = false; replyHandler(response == .OK ? panel.url?.path : "",nil) }
+        case "choosePackage":
+            guard !nativeFilePanelOpen else { replyHandler(nil, "请先完成当前文件窗口"); return }
+            let save = (body["mode"] as? String) == "save"
+            let panel: NSSavePanel = save ? NSSavePanel() : NSOpenPanel()
+            panel.message = CageLanguage.text(save ? "导出环境" : "选择导出包")
+            if let package = UTType(filenameExtension: "cagepkg") { panel.allowedContentTypes = [package] }
+            if save {
+                panel.canCreateDirectories = true
+                panel.nameFieldStringValue = ((body["name"] as? String ?? "Cage.cagepkg") as NSString).lastPathComponent
+            }
+            nativeFilePanelOpen = true
+            panel.beginSheetModal(for: window) { response in
+                self.nativeFilePanelOpen = false
+                replyHandler(response == .OK ? panel.url?.path : "", nil)
+            }
         case "notificationStatus":
             queryNotificationStatus { status in replyHandler(status, nil) }
         case "requestNotificationPermission":

@@ -263,6 +263,7 @@ func TestResetBrokenStorageForRebuildDetachesLinkAndPreservesExistingData(t *tes
 	writeStorageFixture(t, keptFile, []byte("surviving-user-data"))
 	writeStorageFixture(t, filepath.Join(profile, storagepath.LocationFile), []byte(`{"directory":"`+filepath.ToSlash(externalDir)+`","id":"0123456789abcdef0123456789abcdef"}`))
 	writeStorageFixture(t, filepath.Join(profile, storagepath.PendingFile), []byte(`{"Next":{"Directory":"`+filepath.ToSlash(externalDir)+`","ID":"0123456789abcdef0123456789abcdef"},"Runtime":"windows-hyperv"}`))
+	writeStorageFixture(t, filepath.Join(profile, ReplacementFile), []byte(`{}`))
 	if err := linkStorage(storagepath.Anchor(profile), externalState); err != nil {
 		t.Fatal(err)
 	}
@@ -304,10 +305,34 @@ func TestResetBrokenStorageForRebuildDetachesLinkAndPreservesExistingData(t *tes
 	if err != nil || len(archives) != 1 {
 		t.Fatalf("expected 1 recovery archive, got %v (%v)", archives, err)
 	}
-	for _, name := range []string{storagepath.LocationFile, storagepath.PendingFile} {
+	for _, name := range []string{storagepath.LocationFile, storagepath.PendingFile, ReplacementFile} {
 		if _, err := os.Stat(filepath.Join(archives[0], name)); err != nil {
 			t.Fatalf("expected %s to be archived in %s: %v", name, archives[0], err)
 		}
+	}
+}
+
+// The journal of a replacement that can be neither completed nor undone says
+// nothing against the storage.
+func TestResetAfterAnInterruptedReplacementKeepsTheStorage(t *testing.T) {
+	profile, root := newStorageFixture(t)
+	disk := filepath.Join(profile, "state", "lima", "vm", "disk")
+	writeStorageFixture(t, disk, []byte("disk"))
+	moved, err := MoveStorage(t.Context(), profile, filepath.Join(root, "CageData"), storageExpectation(t, profile), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeStorageFixture(t, filepath.Join(profile, ReplacementFile), []byte(`{}`))
+	if err := ResetBrokenStorageForRebuild(profile); err != nil {
+		t.Fatal(err)
+	}
+	loc, err := GetStorageLocation(profile)
+	if err != nil || !loc.Custom || loc.Directory != moved.Directory {
+		t.Fatalf("%+v %v", loc, err)
+	}
+	assertStorageFile(t, disk, []byte("disk"))
+	if kept, _ := filepath.Glob(filepath.Join(profile, "storage-recovery-archive-*", ReplacementFile)); len(kept) != 1 {
+		t.Fatalf("journal not kept: %v", kept)
 	}
 }
 
@@ -499,5 +524,69 @@ func TestStorageParentRemovedFromMountedRoot(t *testing.T) {
 	}
 	if moved, err := MoveStorage(t.Context(), profile, next, loc, nil); err != nil || !sameStoragePath(moved.Directory, next) {
 		t.Fatalf("explicit replacement failed: %+v %v", moved, err)
+	}
+}
+
+func TestLockStorageKeepsCommandsOut(t *testing.T) {
+	profile, root := newStorageFixture(t)
+	writeStorageFixture(t, filepath.Join(profile, "state", "lima", "vm", "disk"), []byte("disk"))
+	use, _, err := AcquireStorageUse(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lock, _, err := LockStorage(profile); err == nil {
+		lock.Close()
+		t.Fatal("locked an environment in use")
+	}
+	use.Close()
+	pid := filepath.Join(profile, "state", "lima", "vm", "qemu.pid")
+	writeStorageFixture(t, pid, []byte(strconv.Itoa(os.Getpid())))
+	if lock, _, err := LockStorage(profile); err == nil {
+		lock.Close()
+		t.Fatal("locked a running environment")
+	}
+	if err := os.Remove(pid); err != nil {
+		t.Fatal(err)
+	}
+	lock, loc, err := LockStorage(profile)
+	if err != nil || !loc.HasEnvironment {
+		t.Fatalf("%+v %v", loc, err)
+	}
+	if use, _, err := AcquireStorageUse(profile); err == nil {
+		use.Close()
+		t.Fatal("a command started while the environment was locked")
+	}
+
+	// The journal outlives a crash, unlike the lock.
+	journal := filepath.Join(profile, ReplacementFile)
+	writeStorageFixture(t, journal, []byte(`{"version":1}`))
+	lock.Close()
+	if use, _, err := AcquireStorageUse(profile); !errors.Is(err, ErrReplacementInterrupted) {
+		if err == nil {
+			use.Close()
+		}
+		t.Fatalf("a command started in a half replaced environment: %v", err)
+	}
+	if _, err := GetStorageLocation(profile); !errors.Is(err, ErrReplacementInterrupted) {
+		t.Fatal(err)
+	}
+	if _, err := MoveStorage(t.Context(), profile, filepath.Join(root, "moved"), loc, nil); !errors.Is(err, ErrReplacementInterrupted) {
+		t.Fatal(err)
+	}
+	if err := RecoverStorage(t.Context(), profile, nil); err != nil {
+		t.Fatal(err)
+	}
+	if lock, _, err = LockStorage(profile); err != nil {
+		t.Fatal("recovery cannot take the lock:", err)
+	}
+	lock.Close()
+	writeStorageFixture(t, journal, []byte(`{"version":1,"switched":true}`))
+	if use, _, err = AcquireStorageUse(profile); err != nil {
+		t.Fatal("the replaced environment cannot start:", err)
+	}
+	use.Close()
+	writeStorageFixture(t, journal, []byte(`{"switched":`))
+	if _, err := GetStorageLocation(profile); !errors.Is(err, ErrReplacementInterrupted) {
+		t.Fatal(err)
 	}
 }

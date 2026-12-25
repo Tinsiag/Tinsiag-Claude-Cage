@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/envpackage"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
@@ -25,6 +26,13 @@ func (*Server) hookCurrentLima(context.Context, string) (guestprofile.IdentityIn
 }
 func (*Server) hookRotateLima(context.Context, string, *guestidentity.Identity) (*guestidentity.Identity, bool, error) {
 	return nil, false, cage.ErrContainerOnly
+}
+func nativePlatform() (arch, vmType string) { return "", "" }
+func (*Server) exportedVM(context.Context, cage.StorageLocation) (envpackage.Header, []envpackage.File, error) {
+	return envpackage.Header{}, nil, cage.ErrContainerOnly
+}
+func (*Server) prepareImportedVM(context.Context, string) (int64, error) {
+	return 0, cage.ErrContainerOnly
 }
 func (*Server) writeHostnameMetadata(context.Context, string, *guestprofile.Profile, string, string) error {
 	return cage.ErrContainerOnly

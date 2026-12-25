@@ -38,6 +38,18 @@ var unsupportedCoreTypes = map[string]string{
 	"masque": "MASQUE 节点暂不支持：Cage 目前不能导入 masque 协议节点，请向服务商获取同一出口的其他协议节点后重新导入",
 }
 
+// importedNodeTypes are the protocols Cage takes from a source.
+func importedNodeTypes() map[string]bool {
+	types := map[string]bool{}
+	// wireguard, including amnezia-wg-option, is parsed by the bundled core.
+	// Surge's [WireGuard] section stays unsupported until that segment can be
+	// converted into one of these inline nodes.
+	for _, k := range strings.Fields("http socks5 ss ssr vmess vless trojan hysteria hysteria2 tuic anytls mieru ssh wireguard") {
+		types[k] = true
+	}
+	return types
+}
+
 // Parse enforces Cage's import boundaries. Call Validate before committing a
 // candidate source; protocol parameters are interpreted by the bundled core.
 // Store.Import also retains skipped-node details.
@@ -93,13 +105,7 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 	if len(proxies) == 0 || len(proxies) > 3000 {
 		return nil, nil, errors.New("配置需要包含 1–3000 个 proxies 节点；仅含远程 provider 的配置请改为导入节点订阅链接")
 	}
-	types := map[string]bool{}
-	// wireguard, including amnezia-wg-option, is parsed by the bundled core.
-	// Surge's [WireGuard] section stays unsupported until that segment can be
-	// converted into one of these inline nodes.
-	for _, k := range strings.Fields("http socks5 ss ssr vmess vless trojan hysteria hysteria2 tuic anytls mieru ssh wireguard") {
-		types[k] = true
-	}
+	types := importedNodeTypes()
 	counts := map[string]int{}
 	keyErrors := make([]error, len(proxies))
 	for i, p := range proxies {

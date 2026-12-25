@@ -16,27 +16,31 @@ function harness(apiImpl) {
   const opened = [];
   const target = new EventTarget();
   const calls = [];
+  const notifications = [];
   const bridge = installCompanionBridge({
     runtimeURL: (path) => "/api" + path,
     native: async (action, extra) => { sent.push({ action, ...extra }); return {}; },
     api: async (...args) => { calls.push(args); return apiImpl(...args); },
     openTerminal: (id) => opened.push(id),
+    onNotification: (event) => notifications.push(event.data),
     EventSource: FakeSource,
     target,
   });
   const command = (detail) => target.dispatchEvent(Object.assign(new Event("cage-companion-command"), { detail }));
-  return { sent, opened, calls, bridge, command };
+  return { sent, opened, calls, bridge, command, notifications };
 }
 
 test("forwards companion events and connection state to the shell", async () => {
-  const { sent } = harness(async () => ({}));
-  assert.equal(FakeSource.last.url, "/api/companion/events");
+  const { sent, notifications } = harness(async () => ({}));
+  assert.equal(FakeSource.last.url, "/api/notifications/events?companion=1");
   FakeSource.last.onopen();
   FakeSource.last.listeners.companion({ data: JSON.stringify({ kind: "activity", terminal_id: "t1" }) });
   FakeSource.last.listeners.companion({ data: "not json" });
+  FakeSource.last.listeners.notification({ data: "a banner for the page" });
   await settle();
   assert.deepEqual(sent.map((m) => m.operation), ["ready", "connection", "event"]);
   assert.equal(sent[2].event.terminal_id, "t1");
+  assert.deepEqual(notifications, ["a banner for the page"]);
 });
 
 test("sends a note to the named session and passes on what became of it", async () => {

@@ -710,6 +710,18 @@ internal sealed class MainWindow : Form
                     using (var picker = new FolderBrowserDialog { Description = InterfaceLanguage.Text(request.Text("purpose") == "environmentStorage" ? "请选择用于保存镜像和虚拟磁盘的空文件夹。" : "仅此文件夹会与 Cage 共享。请选择具体项目。"), UseDescriptionForTitle = true, ShowNewFolderButton = true })
                         result = ShowPickerDialog(picker) == DialogResult.OK ? picker.SelectedPath : "";
                     break;
+                case "choosePackage":
+                {
+                    using FileDialog picker = request.Text("mode") == "save"
+                        ? new SaveFileDialog { Title = InterfaceLanguage.Text("导出环境"), FileName = Path.GetFileName(request.Text("name")) }
+                        : new OpenFileDialog { Title = InterfaceLanguage.Text("选择导出包") };
+                    picker.Filter = InterfaceLanguage.Text("Cage 导出包 (*.cagepkg)") + "|*.cagepkg";
+                    picker.DefaultExt = "cagepkg";
+                    // Otherwise the folder stays in use and a USB drive cannot be removed.
+                    picker.RestoreDirectory = true;
+                    result = ShowPickerDialog(picker) == DialogResult.OK ? picker.FileName : "";
+                    break;
+                }
                 case "clipboardRead": result = await SharedClipboard.ReadOnSta(Clipboard.GetText, lifetime.Token); break;
                 case "clipboardRevision": result = SharedClipboard.Revision; break;
                 case "clipboardSyncCancel": SharedClipboard.Cancel(); result = true; break;
@@ -935,7 +947,7 @@ internal sealed class MainWindow : Form
           const fileActions = new Set([
             'uploadHostFiles', 'chooseUploadFiles', 'clipboardSyncRead', 'clipboardSyncWrite',
             'saveBrowserDownload', 'browserDownloadAction', 'desktopFileAction', 'exportDiagnostics',
-            'importTheme', 'exportTheme', 'saveRecoveryKey', 'shareLocalProject', 'chooseFolder',
+            'importTheme', 'exportTheme', 'saveRecoveryKey', 'shareLocalProject', 'chooseFolder', 'choosePackage',
           ]);
           chrome.webview.addEventListener('message', ({data}) => {
             const item = pending.get(data.id); if (!item) return;

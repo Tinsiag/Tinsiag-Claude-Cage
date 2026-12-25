@@ -98,6 +98,9 @@ type initializationRecord struct {
 	Version   int  `json:"version"`
 	Completed bool `json:"completed"`
 	Started   bool `json:"started,omitempty"`
+	// Imported says that the environment was installed on another computer and
+	// has not been in use here yet.
+	Imported bool `json:"imported,omitempty"`
 }
 
 type initializationView struct {
@@ -105,6 +108,7 @@ type initializationView struct {
 	Started       bool `json:"started"`
 	Tracked       bool `json:"tracked"`
 	Prepared      bool `json:"prepared"`
+	Imported      bool `json:"imported,omitempty"`
 	DesktopActive bool `json:"desktop_active,omitempty"`
 }
 
@@ -125,7 +129,7 @@ func (s *Server) initializationState() (initializationView, error) {
 		prepared := s.environmentPrepared()
 		job := s.jobs.snapshot()
 		started := record.Started || (required && installJobRunning(job) && (!prepared || job.SetupProgress != nil))
-		return initializationView{Required: required, Started: started, Tracked: true, Prepared: prepared, DesktopActive: required && s.desktopOnboardingLeaseActive()}, nil
+		return initializationView{Required: required, Started: started, Tracked: true, Prepared: prepared, Imported: required && prepared && record.Imported, DesktopActive: required && s.desktopOnboardingLeaseActive()}, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return initializationView{}, err
@@ -261,21 +265,21 @@ func (s *Server) initialization(w http.ResponseWriter, r *http.Request) {
 	switch input.Action {
 	case "begin":
 		if state.Required {
-			err = s.writeInitialization(r, initializationRecord{Version: 1, Started: state.Started})
+			err = s.writeInitialization(r, initializationRecord{Version: 1, Started: state.Started, Imported: state.Imported})
 			if err == nil && desktopclient.RequestInitiator(r) != desktopclient.JobInitiatorAgent {
 				s.claimDesktopOnboarding()
 			}
 		}
 	case "install":
 		if state.Required {
-			err = s.writeInitialization(r, initializationRecord{Version: 1, Started: true})
+			err = s.writeInitialization(r, initializationRecord{Version: 1, Started: true, Imported: state.Imported})
 			if err == nil && desktopclient.RequestInitiator(r) != desktopclient.JobInitiatorAgent {
 				s.claimDesktopOnboarding()
 			}
 		}
 	case "release":
 		if state.Required {
-			err = s.writeInitialization(r, initializationRecord{Version: 1, Started: state.Started})
+			err = s.writeInitialization(r, initializationRecord{Version: 1, Started: state.Started, Imported: state.Imported})
 			if err == nil {
 				s.releaseDesktopOnboarding()
 			}

@@ -306,6 +306,10 @@ func (s *Endpoint) RouteRemote(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "请在虚拟机所在电脑上调整环境存储", http.StatusForbidden)
 		return true
 	}
+	if remote && (r.URL.Path == "/api/environment/package" || strings.HasPrefix(r.URL.Path, "/api/environment/package/")) {
+		http.Error(w, "请在虚拟机所在电脑上导出或导入环境", http.StatusForbidden)
+		return true
+	}
 	if err != nil {
 		http.Error(w, "连接不可用或已切换，请重新选择工作环境", 409)
 		return true

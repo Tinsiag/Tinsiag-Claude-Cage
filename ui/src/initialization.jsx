@@ -6,6 +6,7 @@ import { isRemoteClient } from "./client-context.mjs";
 import { useAccount } from "./account";
 import { GuestSystemPicker, validGuestChoice } from "./guest-system-picker";
 import { InitializationStorage } from "./initialization-storage";
+import { ImportEnvironment, PackageProgress, acknowledgeResult, reloadCompanion, usePackageStatus } from "./environment-package";
 import { GuestProfileOptions, guestOptionsForSystem } from "./guest-profile";
 import { ProxySettings } from "./proxy-settings";
 import { InitializationDNS } from "./initialization-dns";
@@ -94,12 +95,17 @@ function Initialization({ initial, onComplete }) {
   const [dnsDirty, setDnsDirty] = useState(false);
   const [dnsOpen, setDnsOpen] = useState(false);
   const [dnsFocusNonce, setDnsFocusNonce] = useState(0);
+  const [importOpen, setImportOpen] = useState(false);
   const alive = useRef(true);
   const pollNow = useRef(null);
   const actionPending = useRef(false);
   const restored = useRef(false);
   const job = status?.job || {};
   const busy = submitting || Boolean(job.running);
+  const importJob = job.kind === "environment-import" ? job : null;
+  const importing = Boolean(importJob?.running);
+  const { status: packages } = usePackageStatus(job, storage?.location, setupApi);
+  const sawImport = useRef(false);
   const network = networkState(status);
   const needsRestart = needsEnvironmentRestart(status);
   const showReady = entering || Boolean(status?.ready && status.vm_running && !busy && !job.error && !needsRestart && network.mode === "open");
@@ -152,6 +158,19 @@ function Initialization({ initial, onComplete }) {
 
   useWorkbenchReady(Boolean(status && proxy && !connectionError));
 
+  // An import brings its own settings, so this page starts over with them and
+  // goes on with the start of the environment.
+  useEffect(() => {
+    if (importing) sawImport.current = true;
+    else if (sawImport.current && importJob && !importJob.error && !importJob.canceled) void reloadCompanion().then(() => location.reload());
+    else if (importJob) sawImport.current = false;
+  }, [importJob?.id, importing]);
+  // Said here, so the workbench need not say it again.
+  const recovered = step === "system" && packages?.result?.kind === "recovered" && !importJob;
+  useEffect(() => { if (recovered) acknowledgeResult(packages.result); }, [recovered]);
+  const readyToStart = Boolean(initial.imported && proxy && importJob && !busy && !importJob.error && !connectionError);
+  useEffect(() => { if (readyToStart) void install(); }, [readyToStart]);
+
   async function run(operation) {
     if (actionPending.current) return;
     actionPending.current = true;
@@ -171,7 +190,7 @@ function Initialization({ initial, onComplete }) {
     if (needsProxySetup(null, status, proxy)) { setError("请先选择并应用代理节点。"); setStep("proxy"); return; }
     // Before the first install, measure the Debian sources through the proxy
     // once; the saved choice is reused by later updates and maintenance.
-    const checkMirrors = !status?.vm_running && !job.setup_progress;
+    const checkMirrors = !status?.vm_running && !job.setup_progress && !initial.imported;
     await run(async () => {
       setMeasuring(checkMirrors && typeof mirrorChoice !== "string");
       let outcome;
@@ -252,7 +271,7 @@ function Initialization({ initial, onComplete }) {
     setDnsFocusNonce(value => value + 1);
     setStep("proxy");
   }
-  async function nextFromSystem() {
+  async function saveStorage(proceed) {
     await run(async () => {
       const directory = storage.directory.trim();
       if (directory !== storage.location.directory) {
@@ -272,16 +291,17 @@ function Initialization({ initial, onComplete }) {
         if (location.directory !== directory) throw new Error("存储目录尚未保存，请重新选择后重试。");
         setStorage({ location, directory: location.directory });
       }
-      setStep("proxy");
+      proceed();
     });
   }
+  const storageReady = Boolean(storage?.directory.trim()) && !(storage.location.missing && storage.directory.trim() === storage.location.directory);
 
   const failed = Boolean(job.error || error);
   const dnsFailed = isInstallDNSFailure(job.error || error);
   const stopped = !busy && !status?.ready && (job.kind === "stop" || job.canceled);
   const networkPending = Boolean(status?.ready && status.vm_running && network.mode !== "open");
   const progress = !status?.ready && job.setup_progress ? { ...job, setup_progress: job.setup_progress } : null;
-  const title = step === "system" ? "为 Cage 准备独立环境" : step === "proxy" ? "连接你的网络代理" : showReady ? "Cage 已准备就绪" : !busy && networkPending ? "系统已安装，完成使用检查" : stopped ? "安装已停止，可以继续" : failed ? "继续完成环境安装" : busy ? "正在准备你的环境" : "安装并检查客机环境";
+  const title = importing ? "导入环境" : step === "system" ? "为 Cage 准备独立环境" : step === "proxy" ? "连接你的网络代理" : showReady ? "Cage 已准备就绪" : !busy && networkPending ? "系统已安装，完成使用检查" : stopped ? "安装已停止，可以继续" : failed ? "继续完成环境安装" : busy ? "正在准备你的环境" : "安装并检查客机环境";
   const index = steps.findIndex(([key]) => key === step);
   const proxyReadyToInstall = !busy && !proxyDirty && !dnsDirty && !needsProxySetup(null, status, proxy) && !connectionError;
   const proxyFooterHint = (() => {
@@ -299,24 +319,32 @@ function Initialization({ initial, onComplete }) {
   return <InitializationFrame>
     <section className="initialization-content">
       <ol className="initialization-steps" aria-label={tr("初始化步骤")}>{steps.map(([key, label], position) => <li key={key} aria-current={step === key ? "step" : undefined}><span>{position < index ? <Check size={14} /> : position + 1}</span>{tr(label)}</li>)}</ol>
-      <div className="initialization-title"><h1>{tr(title)}</h1><p>{step === "system" ? tr("Cage 会在这台电脑里创建一套独立的 Debian 系统，供终端、浏览器和编辑器使用。不需要更换磁盘时，可以保留默认存储位置。") : step === "proxy" ? tr("Cage 会用内置代理独立接管环境网络，不影响主机其他软件。直接用单个节点，或通过「中转代理 + 出口节点」连接住宅 IP 都可以。") : showReady ? tr("系统、开发组件和网络检查均已完成，可以进入工作台开始使用。") : networkPending ? tr("系统已经装好，无需重新安装。按下方指引完成检查，就能进入工作台。") : tr("Cage 会自动下载系统、安装工具，再引导你完成授权。需要你操作时会显示具体步骤；中断后可以继续原任务。")}</p></div>
+      <div className="initialization-title"><h1>{tr(title)}</h1><p>{importing ? "" : step === "system" ? tr("Cage 会在这台电脑里创建一套独立的 Debian 系统，供终端、浏览器和编辑器使用。不需要更换磁盘时，可以保留默认存储位置。") : step === "proxy" ? tr("Cage 会用内置代理独立接管环境网络，不影响主机其他软件。直接用单个节点，或通过「中转代理 + 出口节点」连接住宅 IP 都可以。") : showReady ? tr("系统、开发组件和网络检查均已完成，可以进入工作台开始使用。") : networkPending ? tr("系统已经装好，无需重新安装。按下方指引完成检查，就能进入工作台。") : initial.imported ? tr("导入的环境已经装好，接下来启动它并检查网络。") : tr("Cage 会自动下载系统、安装工具，再引导你完成授权。需要你操作时会显示具体步骤；中断后可以继续原任务。")}</p></div>
       {connectionError && <div className="initialization-notice" role="alert"><SafetyMessage message={connectionError} /><button onClick={() => pollNow.current?.()}>{tr("重新连接")}</button></div>}
       {!status ? <p role="status"><LoaderCircle size={18} className="spin" />{tr("正在读取安装状态…")}</p> : <>
         <div className="initialization-stage" key={step}>
-          {step === "system" && <>
+          {importing && <PackageProgress job={importJob} cancelable={packages?.cancelable} request={setupApi} />}
+          {step === "system" && !importing && <>
             <GuestSystemPicker system={choice} onChange={setChoice} onReselect={() => { setPending(null); setCanReselect(false); }} preserveOnUnmount />
             {pending ? <p className="field-help">{tr("撤销原安装选择后，Cage 会改为安装 Debian 13；已下载的镜像和已保存的代理配置会保留。")}</p> : <>
               <InitializationStorage value={storage} onChange={setStorage} disabled={busy} />
               <GuestProfileOptions value={guestProfile} onChange={setGuestProfile} disabled={busy} system={choice?.guest_system} />
+              {packages?.supported && <section className="initialization-import" aria-labelledby="initialization-import">
+                <h2 id="initialization-import">{tr("从导出包导入")}</h2>
+                <p>{tr("已在另一台电脑上导出过 Cage 环境时，可以在这里直接导入，不用重新安装系统和配置节点。")}</p>
+                <button disabled={busy || !storageReady || Boolean(connectionError)} onClick={() => saveStorage(() => setImportOpen(true))}>{tr("导入环境")}</button>
+                {recovered && <p role="status">{tr("上次导入没有完成，Cage 已恢复到导入前的状态，数据没有丢失。")}</p>}
+                {importJob?.error && <p className="initialization-notice" role="alert"><SafetyMessage message={importJob.error} /></p>}
+              </section>}
             </>}
           </>}
-          {step === "proxy" && <>
+          {step === "proxy" && !importing && <>
             <ProxySettings initializing status={status} onConfirm={confirm} onDirty={setProxyDirty} onSetupState={setProxySetupState} onApplied={async () => { setProxy(await api("/proxy")); pollNow.current?.(); }} />
             <InitializationDNS proxy={proxy} busy={busy} defaultOpen={dnsOpen || dnsFailed} focusNonce={dnsFocusNonce} onDirty={setDnsDirty} onSaved={() => pollNow.current?.()} apiClient={setupApi} />
           </>}
-          {step === "install" && (showReady ? <div className="initialization-ready"><ShieldCheck size={36} /><h2>{tr(entering ? "正在进入工作台" : "环境已就绪")}</h2><p role={entering ? "status" : undefined}>{tr(entering ? "正在等待后台检查结束并确认环境状态，请稍候…" : "独立系统已安装，工具、文件和登录状态会持续保存。以后打开 Cage 可直接进入工作台。")}</p></div> : <>
+          {step === "install" && !importing && (showReady ? <div className="initialization-ready"><ShieldCheck size={36} /><h2>{tr(entering ? "正在进入工作台" : "环境已就绪")}</h2><p role={entering ? "status" : undefined}>{tr(entering ? "正在等待后台检查结束并确认环境状态，请稍候…" : "独立系统已安装，工具、文件和登录状态会持续保存。以后打开 Cage 可直接进入工作台。")}</p></div> : <>
             {needsRestart && <section className="initialization-notice" aria-label={tr("需要重启环境")}><h2>{tr("下一步：重启环境并重新检测")}</h2><p>{tr("环境设置已变化。请先保存文件，再点击下方按钮。重启并通过检查前，外网保持关闭。")}</p><button className="primary" disabled={busy || Boolean(connectionError)} onClick={restart}>{status.vm_running ? tr("重启环境并重新检测") : tr("启动环境并重新检测")}</button></section>}
-            {progress ? <SetupProgress job={progress} onDetails={() => setDetails(true)} onStop={stop} onRetry={needsRestart ? restart : install} onDNS={dnsFailed ? openDNSSettings : undefined} disconnected={Boolean(connectionError) || submitting} /> : <div className="initialization-operation" role="status">{busy && <LoaderCircle size={22} className="spin" />}<p>{measuring ? tr("正在经所选代理测量 Debian 软件源的下载速度，最多约 20 秒…") : stopped ? tr("安装已停止，已有下载和磁盘会保留。点击「继续安装」接着完成。") : job.message || (status.vm_running ? tr("请完成客机连接和网络检查。") : tr("准备继续原安装，已有文件和磁盘会保留。"))}</p>{!busy && !job.error && !mirrors && !needsRestart && <button className="primary" disabled={Boolean(connectionError)} onClick={install}>{status.ready ? tr("重新启动并检查") : tr("继续安装")}</button>}{busy && !measuring && <button onClick={stop} disabled={submitting}>{tr("停止安装")}</button>}</div>}
+            {progress ? <SetupProgress job={progress} onDetails={() => setDetails(true)} onStop={stop} onRetry={needsRestart ? restart : install} onDNS={dnsFailed ? openDNSSettings : undefined} disconnected={Boolean(connectionError) || submitting} /> : <div className="initialization-operation" role="status">{busy && <LoaderCircle size={22} className="spin" />}<p>{measuring ? tr("正在经所选代理测量 Debian 软件源的下载速度，最多约 20 秒…") : stopped ? tr("安装已停止，已有下载和磁盘会保留。点击「继续安装」接着完成。") : !importJob && job.message || (status.vm_running ? tr("请完成客机连接和网络检查。") : tr("准备继续原安装，已有文件和磁盘会保留。"))}</p>{!busy && !job.error && !mirrors && !needsRestart && <button className="primary" disabled={Boolean(connectionError)} onClick={install}>{status.ready ? tr("重新启动并检查") : tr("继续安装")}</button>}{busy && !measuring && <button onClick={stop} disabled={submitting}>{tr("停止安装")}</button>}</div>}
             {job.error && !progress && <div className="initialization-notice" role="alert"><SafetyMessage message={job.error} />{!networkPending && !needsRestart && <button className="primary" disabled={busy || Boolean(connectionError)} onClick={install}>{tr("继续安装")}</button>}{dnsFailed && <button disabled={busy} onClick={openDNSSettings}>{tr("测试或修改加密 DNS")}</button>}</div>}
             {status.ready && network.mode !== "open" && !busy && !needsRestart && <>
               <div className="initialization-network"><p>{status.safety?.error || job.error || status.network_error || tr("客机已经连接，请完成网络和隔离检查后进入工作台。")}</p><button disabled={Boolean(connectionError)} onClick={checkNetwork}>{tr("运行网络与隔离检查")}</button></div>
@@ -332,9 +360,9 @@ function Initialization({ initial, onComplete }) {
           <p>{tr("选择保存在设置中，之后的安装、更新和维护沿用；也可以在环境的") + " "}<code>/etc/workbench/debian-mirror</code>{" " + tr("中修改。")}</p>
           <button className="primary" disabled={busy || !mirrorChoice || Boolean(connectionError)} onClick={() => install(mirrorChoice)}>{tr("使用所选软件源并开始安装")}</button></section>}
         {error && <p className="initialization-notice" role="alert"><SafetyMessage message={error} /></p>}
-        <footer className="initialization-actions">
+        {!importing && <footer className="initialization-actions">
           {step === "system" ? <span /> : <button className="text-button" disabled={busy} onClick={back}><ChevronLeft size={16} />{tr("上一步")}</button>}
-          {step === "system" && <button className="primary" disabled={busy || !storage?.directory.trim() || (storage.location.missing && storage.directory.trim() === storage.location.directory) || choice === undefined || !validGuestChoice(choice) || Boolean(connectionError)} onClick={nextFromSystem}>{submitting && <LoaderCircle size={16} className="spin" />}{tr("下一步：配置代理")}</button>}
+          {step === "system" && <button className="primary" disabled={busy || !storageReady || choice === undefined || !validGuestChoice(choice) || Boolean(connectionError)} onClick={() => saveStorage(() => setStep("proxy"))}>{submitting && <LoaderCircle size={16} className="spin" />}{tr("下一步：配置代理")}</button>}
           {step === "proxy" && (
             <div className="initialization-proxy-cta">
               {proxyFooterHint && (
@@ -347,11 +375,13 @@ function Initialization({ initial, onComplete }) {
             </div>
           )}
           {step === "install" && showReady && <button className="primary" disabled={busy || Boolean(connectionError)} aria-busy={entering} onClick={enter}>{entering && <LoaderCircle size={16} className="spin" />}{tr(entering ? "正在进入…" : "进入工作台")}</button>}
-        </footer>
+        </footer>}
       </>}
       <div className="initialization-support"><button className="text-button" aria-expanded={help} onClick={() => setHelp(!help)}>{tr("日志与诊断")}</button>{navigation && !busy && <button className="text-button" onClick={() => navigation.open()}>{tr("只连接 SSH 主机")}</button>}</div>
       {help && <DiagnosticSettings />}
     </section>
+    {importOpen && <ImportEnvironment packages={packages} request={setupApi} onClose={() => setImportOpen(false)}
+      onStarted={job => { setImportOpen(false); setStatus(current => ({ ...current, job })); }} />}
     {details && <Modal title={tr("初始化操作详情")} onClose={() => setDetails(false)}><InitializationDetails status={status} /></Modal>}
     {dialog && <Modal title={dialog.title} onClose={() => settleDialog(false)} footer={<><button onClick={() => settleDialog(false)}>{tr("取消")}</button><button className="primary" onClick={() => settleDialog(true)}>{tr(dialog.confirm)}</button></>}><div className="modal-body"><p>{tr(dialog.body)}</p></div></Modal>}
   </InitializationFrame>;

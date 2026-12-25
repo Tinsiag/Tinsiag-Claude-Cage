@@ -89,6 +89,19 @@ type deviceResetArchive struct {
 	HasGuestProfile    bool                  `json:"has_guest_profile,omitempty"`
 	ContainerArchiveID string                `json:"container_archive_id,omitempty"`
 	PreviousProfile    *guestprofile.Profile `json:"previous_profile,omitempty"`
+
+	// Kind is importArchive for what an import replaced: the VM and the
+	// settings named in Files. KeyID tells which account data key they need.
+	Kind  string   `json:"kind,omitempty"`
+	Files []string `json:"files,omitempty"`
+	KeyID string   `json:"key_id,omitempty"`
+	// NeedsPassword is only set for the window: the archive belongs to
+	// another data key, which the password of that time opens.
+	NeedsPassword bool `json:"needs_password,omitempty"`
+}
+
+func (a deviceResetArchive) ready() bool {
+	return a.State == "ready" || a.Kind == importArchive && a.State == importArchiveReady
 }
 
 type deviceResetResult struct {
@@ -399,7 +412,7 @@ func (s *Server) listDeviceResetArchives() []deviceResetArchive {
 			continue
 		}
 		var archive deviceResetArchive
-		if json.Unmarshal(data, &archive) != nil || (archive.State != "ready" && archive.State != "deleting") || archive.ID != entry.Name() {
+		if json.Unmarshal(data, &archive) != nil || (!archive.ready() && archive.State != "deleting") || archive.ID != entry.Name() {
 			continue
 		}
 		archives = append(archives, archive)
@@ -407,6 +420,20 @@ func (s *Server) listDeviceResetArchives() []deviceResetArchive {
 	sort.Slice(archives, func(i, j int) bool {
 		return archives[i].CreatedAt > archives[j].CreatedAt
 	})
+	return archives
+}
+
+// archiveViews lists the archives for the window.
+func (s *Server) archiveViews() []deviceResetArchive {
+	archives, keyID := s.listDeviceResetArchives(), s.account.keyID()
+	for i := range archives {
+		archive := &archives[i]
+		if archive.ready() {
+			archive.State = "ready"
+		}
+		archive.NeedsPassword = archive.Kind == importArchive && archive.KeyID != keyID
+		archive.Files, archive.KeyID = nil, ""
+	}
 	return archives
 }
 
@@ -441,7 +468,7 @@ func (s *Server) deviceResetStatusHandler(w http.ResponseWriter, r *http.Request
 		Container:       containerenv.Configured(s.profile),
 		Targets:         defaultDeviceResetTargets(),
 		Protected:       protectedDeviceResetItems(),
-		Archives:        s.listDeviceResetArchives(),
+		Archives:        s.archiveViews(),
 		RecoveryBatches: []deviceResetBatch{},
 		LastResult:      s.loadLastDeviceResetResult(),
 		AudioModels:     guestprofile.AudioModels(),
@@ -881,6 +908,7 @@ func (s *Server) executeRebuildDeviceReset(customOpts guestprofile.Options, irre
 	}
 	if inRecovery {
 		s.setMessage("正在脱离失效的环境存储并准备重建…")
+		s.abandonSwitch()
 		if err := cage.ResetBrokenStorageForRebuild(s.profile); err != nil {
 			return fmt.Errorf("重置失效存储配置失败：%w", err)
 		}
@@ -1169,8 +1197,9 @@ func (s *Server) deviceResetRestoreHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var input struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
+		Kind            string `json:"kind"`
+		ID              string `json:"id"`
+		AccountPassword string `json:"account_password"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
 	decoder.DisallowUnknownFields()
@@ -1210,9 +1239,33 @@ func (s *Server) deviceResetRestoreHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if manifest, err := s.deviceArchive(input.ID); err == nil && manifest.Kind == importArchive {
+		key, err := s.archivedAccountKey(manifest, input.AccountPassword)
+		if err != nil {
+			requestError(w, err)
+			return
+		}
+		s.launch(w, "device-reset-restore", func() error {
+			return s.restoreImportArchive(manifest, key)
+		})
+		return
+	}
 	s.launch(w, "device-reset-restore", func() error {
 		return s.restoreDeviceArchive(input.ID)
 	})
+}
+
+// deviceArchive reads the manifest of an archive that can be restored.
+func (s *Server) deviceArchive(id string) (deviceResetArchive, error) {
+	var manifest deviceResetArchive
+	data, err := os.ReadFile(filepath.Join(s.deviceResetArchivesRoot(), id, "manifest.json"))
+	if err != nil {
+		return manifest, errors.New("未找到指定的旧环境归档")
+	}
+	if json.Unmarshal(data, &manifest) != nil || !manifest.ready() || manifest.ID != id {
+		return manifest, errors.New("旧环境归档元数据无效，已停止恢复以保护现有数据")
+	}
+	return manifest, nil
 }
 
 func (s *Server) restoreDeviceArchive(archiveID string) error {
@@ -1220,15 +1273,11 @@ func (s *Server) restoreDeviceArchive(archiveID string) error {
 		return errors.New("请先恢复上次中断的主机名修改，再恢复设备归档")
 	}
 	ctx := s.operationContext()
-	archiveDir := filepath.Join(s.deviceResetArchivesRoot(), archiveID)
-	data, err := os.ReadFile(filepath.Join(archiveDir, "manifest.json"))
+	manifest, err := s.deviceArchive(archiveID)
 	if err != nil {
-		return errors.New("未找到指定的旧环境归档")
+		return err
 	}
-	var manifest deviceResetArchive
-	if json.Unmarshal(data, &manifest) != nil || manifest.State != "ready" || manifest.ID != archiveID {
-		return errors.New("旧环境归档元数据无效，已停止恢复以保护现有数据")
-	}
+	archiveDir := filepath.Join(s.deviceResetArchivesRoot(), archiveID)
 
 	s.setMessage("正在停止当前环境以回滚旧环境归档…")
 	if err := s.hookStopEnv(); err != nil {
@@ -1459,7 +1508,7 @@ func (s *Server) deviceResetDeleteArchiveHandler(w http.ResponseWriter, r *http.
 		return
 	}
 	var manifest deviceResetArchive
-	if json.Unmarshal(data, &manifest) != nil || manifest.ID != input.ID || (manifest.State != "ready" && manifest.State != "deleting") {
+	if json.Unmarshal(data, &manifest) != nil || manifest.ID != input.ID || (!manifest.ready() && manifest.State != "deleting") {
 		http.Error(w, "旧环境归档状态无效", http.StatusConflict)
 		return
 	}

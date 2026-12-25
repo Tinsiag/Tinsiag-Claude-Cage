@@ -166,7 +166,7 @@ export function AccountAvatar({ account, large = false }) {
   );
 }
 
-function PasswordField({
+export function PasswordField({
   label,
   value,
   onChange,

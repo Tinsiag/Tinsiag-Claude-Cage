@@ -39,6 +39,8 @@ import { canonicalExitPolicy } from "./safety-state.mjs";
 import { AgentAwakeSettings } from "./agent-awake-settings";
 import { EnvironmentVersions } from "./environment-versions";
 import { EnvironmentStorage } from "./environment-storage";
+import { EnvironmentPackage } from "./environment-package";
+import { isPackageJob } from "./environment-package-state.mjs";
 import { EnvironmentCache } from "./environment-cache";
 import { EnvironmentDeviceReset } from "./environment-device-reset";
 import { ResourceSettings } from "./resources";
@@ -353,7 +355,8 @@ export function SettingsPanel({
           {section === "archived-sessions" && <ArchivedSessions ready={status.ready && !busy} />}
           {section === "vault" && <PasswordVaultSettings onConfirm={onConfirm} onDirty={setAccountDirty} />}
           {section === "account" && <AccountSettings busy={busy} onDirty={setAccountDirty} onConfirm={onConfirm} />}
-          <fieldset className="settings-fields" disabled={busy && !(section === "project" && status.storage_recovery?.required)}>
+          {/* The parts of this section that must wait for a job say so themselves; an export can be cancelled there. */}
+          <fieldset className="settings-fields" disabled={busy && !(section === "project" && (status.storage_recovery?.required || isPackageJob(status.job)))}>
             {section === "mobile" && (isRemoteClient()
               ? <section className="section-title"><h3>{tr("连接这台电脑")}</h3><p>{tr("请先切换到这台电脑的本机环境，再生成或管理手机配对码。")}</p></section>
               : <MobilePairSettings onOpenWakeSettings={localMacVM ? () => setSection("project") : undefined} relay={draft.mobile_relay ?? ""} savedRelay={current.mobile_relay ?? ""} onChange={value => update("mobile_relay",value)} onConfirm={onConfirm} />)}
@@ -939,6 +942,7 @@ export function SettingsPanel({
                 </div>
                 {localMacVM && <AgentAwakeSettings />}
                 {status.local_vm_storage && !isRemoteClient() && <EnvironmentStorage status={status} onConfirm={onConfirm} />}
+                {status.local_vm_storage && !isRemoteClient() && !status.storage_recovery?.required && <EnvironmentPackage status={status} />}
                 {!status.storage_recovery?.required && <EnvironmentVersions status={status} onConfirm={onConfirm} />}
                 {!status.storage_recovery?.required && <EnvironmentCache status={status} onConfirm={onConfirm} />}
                 {(!status.storage_recovery?.required || (status.local_vm_storage && !isRemoteClient())) && (

@@ -436,7 +436,7 @@ func (l *Lima) Create(ctx context.Context, name, template string, s Settings, lo
 				e = append(e, `.provision += [{"mode": "dependency", "script": `+strconv.Quote(cage.DebianPrepareScriptFor(os.Getenv(cage.DebianMirrorEnv)))+`}]`)
 			}
 			tz, _ := json.Marshal(cfg.Timezone)
-			e = append(e, ".propagateProxyEnv = false", `.env = {"http_proxy":"","https_proxy":"","ftp_proxy":"","no_proxy":"","HTTP_PROXY":"","HTTPS_PROXY":"","FTP_PROXY":"","NO_PROXY":"","ALL_PROXY":"","all_proxy":""}`, ".timezone = "+string(tz))
+			e = append(e, ".propagateProxyEnv = false", ".env = "+noProxyEnv, ".timezone = "+string(tz))
 			e = append(e, `.user.name = `+strconv.Quote(profile.WorkUser()), `.user.home = `+strconv.Quote(profile.WorkHomePath()), `.user.comment = ""`, ".user.uid = 1000")
 		}
 		data, err := json.Marshal(identity)

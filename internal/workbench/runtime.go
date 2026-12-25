@@ -653,14 +653,15 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 func (s *Server) stopEnvironment() (returned error) {
 	s.desktopStatus.invalidate()
 	defer s.desktopStatus.invalidate()
-	explicitStop := s.jobs.snapshot().Kind == "stop"
+	job := s.jobs.snapshot().Kind
+	explicitStop := job == "stop"
 	defer func() {
 		if explicitStop && returned == nil {
 			returned = managedproxy.Stop(s.profile)
 		}
 	}()
 	s.setMessage("正在停止 Cage 环境…")
-	if (explicitStop || s.jobs.snapshot().Kind == "storage") && !containerenv.Configured(s.profile) {
+	if (explicitStop || slices.Contains([]string{"storage", environmentExportJob, environmentImportJob, "device-reset-restore"}, job)) && !containerenv.Configured(s.profile) {
 		if err := s.stopBaseBuild(); err != nil {
 			return err
 		}

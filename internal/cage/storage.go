@@ -265,11 +265,81 @@ func AcquireStorageUse(profile string) (*os.File, StorageLocation, error) {
 	return lock, loc, nil
 }
 
+// ErrStorageInUse passes once the VM is stopped or the command that uses the
+// environment ends.
+var ErrStorageInUse = errors.New("环境正在运行或迁移中，请停止环境并等待当前操作完成")
+
+type storageInUse string
+
+func (e storageInUse) Error() string { return string(e) }
+
+func (storageInUse) Is(target error) bool { return target == ErrStorageInUse }
+
+// LockStorage keeps every Cage command out of the environment while its files
+// are copied or replaced as a whole. It fails while a VM runs or another
+// command uses the environment. Closing the file ends the lock.
+func LockStorage(profile string) (*os.File, StorageLocation, error) {
+	lock, err := lockRecoveredStorage(context.Background(), profile, true, nil)
+	if err != nil {
+		return nil, StorageLocation{}, err
+	}
+	loc, err := getStorageLocation(profile)
+	if err == nil {
+		err = stoppedStorage(storagepath.Anchor(profile))
+	}
+	if err != nil {
+		lock.Close()
+		return nil, loc, err
+	}
+	return lock, loc, nil
+}
+
+// SparseFile lets blocks never written to f take no space. Other systems than
+// Windows need no such mark.
+func SparseFile(f *os.File) error { return sparseStorageFile(f) }
+
 func openStorageLock(profile string, exclusive bool) (*os.File, error) {
 	return openStorageLockWithRuntime(context.Background(), profile, exclusive, nil)
 }
 
 func openStorageLockWithRuntime(ctx context.Context, profile string, exclusive bool, runtime StorageRuntime) (*os.File, error) {
+	f, err := lockRecoveredStorage(ctx, profile, exclusive, runtime)
+	if err != nil {
+		return nil, err
+	}
+	if err = replacementInterrupted(profile); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// ReplacementFile exists while the workbench replaces the whole environment
+// by another one. Until its "switched" is set, the profile and its state hold
+// parts of both, or no VM at all, and a command that went on would create a
+// new one. LockStorage alone ignores it: the workbench finishes or undoes an
+// interrupted replacement under that lock.
+const ReplacementFile = "environment-import-pending.json"
+
+// ErrReplacementInterrupted asks for the workbench, which recovers by itself.
+var ErrReplacementInterrupted = errors.New("上次导入或恢复环境时中断，请打开 Cage 窗口，等它自动恢复后再使用")
+
+func replacementInterrupted(profile string) error {
+	b, err := os.ReadFile(filepath.Join(profile, ReplacementFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var journal struct {
+		Switched bool `json:"switched"`
+	}
+	if err == nil && json.Unmarshal(b, &journal) == nil && journal.Switched {
+		return nil
+	}
+	return ErrReplacementInterrupted
+}
+
+// lockRecoveredStorage takes the lock once no storage move is pending.
+func lockRecoveredStorage(ctx context.Context, profile string, exclusive bool, runtime StorageRuntime) (*os.File, error) {
 	f, err := os.OpenFile(filepath.Join(profile, "environment-storage.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
@@ -278,7 +348,7 @@ func openStorageLockWithRuntime(ctx context.Context, profile string, exclusive b
 	if err != nil || !ok {
 		f.Close()
 		if err == nil {
-			err = errors.New("环境正在运行或迁移中，请停止环境并等待当前操作完成")
+			err = ErrStorageInUse
 		}
 		return nil, err
 	}
@@ -293,12 +363,12 @@ func openStorageLockWithRuntime(ctx context.Context, profile string, exclusive b
 		f.Close()
 		// Acquire exclusively before attempting recovery, then reacquire a
 		// shared lease. Recheck the journal once more under the new lease.
-		w, err := openStorageLockWithRuntime(ctx, profile, true, runtime)
+		w, err := lockRecoveredStorage(ctx, profile, true, runtime)
 		if err != nil {
 			return nil, err
 		}
 		w.Close()
-		return openStorageLockWithRuntime(ctx, profile, false, runtime)
+		return lockRecoveredStorage(ctx, profile, false, runtime)
 	}
 	if err = recoverStorageWithRuntime(ctx, profile, runtime); err != nil {
 		f.Close()
@@ -418,7 +488,7 @@ func stoppedStorage(source string) error {
 			return fmt.Errorf("无法核验虚拟机进程记录 %s：%w", inst.Name(), err)
 		}
 		if running {
-			return fmt.Errorf("请先停止虚拟机 %s，再迁移环境", inst.Name())
+			return storageInUse(fmt.Sprintf("请先停止虚拟机 %s，再继续", inst.Name()))
 		}
 	}
 	return nil
@@ -710,7 +780,7 @@ func ResetBrokenStorageForRebuild(profile string) error {
 	ok, err := lockStorageFile(f, true)
 	if err != nil || !ok {
 		if err == nil {
-			err = errors.New("环境正在运行或迁移中，请停止环境并等待当前操作完成")
+			err = ErrStorageInUse
 		}
 		return err
 	}
@@ -752,7 +822,20 @@ func ResetBrokenStorageForRebuild(profile string) error {
 		return renameStorage(src, filepath.Join(archiveDir, name))
 	}
 
-	if err := archiveFile(filepath.Join(profile, storagepath.PendingFile), storagepath.PendingFile); err != nil {
+	pending, replacement := filepath.Join(profile, storagepath.PendingFile), filepath.Join(profile, ReplacementFile)
+	if _, err := os.Lstat(replacement); err == nil {
+		if err := archiveFile(replacement, ReplacementFile); err != nil {
+			return err
+		}
+		// Apart from its journal, an interrupted replacement does not affect
+		// the storage, which stays where the user put it.
+		if _, err := os.Lstat(pending); errors.Is(err, os.ErrNotExist) {
+			if _, err := getStorageLocation(profile); err == nil {
+				return nil
+			}
+		}
+	}
+	if err := archiveFile(pending, storagepath.PendingFile); err != nil {
 		return err
 	}
 	if err := archiveFile(filepath.Join(profile, storagepath.LocationFile), storagepath.LocationFile); err != nil {

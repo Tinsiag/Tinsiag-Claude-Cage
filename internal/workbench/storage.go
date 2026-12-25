@@ -92,7 +92,7 @@ func storageRecoveryRoute(r *http.Request) bool {
 			return true
 		}
 		switch path {
-		case "/api/status", "/api/settings", "/api/appearance", "/api/favorites", "/api/proxy", "/api/agent/routes", "/api/environment/storage", "/api/environment/initialization", "/api/environment/device-reset":
+		case "/api/status", "/api/settings", "/api/appearance", "/api/favorites", "/api/proxy", "/api/agent/routes", "/api/environment/storage", "/api/environment/package", "/api/environment/initialization", "/api/environment/device-reset":
 			return true
 		}
 	}
@@ -120,6 +120,9 @@ func (s *Server) recoverEnvironmentStorage(w http.ResponseWriter, r *http.Reques
 			return s.failStorageRecovery(err)
 		}
 		if _, err := cage.GetStorageLocation(s.profile); err != nil {
+			return s.failStorageRecovery(err)
+		}
+		if err := s.settleSwitch(); err != nil {
 			return s.failStorageRecovery(err)
 		}
 		if err := s.prepareEnvironment(); err != nil {

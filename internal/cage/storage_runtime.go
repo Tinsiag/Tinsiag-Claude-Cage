@@ -41,7 +41,7 @@ func RecoverStorage(ctx context.Context, profile string, runtime StorageRuntime)
 	} else if err != nil {
 		return err
 	}
-	lock, err := openStorageLockWithRuntime(ctx, profile, true, runtime)
+	lock, err := lockRecoveredStorage(ctx, profile, true, runtime)
 	if err != nil {
 		return err
 	}

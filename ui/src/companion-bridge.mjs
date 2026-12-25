@@ -1,8 +1,10 @@
 // The Windows desktop pet runs in the native shell, which holds no session
 // credentials. This page is its bridge to Cage: it forwards the companion
-// event stream to the shell, and performs the shell's requests (send a note
-// to a session, pause or take over desktop control, open a session) through
-// the same authenticated API the workbench itself uses.
+// events to the shell, and performs the shell's requests (send a note to a
+// session, pause or take over desktop control, open a session) through the
+// same authenticated API the workbench itself uses. The events share a stream
+// with the page's notifications: a browser opens at most six connections to
+// one host, and a page whose streams take them all waits for every request.
 
 /**
  * @param {object} deps
@@ -10,11 +12,12 @@
  * @param {(action: string, extra?: object) => Promise<any>} deps.native
  * @param {(path: string, body?: any, method?: string) => Promise<any>} deps.api
  * @param {(terminalId: string) => void} deps.openTerminal
+ * @param {(event: MessageEvent) => void} deps.onNotification
  * @param {typeof EventSource} [deps.EventSource]
  * @param {Window} [deps.target]
  * @returns {{ viewed(terminalId: string | null): void, close(): void }}
  */
-export function installCompanionBridge({ runtimeURL, native, api, openTerminal, EventSource: Source = globalThis.EventSource, target = globalThis.window }) {
+export function installCompanionBridge({ runtimeURL, native, api, openTerminal, onNotification, EventSource: Source = globalThis.EventSource, target = globalThis.window }) {
   let closed = false;
   let stream = null;
   let retry = null;
@@ -23,7 +26,8 @@ export function installCompanionBridge({ runtimeURL, native, api, openTerminal, 
 
   const connect = () => {
     if (closed) return;
-    stream = new Source(runtimeURL("/companion/events"));
+    stream = new Source(runtimeURL("/notifications/events?companion=1"));
+    stream.addEventListener("notification", onNotification);
     stream.addEventListener("companion", (event) => {
       let detail;
       try {

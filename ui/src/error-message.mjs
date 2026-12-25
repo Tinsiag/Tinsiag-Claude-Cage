@@ -33,6 +33,9 @@ export function operationName(path = "", method = "GET") {
   if (path === "/environment/device-reset/execute") return "执行环境换机";
   if (path === "/environment/device-reset/restore") return "恢复旧环境";
   if (path === "/environment/device-reset/delete-archive") return "删除旧环境归档";
+  if (path === "/environment/package/export") return "导出环境";
+  if (path === "/environment/package/import") return "导入环境";
+  if (path.startsWith("/environment/package")) return "读取导出包状态";
   if (path.startsWith("/environment/")) return "更新环境";
   if (path.startsWith("/input/files") || path.startsWith("/browser/files")) return "传递文件";
   if (path.startsWith("/tailscale")) return reading ? "读取 Tailscale 状态" : "操作 Tailscale";
@@ -97,7 +100,7 @@ export function nativeFailureMessage(action, message = "", localize = formatMess
   if (/\p{Script=Han}/u.test(message) && !["文件操作失败", "原生操作超时，请重试", "操作失败"].includes(message)) {
     return localizeBackendMessage(message, localize);
   }
-  const names = { chooseFolder: "选择本机文件夹", chooseUploadFiles: "选择上传文件", uploadHostFiles: "上传本机文件", openHostPath: "打开本机文件", desktopFileAction: "打开本机文件", exportDiagnostics: "导出诊断包", appUpdate: "检查或安装应用更新", clipboardRead: "读取剪贴板", clipboardWrite: "写入剪贴板", refreshSession: "恢复工作台登录会话", notificationStatus: "读取系统通知状态", requestNotificationPermission: "请求系统通知权限", showNotification: "发送系统通知", openNotificationSettings: "打开系统通知设置" };
+  const names = { chooseFolder: "选择本机文件夹", choosePackage: "选择导出包", chooseUploadFiles: "选择上传文件", uploadHostFiles: "上传本机文件", openHostPath: "打开本机文件", desktopFileAction: "打开本机文件", exportDiagnostics: "导出诊断包", appUpdate: "检查或安装应用更新", clipboardRead: "读取剪贴板", clipboardWrite: "写入剪贴板", refreshSession: "恢复工作台登录会话", notificationStatus: "读取系统通知状态", requestNotificationPermission: "请求系统通知权限", showNotification: "发送系统通知", openNotificationSettings: "打开系统通知设置" };
   const reason = /timeout|超时/i.test(message) ? "等待本机组件响应超时" : "本机组件没有返回可识别的原因";
   return localizeFailure(localize, errorText.native, names[action] || "执行本机操作", reason);
 }

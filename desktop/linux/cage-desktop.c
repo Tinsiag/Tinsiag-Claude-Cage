@@ -398,8 +398,9 @@ static char *choose_file(GtkFileChooserAction kind, const char *title, const cha
     if (kind != GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER) {
         GtkFileFilter *filter = gtk_file_filter_new();
         gboolean diagnostic = filename && g_str_has_suffix(filename, ".zip");
-        gtk_file_filter_set_name(filter, ui_text(diagnostic ? "诊断包 (*.zip)" : "Cage 主题 (*.json)"));
-        gtk_file_filter_add_pattern(filter, diagnostic ? "*.zip" : "*.json");
+        gboolean package = filename && g_str_has_suffix(filename, ".cagepkg");
+        gtk_file_filter_set_name(filter, ui_text(diagnostic ? "诊断包 (*.zip)" : package ? "Cage 导出包 (*.cagepkg)" : "Cage 主题 (*.json)"));
+        gtk_file_filter_add_pattern(filter, diagnostic ? "*.zip" : package ? "*.cagepkg" : "*.json");
         gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
     }
     char *path = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT
@@ -1291,6 +1292,16 @@ static gboolean bridge_received(WebKitUserContentManager *manager, JSCValue *val
             const char *prompt = !strcmp(text_member(request, "purpose"), "environmentStorage")
                 ? "请选择用于保存镜像和虚拟磁盘的空文件夹。" : "仅此文件夹会与 Cage 共享。请选择具体项目。";
             char *path = choose_file(GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, prompt, NULL);
+            reply_string(reply, context, path ? path : "");
+            g_free(path);
+        }
+    } else if (!strcmp(name, "choosePackage")) {
+        if (app.picker_open) reply_error(reply, "请先完成当前文件选择。");
+        else {
+            gboolean save = !strcmp(text_member(request, "mode"), "save");
+            const char *filename = text_member(request, "name");
+            char *path = choose_file(save ? GTK_FILE_CHOOSER_ACTION_SAVE : GTK_FILE_CHOOSER_ACTION_OPEN,
+                save ? "导出环境" : "选择导出包", *filename ? filename : "Cage.cagepkg");
             reply_string(reply, context, path ? path : "");
             g_free(path);
         }

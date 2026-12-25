@@ -262,6 +262,14 @@ internal sealed class CompanionHost : IDisposable
             case "resetPosition":
                 Controller().ResetPosition();
                 break;
+            case "reload":
+                // An imported environment brought its own pet and settings.
+                Dispose();
+                settings = null;
+                pets = null;
+                Start();
+                EnabledChanged?.Invoke(Settings.Enabled);
+                break;
             default: throw new InvalidDataException("未知桌宠操作");
         }
         return Status();

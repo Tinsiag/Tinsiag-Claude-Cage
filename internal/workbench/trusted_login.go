@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
@@ -43,15 +42,9 @@ func (s *Server) localTrustedLogin(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, desktopclient.TrustedLoginReply{Error: "请先注册 Cage 用户名和密码，再开始安装"})
 		return
 	}
-	base, err := os.UserConfigDir()
-	if runtime.GOOS == "windows" {
-		base = os.Getenv("LOCALAPPDATA")
-	}
-	if !filepath.IsAbs(base) {
-		err = errors.New("无法确定本机系统用户配置目录")
-	}
+	devices, err := trustedDevicesDir()
 	if err == nil {
-		err = s.account.trustedLogin(in.Action, in.Password, filepath.Join(base, "Cage", "trusted-local"))
+		err = s.account.trustedLogin(in.Action, in.Password, devices)
 	}
 	reply := desktopclient.TrustedLoginReply{}
 	if err != nil {

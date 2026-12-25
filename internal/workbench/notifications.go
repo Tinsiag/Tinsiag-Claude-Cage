@@ -219,12 +219,47 @@ func (s *Server) notificationEvents(w http.ResponseWriter, r *http.Request) {
 	// the window sees ": connected" is not lost.
 	events, unsubscribe := s.notifications.subscribe()
 	defer unsubscribe()
+	// A browser opens at most six connections to one host, and every stream
+	// holds one for good. The window that shows the pet asks for its events
+	// here, so that its other requests still find a free connection.
+	var companion <-chan companionEvent
+	var current []companionEvent
+	if r.URL.Query().Get("companion") == "1" {
+		var leave func()
+		companion, current, leave = s.companion.subscribe()
+		defer leave()
+	}
 	_ = controller.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if _, err := w.Write([]byte(": connected\n\n")); err != nil {
 		return
 	}
 	if err := controller.Flush(); err != nil {
 		return
+	}
+	send := func(name string, event any) bool {
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return true
+		}
+		_ = controller.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if _, err := w.Write([]byte("event: " + name + "\ndata: " + string(payload) + "\n\n")); err != nil {
+			return false
+		}
+		return controller.Flush() == nil
+	}
+	sendCompanion := func(events ...companionEvent) bool {
+		for _, event := range events {
+			if !send("companion", event) {
+				return false
+			}
+		}
+		return true
+	}
+	if companion != nil {
+		if !sendCompanion(current...) {
+			return
+		}
+		s.notifications.wake() // as in companionEvents
 	}
 	life := s.lifetimeContext()
 	ticker := time.NewTicker(20 * time.Second)
@@ -244,15 +279,14 @@ func (s *Server) notificationEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case ev := <-events:
-			payload, err := json.Marshal(ev)
-			if err != nil {
-				continue
-			}
-			_ = controller.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if _, err := w.Write([]byte("event: notification\ndata: " + string(payload) + "\n\n")); err != nil {
+			if !send("notification", ev) {
 				return
 			}
-			if err := controller.Flush(); err != nil {
+		case event := <-companion:
+			if !sendCompanion(event) {
+				return
+			}
+			if len(companion) == 0 && !sendCompanion(s.companion.missed(companion)...) {
 				return
 			}
 		}

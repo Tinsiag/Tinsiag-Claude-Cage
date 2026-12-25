@@ -61,6 +61,7 @@ import { TerminalMenu } from "./terminal-menu";
 import { TERMINAL_LIMIT, endedTerminalTargets, liveTerminalCount, runningTerminalTargets, terminalCounts, terminalResultMatches } from "./session-order.mjs";
 import { InitializationGate } from "./initialization";
 import { EnvironmentStorage } from "./environment-storage";
+import { EnvironmentReplaced } from "./environment-package";
 import { ProjectRecovery } from "./project-recovery";
 import { DesktopPanes, accountDisplayKey, useAccountDesktops, useRecentDisplays } from "./account-desktops";
 import {
@@ -1509,45 +1510,47 @@ function App() {
       window.removeEventListener("cage-notification-click", onClicked);
     };
   }, []);
+  const showNotification = useCallback((event) => {
+    let detail;
+    try {
+      detail = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    const state = notificationViewRef.current;
+    const overlayOpen = Boolean(
+      state.settingsOpen ||
+      state.managementPage ||
+      state.desktopOpen ||
+      state.viewingAccountDesktop ||
+      state.showHome ||
+      state.safetyOpen ||
+      state.dialog,
+    );
+    const viewingTerminal = !overlayOpen && Boolean(
+      detail.tab_id && (state.layout.active === detail.tab_id || state.layout.other === detail.tab_id),
+    );
+    void dispatchDesktopNotification(detail, {
+      prefs: notificationPrefsRef.current,
+      viewState: { windowFocused: isWindowFocused(), viewingTerminal },
+      nativeAvailable,
+      native,
+      tr: state.tr,
+      connectionId: getClientContext().connection_id,
+      dedup: notificationDedupRef.current,
+      onFocus: (target) => {
+        window.dispatchEvent(new CustomEvent("cage-notification-click", { detail: target }));
+      },
+    }).catch(() => {});
+  }, []);
   useEffect(() => {
     // Notifications come only from this computer's own environment. A remote
-    // host's terminals never raise banners on the client.
+    // host's terminals never raise banners on the client. With the desktop
+    // pet they come through the stream of its bridge.
     const context = getClientContext();
-    if (!status?.ready || context.mode !== "local" || context.client_only) return;
+    if (!status?.ready || context.mode !== "local" || context.client_only || (isWindows && nativeAvailable())) return;
     const stream = new EventSource(runtimeURL("/notifications/events"));
-    stream.addEventListener("notification", (event) => {
-      let detail;
-      try {
-        detail = JSON.parse(event.data);
-      } catch {
-        return;
-      }
-      const state = notificationViewRef.current;
-      const overlayOpen = Boolean(
-        state.settingsOpen ||
-        state.managementPage ||
-        state.desktopOpen ||
-        state.viewingAccountDesktop ||
-        state.showHome ||
-        state.safetyOpen ||
-        state.dialog,
-      );
-      const viewingTerminal = !overlayOpen && Boolean(
-        detail.tab_id && (state.layout.active === detail.tab_id || state.layout.other === detail.tab_id),
-      );
-      void dispatchDesktopNotification(detail, {
-        prefs: notificationPrefsRef.current,
-        viewState: { windowFocused: isWindowFocused(), viewingTerminal },
-        nativeAvailable,
-        native,
-        tr: state.tr,
-        connectionId: getClientContext().connection_id,
-        dedup: notificationDedupRef.current,
-        onFocus: (target) => {
-          window.dispatchEvent(new CustomEvent("cage-notification-click", { detail: target }));
-        },
-      }).catch(() => {});
-    });
+    stream.addEventListener("notification", showNotification);
     return () => {
       stream.close();
     };
@@ -1562,6 +1565,7 @@ function App() {
       native,
       api,
       openTerminal: (terminalId) => window.dispatchEvent(new CustomEvent("cage-notification-click", { detail: { terminal_id: terminalId } })),
+      onNotification: showNotification,
     });
     companionBridgeRef.current = bridge;
     return () => {
@@ -2151,6 +2155,7 @@ function App() {
         return account ? accountDesktops.act(account, "browser-new", false, false, null, url) : openBrowserPage(url);
       }} />}
       <AppUpdateDialog updates={appUpdates} onStatus={setStatus} />
+      {status?.local_vm_storage && !isRemoteClient() && <EnvironmentReplaced job={status.job} onNotice={notify} />}
       {dialog && (
         <Modal
           title={dialogTitle(dialog, claudeProfiles.hideNames)}
@@ -2620,6 +2625,10 @@ function App() {
                           ? tr("正在调整环境存储")
                         : status.job.kind === "project"
                           ? tr("正在打开项目")
+                        : status.job.kind === "environment-export"
+                          ? tr("导出环境")
+                        : status.job.kind === "environment-import"
+                          ? tr("导入环境")
                           : tr("正在准备 Cage 环境")
                       : running
                         ? !status.ready
