@@ -112,6 +112,18 @@ cage agent call proxy.status
 
 `host_download:true` 明确允许主机联网下载这份订阅，仅用于订阅获取；环境不会因此获得直连回退。已有 Cage 代理时，可省略它让订阅经过现有代理。不要自动从本机浏览器、代理软件或其他 Agent 的凭据文件提取订阅。
 
+HTTPS 订阅支持在链接中指定 Basic 认证的用户名和密码。下载时只向原站发送认证头，跳转到其他主机或端口后不再发送。为便于刷新，完整链接会保存在本机受访问权限保护的代理配置文件中。请通过标准输入传入，勿写入命令行或日志。
+
+`proxy.edit` 可单独修改一个来源的节点解析。保留 `proxy.status` 返回的来源 `id`、`name` 和 `interval_hours`，按需设置 `node_dns_mode`。省略该字段时保留原设置。
+
+| 操作 | `node_dns_mode` | `node_dns` |
+| --- | --- | --- |
+| 手动指定，后续更新订阅时保留 | `custom` | 最多 4 个远程 HTTPS DoH 地址组成的数组。已有手动地址时省略数组可保留现值 |
+| 将来源当前的地址固定为手动设置 | `keep_current` | 省略。仅在 `can_keep_node_dns` 为真时使用 |
+| 移除手动设置并跟随最新来源 | `source` | 省略 |
+
+状态只列出解析服务的主机名。请通过受保护的输入文件或标准输入传递含私有路径或参数的地址。仅修改来源名称时不要把主机名当成完整地址重新提交。
+
 从本地 YAML 文件导入时，CLI 仍接收 JSON，YAML 原文放入 `content` 字段。可用 Node.js 读取私有文件并直接通过管道传入，避免将节点内容拼到命令行参数中：
 
 ```sh
@@ -194,6 +206,8 @@ cage agent call network.check --wait 5m
 ```
 
 以 `status.ready`、`vm_running` 以及 `safety` 中当前配置对应的网络检查与授权共同判断可用性；`status.network_open` 表示当前授权是否仍放行虚拟机外网，`status.network_paused` 表示用户已手动暂停联网，`proxy.status.network_open` 只说明代理本身是否就绪。外网未放行时虚拟机内的连接会被拒绝，`doctor` 会报告 `network_paused`、`network_checking` 或 `network_closed`，而不是 `environment_ready`；`cage run`、`cage shell` 和 `cage claude` 也会在 stderr 提示。网络暂停时保持用户的暂停意图，只有用户要求恢复联网才运行 `network.check`。完成首次引导使用 `initialization.set` 的 `{"action":"complete"}`，后台会再次核对环境与网络状态。
+
+当本地虚拟机的下载共享断开，且最近的检查报告在共享目录一项显示 `can_repair_share` 时，可手动执行 `cage agent call network.repair-share --wait 5m`。命令不接受目录参数，只尝试重新连接原来的下载目录，保留已有终端和其他项目。遇到占用、残留文件或路径不符时先按提示处理。手动暂停外网后，请先用 `network.check` 明确恢复联网意图。只有全部关键检查通过后才放行外网。
 
 换网络或睡眠唤醒后，后台会在需要时重新绑定物理网卡，并重新检查出口。恢复任务失败后保留待恢复状态，至少等待 15 秒再试；停止环境后不再排队恢复，手动暂停期间不会自动放行外网。最近一次保存的检查报告不能代替当前配置和当前运行实例的有效授权。
 

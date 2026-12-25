@@ -2,12 +2,87 @@ package workbench
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+// The callback observer runs in Debian, but all three desktop hosts decide
+// which link owns it. Exercise the printed-link API without starting SSH.
+func TestTerminalLoginManualLinkKeepsCallback(t *testing.T) {
+	s := testServer(t)
+	s.ready = true
+	a := claudeAccount{ID: strings.Repeat("a", 24), BrowserProfile: true, BrowserInstanceID: strings.Repeat("b", 24)}
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{a}}); err != nil {
+		t.Fatal(err)
+	}
+	terminal := newTerminalSession(nil)
+	terminal.id, terminal.kind = "source", "claude"
+	terminal.claudeAccountID, terminal.physicalProfile = a.ID, a.guestID()
+	s.terminals.sessions = map[string]*terminalSession{terminal.id: terminal}
+	defer terminal.stopPTY()
+	const base = "https://claude.com/cai/oauth/authorize?state=private-state&code_challenge=private-challenge&redirect_uri="
+	const manual = base + "https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback"
+	const auto = base + "http%3A%2F%2Flocalhost%3A45678%2Fcallback"
+	first, watch := terminal.beginLoginWatch(t.Context(), auto, a.guestID(), a.ID, a.BrowserInstanceID)
+	if watch == nil {
+		t.Fatal("automatic login did not start")
+	}
+	open := func(address string) *httptest.ResponseRecorder {
+		return request(s, "POST", "/api/terminals/source/login-link", s.origin, `{"url":"`+address+`"}`, true)
+	}
+	links := captureBrowserLinks(t, s)
+	deliver := s.browserDelivery
+	s.browserDelivery = func(context.Context, claudeAccount, browserLink) error { return context.Canceled }
+	if open(manual).Code == 200 || watch.ctx.Err() != nil {
+		t.Fatal("failed code page canceled the original login")
+	}
+	s.browserDelivery = deliver
+	for _, address := range []string{manual, manual, auto} {
+		w := open(address)
+		var result map[string]string
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result["login_request"] != first ||
+			strings.Contains(w.Body.String(), "private-") || watch.ctx.Err() != nil {
+			t.Fatal("reopening the same login lost the automatic return or exposed OAuth parameters")
+		}
+		if len(links) != 1 || <-links != (browserDelivery{a.ID, a.BrowserInstanceID, address}) {
+			t.Fatal("the original link did not reach its account browser")
+		}
+	}
+	w := open(strings.Replace(manual, "private-state", "different", 1))
+	var next map[string]string
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &next) != nil || next["login_request"] == "" ||
+		next["login_request"] == first || watch.ctx.Err() == nil {
+		t.Fatal("a new manual login must have its own return and retire the previous callback")
+	}
+}
+
+func TestTerminalLoginReturnCannotFollowAnotherAttempt(t *testing.T) {
+	const automatic = "https://claude.ai/oauth/authorize?state=one&code_challenge=test&redirect_uri=http://localhost:45123/callback"
+	const printed = "https://claude.ai/oauth/authorize?state=one&code_challenge=test&redirect_uri=https://platform.claude.com/oauth/code/callback"
+	for _, tc := range []struct{ name, link, profile, account, browser string }{
+		{"other account", printed, "default", "other", "a"},
+		{"other browser", printed, "default", "one", "b"},
+		{"other profile", printed, strings.Repeat("c", 24), "one", "a"},
+		{"other challenge", strings.Replace(printed, "challenge=test", "challenge=new", 1), "default", "one", "a"},
+		{"ambiguous state", printed + "&state=two", "default", "one", "a"},
+		{"other listener", strings.Replace(automatic, "45123", "45124", 1), "default", "one", "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := newTerminalSession(nil)
+			defer session.stopPTY()
+			first, watch := session.beginLoginWatch(t.Context(), automatic, "default", "one", "a")
+			next, _ := session.beginLoginWatch(t.Context(), tc.link, tc.profile, tc.account, tc.browser)
+			if first == next || next == "" || watch == nil || watch.ctx.Err() == nil {
+				t.Fatal("the previous callback can still claim the new login")
+			}
+		})
+	}
+}
 
 func TestTerminalLoginLinkUsesPersistentBrowser(t *testing.T) {
 	const address = "https://claude.com/cai/oauth/authorize?state=fixture&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback"

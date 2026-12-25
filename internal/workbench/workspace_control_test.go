@@ -226,3 +226,18 @@ func TestWorkspaceControlBridgeSecurityAndEndToEndMCP(t *testing.T) {
 		t.Fatalf("workspace_get_status leaked reserved term %q: %s", word, statusOut)
 	}
 }
+
+func TestMigrationUsesOnlyItsLaunchingWorkbench(t *testing.T) {
+	s := &Server{profile: t.TempDir(), exe: filepath.Join(t.TempDir(), "Second installation", "cage")}
+	envFor := s.hostPluginEnv(nil)
+	for _, test := range []struct{ name, kind, want string }{
+		{"environment-import", hostbridge.KindHost, "WORKBENCH_EXECUTABLE=" + s.exe},
+		{"environment-import", hostbridge.KindGuest, ""},
+		{"other", hostbridge.KindHost, ""},
+	} {
+		env, err := envFor(t.Context(), hostbridge.Manifest{Name: test.name, Kind: test.kind})
+		if err != nil || strings.Join(env, "\n") != test.want {
+			t.Fatalf("%s/%s: %v %v", test.name, test.kind, env, err)
+		}
+	}
+}

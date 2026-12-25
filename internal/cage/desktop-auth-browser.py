@@ -548,10 +548,25 @@ def activate_legacy(pid):
         raise OSError("Application window did not become active")
 
 
+def browser_options(home):
+    settings = home.parent / "browser.json"
+    options = json.loads(settings.read_text()) if settings.is_file() else {}
+    imported = settings.with_name('browser-state.json')
+    if imported.is_symlink():
+        raise ValueError('Unexpected imported browser settings')
+    if imported.is_file():
+        engine = json.loads(imported.read_text())['engine']
+        if engine not in ('firefox', 'chrome'):
+            raise ValueError('Unsupported imported browser')
+        if engine == 'chrome' and not os.access(CHROME, os.X_OK):
+            raise RuntimeError('Install Chrome to open the imported browser login data')
+        options['engine'] = engine
+    return options
+
+
 def serve_account_browser(browser_only):
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
-    settings = Path.home().parent / "browser.json"
-    options = json.loads(settings.read_text()) if settings.is_file() else {}
+    options = browser_options(Path.home())
     home = browser_address(options.get("home", "about:newtab"))
     chrome = options.get("engine") == "chrome" and os.access(CHROME, os.X_OK)
     profile = firefox_profile()
@@ -576,6 +591,9 @@ def serve_account_browser(browser_only):
             if not children:
                 prepare_profile(profile)
             command = [FIREFOX, *browser_flags(profile), "--new-tab" if children else "--new-window"]
+        session_restore = Path.home().parent / 'browser-session.pending'
+        if not children and session_restore.is_file():
+            command.append('--restore-last-session')
         already_open = bool(children)
         child = subprocess.Popen([*command, handoff(address)], env=env, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -586,6 +604,7 @@ def serve_account_browser(browser_only):
         else:
             if code:
                 raise OSError("browser could not open the page")
+        session_restore.unlink(missing_ok=True)
         # On cold launch Openbox focuses the new window when it is mapped.
         if already_open and not browser_only:
             activate(children[0].pid)

@@ -50,7 +50,9 @@ try {
       };
       await checkMenu(actionMenu, more);
       await actionMenu.getByRole("menuitem", { name: "打开文件", exact: true }).click();
-      await page.getByRole("tab", { name: "文件 · alpha" }).waitFor();
+      const editor = page.locator(".editor-header:visible");
+      await editor.getByRole("button", { name: "恢复编辑器", exact: true }).waitFor();
+      assert.equal(await editor.getByRole("tablist").count(), 0, "a single editor needs no tab strip");
       assert.equal(state.tabs.find(tab => tab.kind === "editor").workspace, projectA);
       // Pin beta via right-click context menu on the project disclosure.
       await betaRegion.locator(".project-disclosure").click({ button: "right" });
@@ -149,7 +151,7 @@ try {
       await removeDialog.getByRole("button", { name: "取消", exact: true }).click();
       await more.click();
       await actionMenu.getByRole("menuitem", { name: "打开文件", exact: true }).click();
-      await page.getByRole("button", { name: "关闭 文件 · alpha", exact: true }).click();
+      await editor.getByRole("button", { name: "关闭", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "关闭编辑器", exact: true }).click();
       // Window 1 sets alpha's colour, then Window 2 removes alpha: alpha's stored marker is cleared while beta's green survives.
       appearance = await openAppearance("alpha");
@@ -192,12 +194,15 @@ try {
       await page.getByRole("button", { name: "收起侧栏" }).click();
       await page.keyboard.press(`${modifier}+Shift+Enter`);
       await page.getByRole("menuitem", { name: "普通终端" }).click();
-      await page.waitForFunction(() => document.querySelector("header.terminal-chrome .current-title")?.textContent === "终端 2");
+      await header.getByRole("tab", { name: "beta · 终端 2", selected: true }).waitFor();
       assert.equal(state.terminals[1].workspace, projectB);
       await page.evaluate(() => window.cageNativeAction("newTerminal"));
       await page.getByRole("menuitem", { name: "Claude 终端" }).waitFor();
       await page.keyboard.press("Escape");
-      assert.equal(await page.locator(":focus").getAttribute("title"), projectB);
+      // The icon hint temporarily moves the title into an accessible label.
+      const anchor = header.locator(".content-breadcrumb > button");
+      assert.ok(await anchor.evaluate(node => node === document.activeElement));
+      assert.equal(await page.getByRole("tooltip").textContent(), projectB);
       // Rename works even when the environment is stopped.
       Object.assign(state.status, { ready: false, vm_running: false });
       await page.reload();

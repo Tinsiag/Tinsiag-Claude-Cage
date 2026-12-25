@@ -148,6 +148,11 @@ func (s *Server) writeHostnameMetadata(ctx context.Context, instance string, pro
 	}
 	next := *profile
 	next.Hostname = profileHostname
+	if profile.Migration != nil {
+		migration := *profile.Migration
+		migration.Hardware.Hostname = profileHostname
+		next.Migration = &migration
+	}
 	if err := guestprofile.Replace(s.profile, &next); err != nil {
 		return fmt.Errorf("写入设备配置失败: %w", err)
 	}

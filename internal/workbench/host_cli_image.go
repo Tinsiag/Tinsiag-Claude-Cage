@@ -26,8 +26,6 @@ const (
 	cliAltV = "\x1bv"
 )
 
-const maxImagePixels = 40_000_000
-
 var errCLIImageSize = errors.New("图片不能超过 20 MB 或 4000 万像素")
 
 // cliImagePaste delivers an image on the host clipboard to a guest program.

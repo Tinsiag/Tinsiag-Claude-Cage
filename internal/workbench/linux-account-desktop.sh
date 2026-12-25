@@ -338,6 +338,9 @@ for _ in {1..60}; do
   sleep .1
 done
 gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets/aliases/default --method org.freedesktop.DBus.Properties.Get org.freedesktop.Secret.Collection Locked | grep -q false
+if [[ -s "$base/browser-authorization.json" ]]; then
+  /usr/bin/python3 -I /usr/local/lib/desktop-auth-import.py "$base" --browser
+fi
 if [[ -x /usr/local/libexec/desktop-files ]]; then
   /usr/local/libexec/desktop-files &
   files_pid=$!

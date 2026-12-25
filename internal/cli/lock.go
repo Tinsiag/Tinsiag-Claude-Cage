@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -17,7 +18,12 @@ import (
 // locks/, kept for the next run: a crashed holder releases it with its
 // process.
 func (e *app) lockVM(ctx context.Context, name string) (unlock func(), err error) {
-	dir := e.state.Path("locks")
+	return LockVM(ctx, string(e.state), name, e.io.Stderr)
+}
+
+// LockVM also excludes startup and disk replacement while an offline backup is streaming.
+func LockVM(ctx context.Context, state, name string, stderr io.Writer) (func(), error) {
+	dir := filepath.Join(state, "locks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -37,7 +43,7 @@ func (e *app) lockVM(ctx context.Context, name string) (unlock func(), err error
 			return func() { f.Close() }, nil
 		}
 		if !told {
-			fmt.Fprintf(e.io.Stderr, "Waiting for another agent-vm that is working on '%s'...\n", name)
+			fmt.Fprintf(stderr, "Waiting for another agent-vm that is working on '%s'...\n", name)
 			told = true
 		}
 		select {

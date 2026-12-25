@@ -3,8 +3,16 @@ package vm
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/lima-vm/lima/v2/pkg/downloader"
+	"github.com/lima-vm/lima/v2/pkg/limatype"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 // ImageDownloadMarker starts the line that names why each Debian image
@@ -90,4 +98,60 @@ func imageDownloadCause(text string) string {
 		}
 	}
 	return "other"
+}
+
+// Only a fresh template needs the distribution image. Keep the parent storage
+// lease through image preparation so a concurrent move cannot split the cache.
+// On a detached drive or during a move the clone still has its own storage.
+func useCloneImageCache(profile string, images []limatype.Image) func() {
+	root := storagepath.CloneRoot(profile)
+	if root == profile {
+		return func() {}
+	}
+	const key = "CAGE_LIMA_CACHE_DIR"
+	original, wasSet := os.LookupEnv(key)
+	cache := original
+	lease, location, err := cage.AcquireStorageUse(root)
+	if err == nil {
+		cache = filepath.Join(location.Directory, "cache", "lima")
+	}
+	dirs := []string{cache}
+	// Earlier installations used Lima's standard per-user cache.
+	if dir, err := os.UserCacheDir(); err == nil {
+		dirs = append(dirs, filepath.Join(dir, "lima"))
+	}
+	if hit := preferCachedImage(images, dirs); hit != "" {
+		cache = hit
+	}
+	if cache != "" {
+		os.Setenv(key, cache)
+	}
+	return func() {
+		if wasSet {
+			os.Setenv(key, original)
+		} else {
+			os.Unsetenv(key)
+		}
+		if lease != nil {
+			lease.Close()
+		}
+	}
+}
+
+// All mirrors in the template carry the same pinned digest for each arch.
+// A cached mirror must be tried before any network request to the first URL.
+func preferCachedImage(images []limatype.Image, dirs []string) string {
+	for _, dir := range dirs {
+		for i, img := range images {
+			if !limatype.IsNativeArch(img.Arch) || img.Digest.Validate() != nil || img.Digest.Algorithm() != "sha512" || !strings.HasPrefix(img.Location, "https://") {
+				continue
+			}
+			if _, err := downloader.Cached(img.Location, downloader.WithCacheDir(dir), downloader.WithExpectedDigest(img.Digest)); err == nil {
+				copy(images[1:i+1], images[:i])
+				images[0] = img
+				return dir
+			}
+		}
+	}
+	return ""
 }

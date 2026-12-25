@@ -25,7 +25,8 @@ type Options controlapi.GuestOptions
 type Profile struct {
 	Version int `json:"version"`
 	Options
-	ExtensionSuffix string `json:"extension_suffix"`
+	ExtensionSuffix string     `json:"extension_suffix"`
+	Migration       *Migration `json:"migration,omitempty"`
 }
 
 // Matches treats unspecified inputs as requests to reuse the generated value.
@@ -223,6 +224,11 @@ func (p *Profile) Validate() error {
 	}
 	if p.WorkHomePath() == p.BrowserHomePath() {
 		return errors.New("两个账户不能共用主目录")
+	}
+	if p.Migration != nil {
+		if err := p.Migration.Validate(p.Hostname); err != nil {
+			return err
+		}
 	}
 	return p.Options.Validate()
 }

@@ -431,6 +431,8 @@ func (b *workspaceControlBridge) scheduleReload() {
 			return
 		}
 		defer s.op.Unlock()
+		s.hostPagesMu.Lock()
+		defer s.hostPagesMu.Unlock()
 		s.mu.Lock()
 		closing, ready := s.closing, s.ready
 		s.mu.Unlock()
@@ -439,20 +441,26 @@ func (b *workspaceControlBridge) scheduleReload() {
 		}
 		s.closeHostTools()
 		if ready || !s.hostToolsView().Enabled {
-			s.ensureHostTools()
+			s.ensureHostToolsLocked()
 		}
 	}()
 }
 
-// workspaceControlPluginEnv injects the ephemeral loopback control endpoint
-// ONLY into the workspace-control host plugin process.
-func (s *Server) workspaceControlPluginEnv(control *workspaceControlBridge) func(context.Context, hostbridge.Manifest) ([]string, error) {
+// Keep private launch information scoped to the host plugin that needs it.
+func (s *Server) hostPluginEnv(control *workspaceControlBridge) func(context.Context, hostbridge.Manifest) ([]string, error) {
 	return func(ctx context.Context, manifest hostbridge.Manifest) ([]string, error) {
 		env, err := s.pluginSettingsEnv(ctx, manifest)
 		if err != nil {
 			return nil, err
 		}
-		if control != nil && manifest.Name == workspaceControlPlugin && manifest.Kind == hostbridge.KindHost {
+		if manifest.Kind != hostbridge.KindHost {
+			return env, nil
+		}
+		if manifest.Name == "environment-import" {
+			// A second installation may have a different controller build.
+			env = append(env, "WORKBENCH_EXECUTABLE="+s.exe)
+		}
+		if control != nil && manifest.Name == workspaceControlPlugin {
 			env = append(env,
 				"WORKSPACE_CONTROL_URL="+control.URL(),
 				"WORKSPACE_CONTROL_TOKEN="+control.Token(),

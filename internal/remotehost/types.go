@@ -67,8 +67,9 @@ func (m ServerManifest) Public() PublicManifest {
 // ConnectSecrets are never serialized or persisted. Connect copies the
 // passphrase before returning and clears that copy after SSH authentication.
 type ConnectSecrets struct {
-	Deploy     bool   `json:"-"`
-	Passphrase []byte `json:"-"`
+	MacConfirmation string `json:"-"`
+	Deploy          bool   `json:"-"`
+	Passphrase      []byte `json:"-"`
 }
 
 type ConnectionRef struct {
@@ -78,6 +79,7 @@ type ConnectionRef struct {
 }
 
 type ConnectionState struct {
+	Mac          *MacAction      `json:"mac,omitempty"`
 	State        string          `json:"state"`
 	ConnectionID string          `json:"connection_id,omitempty"`
 	HostID       string          `json:"host_id,omitempty"`
@@ -90,9 +92,10 @@ type ConnectionState struct {
 }
 
 type Error struct {
-	Code    string   `json:"code"`
-	Message string   `json:"message"`
-	HostKey *HostKey `json:"host_key,omitempty"`
+	Mac     *MacAction `json:"mac,omitempty"`
+	Code    string     `json:"code"`
+	Message string     `json:"message"`
+	HostKey *HostKey   `json:"host_key,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }

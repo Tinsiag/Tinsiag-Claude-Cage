@@ -71,25 +71,6 @@
 .plugin-search input { flex: 1; min-width: 0; border: 0; padding: 0; background: transparent; color: var(--ink); font: inherit; font-size: 0.9286rem; outline: none; }
 .plugin-search input::-webkit-search-cancel-button { cursor: pointer; }
 .plugin-sidebar-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: clip; margin-inline-end: -12px; padding: 4px 12px 20px 0; }
-.plugin-sidebar-notice {
-  display: flex;
-  width: calc(100% - 24px);
-  margin: 6px 12px 8px;
-  padding: 10px 12px;
-  gap: 10px;
-  align-items: flex-start;
-  justify-content: flex-start;
-  text-align: left;
-  border: 1px solid color-mix(in srgb, var(--warning, #af7a22) 45%, var(--line));
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--warning, #af7a22) 9%, var(--paper));
-  color: var(--ink);
-  white-space: normal;
-}
-.plugin-sidebar-notice > svg { flex: none; margin-top: 1px; color: var(--warning, #af7a22); }
-.plugin-sidebar-notice strong, .plugin-sidebar-notice small { display: block; }
-.plugin-sidebar-notice strong { font-size: 0.9286rem; font-weight: 600; }
-.plugin-sidebar-notice small { margin-top: 2px; color: var(--muted); font-size: 0.8214rem; line-height: 1.5; }
 .plugin-sidebar-section { margin-top: 4px; }
 .plugin-sidebar-heading { display: flex; align-items: center; padding: 0 8px 0 6px; height: 30px; }
 .plugin-sidebar-heading > button:first-child {

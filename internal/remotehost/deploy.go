@@ -100,30 +100,39 @@ func (p *uploadProgress) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func cloudEntry(ctx context.Context, client *ssh.Client, p HostProfile, deploy bool, phase func(string)) ([]byte, error) {
-	return cloudEntryWithPayloadDir(ctx, client, p, deploy, phase, "")
+func cloudEntry(ctx context.Context, client *ssh.Client, p HostProfile, secrets ConnectSecrets, phase func(string)) ([]byte, error) {
+	return cloudEntryWithPayloadDir(ctx, client, p, secrets, phase, "")
 }
 
-func cloudEntryWithPayloadDir(ctx context.Context, client *ssh.Client, p HostProfile, deploy bool, phase func(string), payloadDir string) ([]byte, error) {
+func cloudEntryWithPayloadDir(ctx context.Context, client *ssh.Client, p HostProfile, secrets ConnectSecrets, phase func(string), payloadDir string) ([]byte, error) {
+	if secrets.MacConfirmation != "" && p.Platform != "darwin" {
+		return nil, failure("platform_mismatch", "云端系统与保存的主机类型不一致，请检查远程主机设置")
+	}
 	command, err := ServerEntryCommand(p)
 	if err != nil {
 		return nil, err
 	}
-	if p.Platform == "linux" && p.Executable == "cage" {
+	if p.Platform == "darwin" || (p.Platform == "linux" && p.Executable == "cage") {
 		// 已有程序的 server-entry 失败时可能写日志，使新配置目录不再为空。
 		control := `"$(dirname -- "${CLAUDE_CAGE_CONFIG:-$HOME/.claude-cage/config.json}")/control.json"`
+		check := ""
 		if p.ConfigPath != "" {
-			// 显式路径按远端 Linux 的规则清理，与 Cage 读取配置时一致。
+			// 显式路径按远端 POSIX 规则清理，与 Cage 读取配置时一致。
 			control = shellQuote(path.Join(path.Dir(path.Clean(p.ConfigPath)), "control.json"))
+			if p.Platform == "darwin" {
+				config := shellQuote(path.Clean(p.ConfigPath))
+				check = "[ -f " + config + " ] && [ -r " + config + " ] || exit 1; "
+			}
 		}
-		command = "exec sh -c " + shellQuote("[ -f "+control+" ] && "+command)
+		command = "exec sh -c " + shellQuote("[ -f "+control+" ] || exit 1; "+check+command)
 	}
 	if out, err := runSSH(client, command, nil); err == nil {
 		return out, nil
 	}
-	if p.Platform == "windows" {
-		// A Windows host must never fall through to the Linux/rootless-Docker
-		// installer. Provisioning the interactive user is a separate operation.
+	switch p.Platform {
+	case "darwin":
+		return macEntry(ctx, client, p, secrets.MacConfirmation, phase)
+	case "windows":
 		return nil, failure("windows_server_not_ready", "Windows Cage 服务尚未就绪，请检查已部署的服务和配置路径；不能在此主机运行 Linux 部署包")
 	}
 	phase("cloud_detect")
@@ -133,7 +142,7 @@ func cloudEntryWithPayloadDir(ctx context.Context, client *ssh.Client, p HostPro
 	}
 	switch result := string(out); result {
 	case "missing", "missing:amd64", "missing:arm64":
-		if !deploy {
+		if !secrets.Deploy {
 			return nil, failure("deployment_required", "此主机尚未部署 Cage。部署将在 SSH 用户的目录中安装 Cage 和独立容器环境。")
 		}
 		arch := "amd64" // 兼容旧版的 missing 探测结果。

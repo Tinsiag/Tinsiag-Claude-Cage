@@ -22,6 +22,10 @@ func NewManager(store *Store) *Manager {
 }
 
 func cloneState(state ConnectionState) ConnectionState {
+	if state.Mac != nil {
+		action := *state.Mac
+		state.Mac = &action
+	}
 	if state.HostKey != nil {
 		key := *state.HostKey
 		state.HostKey = &key
@@ -62,7 +66,8 @@ func (m *Manager) Connect(hostID string, secrets ConnectSecrets) (ConnectionStat
 	m.cancel = cancel
 	id := newID()
 	m.state = ConnectionState{State: "connecting", ConnectionID: id, HostID: p.ID, Phase: "ssh_connect", Message: "正在连接远程主机"}
-	private := ConnectSecrets{Deploy: secrets.Deploy, Passphrase: append([]byte(nil), secrets.Passphrase...)}
+	private := secrets
+	private.Passphrase = append([]byte(nil), secrets.Passphrase...)
 	m.workers.Add(1)
 	go func() {
 		defer m.workers.Done()
@@ -97,6 +102,7 @@ func (m *Manager) run(ctx context.Context, p HostProfile, id string, secrets Con
 			m.state.ErrorCode = structured.Code
 			m.state.Message = structured.Message
 			m.state.HostKey = structured.HostKey
+			m.state.Mac = structured.Mac
 		}
 		if m.cancel != nil {
 			m.cancel()

@@ -11,6 +11,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 func (s *Server) localVMStorage() bool {
@@ -167,7 +168,7 @@ func (s *Server) environmentStorage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		suggested := ""
-		if !location.Custom && !location.HasEnvironment {
+		if !location.Custom && !location.HasEnvironment && storagepath.CloneRoot(s.profile) == s.profile {
 			initialization, err := s.initializationState()
 			if err != nil {
 				requestError(w, err)

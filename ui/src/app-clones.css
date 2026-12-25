@@ -1,0 +1,15 @@
+.app-clones > p { text-wrap: balance; }
+.app-clones form { margin-top: 16px; }
+.clone-create { display: flex; gap: 10px; }
+.clone-create input {
+  min-width: 0; flex: 1; padding: 9px 12px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--input); color: var(--ink); font: inherit;
+}
+.clone-create button { max-width: 55%; }
+.clone-list { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--line); }
+.clone-list button {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px;
+  color: var(--muted); background: transparent; border: 0; box-shadow: none;
+}
+.clone-list button:hover:not(:disabled) { background: var(--hover); }
+.clone-list bdi { flex: 1; text-align: start; color: var(--strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -97,7 +97,23 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 		if u, e := url.Parse(src.URL); e == nil {
 			host = u.Hostname()
 		}
-		sources = append(sources, map[string]any{"id": src.ID, "name": src.Name, "remote": src.URL != "", "host": host, "interval_hours": src.Interval, "updated_at": src.Updated, "error": src.Error, "usage": src.Usage, "nodes": nodes, "skipped": src.Skipped})
+		dnsMode, dnsHosts, sourceDNSHosts, canKeepDNS := src.NodeDNSSummary()
+		sources = append(sources, map[string]any{
+			"id":                    src.ID,
+			"name":                  src.Name,
+			"remote":                src.URL != "",
+			"host":                  host,
+			"interval_hours":        src.Interval,
+			"updated_at":            src.Updated,
+			"error":                 src.Error,
+			"usage":                 src.Usage,
+			"nodes":                 nodes,
+			"skipped":               src.Skipped,
+			"node_dns_mode":         dnsMode,
+			"node_dns_hosts":        dnsHosts,
+			"source_node_dns_hosts": sourceDNSHosts,
+			"can_keep_node_dns":     canKeepDNS,
+		})
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
@@ -225,6 +241,9 @@ func checkProxyInput(action string, in proxyInput) error {
 	if in.ConfirmRefresh != "" && (action != "refresh" && action != "import-local" || in.Content != "" || in.URL != "" || in.HostDownload) {
 		return errors.New("确认更新时仅需提供来源 id 和首次更新的作业 confirm_refresh")
 	}
+	if action != "edit" && (in.NodeDNSMode != "" || len(in.NodeDNS) > 0) {
+		return errors.New("仅 proxy.edit 支持设置来源的节点 DNS")
+	}
 	switch action {
 	case "import":
 		if in.ID != "" {
@@ -239,8 +258,8 @@ func checkProxyInput(action string, in proxyInput) error {
 		if in.URL == "" && strings.TrimSpace(in.Content) == "" {
 			return errors.New("缺少 content 或 url：content 填写整份 Clash/Mihomo 配置或节点分享链接文本，url 填写 HTTPS 订阅链接")
 		}
-		if in.URL != "" && !subscriptionURL(in.URL) {
-			return errors.New("订阅需要完整的 HTTPS 网址，不支持地址内用户名和密码")
+		if in.URL != "" && !managedproxy.ValidSubscriptionURL(in.URL) {
+			return errors.New("订阅需要完整的 HTTPS 网址")
 		}
 		if len(in.Content) > managedproxy.MaxImport {
 			return errors.New("配置为空或超过 8 MiB")
@@ -260,8 +279,24 @@ func checkProxyInput(action string, in proxyInput) error {
 			if strings.TrimSpace(in.Name) == "" || len(in.Name) > 100 || in.Interval < 0 || in.Interval > 168 {
 				return errors.New("名称或更新间隔无效")
 			}
-			if in.URL != "" && !subscriptionURL(in.URL) {
+			if in.URL != "" && !managedproxy.ValidSubscriptionURL(in.URL) {
 				return errors.New("订阅需要完整的 HTTPS 网址")
+			}
+			switch in.NodeDNSMode {
+			case "":
+				if len(in.NodeDNS) > 0 {
+					return errors.New("设置 node_dns 时需要将 node_dns_mode 设为 custom")
+				}
+			case "source", "keep_current":
+				if len(in.NodeDNS) > 0 {
+					return errors.New("node_dns_mode 为 source 或 keep_current 时不能同时提供 node_dns")
+				}
+			case "custom":
+				if _, err := managedproxy.ValidateManualNodeDNS(in.NodeDNS); err != nil {
+					return err
+				}
+			default:
+				return errors.New("node_dns_mode 只能选择 source、custom 或 keep_current")
 			}
 		}
 		if action == "edit-node" {
@@ -327,12 +362,73 @@ func checkProxyInput(action string, in proxyInput) error {
 	return nil
 }
 
-func subscriptionURL(raw string) bool {
-	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
-}
-
 var errSubscriptionNeedsHostDownload = errors.New("还没有已应用的 Cage 代理，无法经代理下载订阅；首次导入请勾选“通过主机网络下载这份订阅”（Agent 接口传 host_download: true），或粘贴订阅内容导入")
+
+// Save an override separately from the source list. Only a change in
+// effective node policies requires a core check or reload.
+func (s *Server) saveSourceDNS(p managedproxy.Store, cfg cage.Config, index int, in proxyInput, migrating bool) error {
+	before, beforeErr := p.SourceDNSPolicies()
+	src := &p.Sources[index]
+	switch in.NodeDNSMode {
+	case "source":
+		src.ManualNodeDNS = nil
+	case "custom":
+		cleaned, err := managedproxy.ValidateManualNodeDNS(in.NodeDNS)
+		if err != nil {
+			return err
+		}
+		if len(cleaned) > 0 {
+			src.ManualNodeDNS = cleaned
+		} else if len(src.ManualNodeDNS) == 0 {
+			return errors.New("请填写至少 1 个远程 HTTPS DoH 地址")
+		} else if _, err := managedproxy.ValidateManualNodeDNS(src.ManualNodeDNS); err != nil {
+			return err
+		}
+	case "keep_current":
+		preserved, err := managedproxy.PreserveCurrentNodeDNS(src.NodeDNS)
+		if err != nil {
+			return err
+		}
+		src.ManualNodeDNS = preserved
+	default:
+		return errors.New("node_dns_mode 只能选择 source、custom 或 keep_current")
+	}
+	after, err := p.SourceDNSPolicies()
+	if err != nil {
+		return err
+	}
+	if beforeErr == nil && managedproxy.EqualSourceDNSPolicies(before, after) {
+		return p.Save(s.profile)
+	}
+
+	ctx := s.operationContext()
+	if _, ok := p.Find(p.Selected); ok && !migrating {
+		if cfg.ProxyRevision != "" && cfg.ProxyRevision == p.Revision && cfg.ProxyURL == p.Endpoint() && proxyInterfaceCoreRunning(ctx, s.profile, p) {
+			// applyProxy validates before revoking the current route. A DNS
+			// edit has no permission to undo a manual network pause.
+			return s.applyProxy(p, cfg, proxyApplyOptions{savedMessage: "设置已保存，外网尚未恢复；请重新检查联网条件"})
+		}
+	} else {
+		// Runtime validates all unblocked nodes; a temporary route must
+		// never become the user's selection.
+		blocked := p.BlockedNodes()
+		for _, source := range p.Sources {
+			for _, node := range source.Nodes {
+				if blocked[node.ID] == "" {
+					if err := validateProxyCore(ctx, s.profile, p.ForNodeValidation(node.ID)); err != nil {
+						return err
+					}
+					return p.Save(s.profile)
+				}
+			}
+		}
+		return p.Save(s.profile)
+	}
+	if err := validateProxyCore(ctx, s.profile, p); err != nil {
+		return err
+	}
+	return p.Save(s.profile)
+}
 
 func (s *Server) subscriptionClient(host bool) (*http.Client, error) {
 	cfg, err := loadConfig(s.configPath)
@@ -354,13 +450,9 @@ func (s *Server) subscriptionClient(host bool) (*http.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &http.Client{Transport: &http.Transport{Proxy: nil, DialContext: e.DialContext}, Timeout: 30 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if len(via) >= 3 || r.URL.Scheme != "https" || r.URL.User != nil {
-			return errors.New("订阅重定向被拒绝")
-		}
-		return nil
-	}}, nil
+	return managedproxy.SubscriptionClient(&http.Transport{Proxy: nil, DialContext: e.DialContext}), nil
 }
+
 func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64) (result error) {
 	// A later manual mutation supersedes any outstanding confirmation.
 	// Automatic refreshes compare the source timestamp and applied revision below.
@@ -390,7 +482,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			// Re-importing a saved local source that dropped a hop of the applied
 			// route is confirmed like a source refresh: the reviewed content of
 			// that job replaces the source and the route is cleared (#1574).
-			action, in = "refresh", proxyInput{ID: in.ID, ConfirmRefresh: confirm}
+			action, in.ConfirmRefresh = "refresh", confirm
 		}
 	}
 	if action == "stop" {
@@ -522,16 +614,18 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		if strings.TrimSpace(in.Name) == "" || len(in.Name) > 100 || in.Interval < 0 || in.Interval > 168 {
 			return errors.New("名称或更新间隔无效")
 		}
-		p.Sources[index].Name = strings.TrimSpace(in.Name)
+		p.Sources[index].Name = managedproxy.SourceDisplayName(in.Name)
 		p.Sources[index].Interval = in.Interval
 		if in.URL != "" {
-			u, e := url.Parse(in.URL)
-			if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			if !managedproxy.ValidSubscriptionURL(in.URL) {
 				return errors.New("订阅需要完整的 HTTPS 网址")
 			}
 			p.Sources[index].URL = in.URL
 		}
-		return p.Save(s.profile)
+		if in.NodeDNSMode == "" {
+			return p.Save(s.profile)
+		}
+		return s.saveSourceDNS(p, cfg, index, in, migrating)
 	} else {
 		var data []byte
 		usage := ""
@@ -562,7 +656,11 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			} else if in.Content != "" {
 				return errors.New("订阅来源从订阅链接更新，不能用粘贴的内容替换")
 			}
-			in.Name, in.URL, in.Interval = src.Name, src.URL, src.Interval
+			// A local re-import has already resolved the signed choice. Restoring
+			// the previous URL here could silently undo a file-only import.
+			if localHandle == "" {
+				in.Name, in.URL, in.Interval = src.Name, src.URL, src.Interval
+			}
 		} else {
 			data = []byte(in.Content)
 			if action != "import-local" {
@@ -689,6 +787,8 @@ type proxyApplyOptions struct {
 	// Startup checks the network after guest services are ready. Keep the
 	// gate closed until then, including while repairing an interrupted update.
 	checkAfterAttach bool
+	// Optional prefix used when settings are committed but egress recovery fails.
+	savedMessage string
 }
 
 func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, opt proxyApplyOptions) (returned error) {
@@ -740,7 +840,11 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, opt proxyAppl
 			_ = previous.Save(s.profile)
 			_ = writePrivate(s.configPath, old)
 		} else if returned != nil && !errors.Is(returned, context.Canceled) {
-			returned = fmt.Errorf("代理节点已保存，外网尚未恢复；请重新检查联网条件：%w", usererror.Display("恢复联网", returned, "请重新检测；仍失败时导出诊断包。"))
+			prefix := opt.savedMessage
+			if prefix == "" {
+				prefix = "代理节点已保存，外网尚未恢复；请重新检查联网条件"
+			}
+			returned = fmt.Errorf("%s：%w", prefix, usererror.Display("恢复联网", returned, "请重新检测；仍失败时导出诊断包。"))
 		}
 	}()
 	p.Revision = managedproxy.Token()

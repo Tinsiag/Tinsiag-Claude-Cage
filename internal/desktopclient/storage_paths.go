@@ -42,7 +42,9 @@ func validateHostProjectData(root, profile string) error {
 	}
 	defaultProfile := filepath.Join(home, ".claude-cage")
 	// Independent profiles also protect disks and backups of the default workload.
-	if !paths.Equal(profile, defaultProfile) {
+	// A clone already protects its own root, whose private list would
+	// otherwise prohibit the clone from mounting its own transfers.
+	if !paths.Equal(storagepath.CloneRoot(profile), defaultProfile) {
 		private, err := PrivateProjectDirectories(defaultProfile)
 		if err != nil {
 			return err

@@ -102,13 +102,24 @@ func TestTransferredDropsUnsafeNodes(t *testing.T) {
 	}
 }
 
+func TestTransferredKeepsLoginAndNodeDNS(t *testing.T) {
+	s := transferStore(t)
+	const address = "https://user:pass%3A1@example.com/sub"
+	s.Sources[0].URL, s.Sources[0].ManualNodeDNS = address, []string{"https://dns.example.com/dns-query"}
+	got, dropped := transferred(t, s)
+	if src := got.Sources[0]; dropped != 0 || src.URL != address || !reflect.DeepEqual(src.ManualNodeDNS, s.Sources[0].ManualNodeDNS) {
+		t.Fatalf("dropped %d, source %+v", dropped, src)
+	}
+}
+
 func TestTransferredChecksSourceSettings(t *testing.T) {
 	s := transferStore(t)
 	s.Sources[0].URL, s.Sources[0].Interval, s.Sources[0].NodeDNS = "http://127.0.0.1/", 1000, []string{"https://127.0.0.1/dns-query"}
+	s.Sources[0].ManualNodeDNS = []string{"https://192.168.1.1/dns-query"}
 	s.Sources[0].Nodes[0].Config["udp"] = true
 	got, dropped := transferred(t, s)
 	src := got.Sources[0]
-	if dropped != 0 || src.URL != "" || src.Interval != 0 || src.NodeDNS != nil || src.Nodes[0].Config["udp"] != false || src.Nodes[3].Config["udp"] != true {
+	if dropped != 0 || src.URL != "" || src.Interval != 0 || src.NodeDNS != nil || src.ManualNodeDNS != nil || src.Nodes[0].Config["udp"] != false || src.Nodes[3].Config["udp"] != true {
 		t.Fatalf("dropped %d, source %+v", dropped, src)
 	}
 	s.Auth = "not the credential of a Cage"

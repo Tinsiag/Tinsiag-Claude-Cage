@@ -109,7 +109,7 @@ func TestHostCLIPastesClipboardImage(t *testing.T) {
 	}
 	finished := make(chan error, 1)
 	go func() {
-		_, err := cliExchange(ctx, c, hostCLIRequest{Action: "run", Directory: dir, TTY: true, Cols: 80, Rows: 24}, tty, tty, io.Discard, tty)
+		_, err := cliMessages{}.cliExchange(ctx, c, hostCLIRequest{Action: "run", Directory: dir, TTY: true, Cols: 80, Rows: 24}, tty, tty, io.Discard, tty)
 		finished <- err
 	}()
 	until("guest-ready")

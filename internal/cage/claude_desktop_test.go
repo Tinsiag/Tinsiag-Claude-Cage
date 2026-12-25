@@ -13,12 +13,10 @@ import (
 	"testing"
 )
 
-func TestStandaloneBrowserDesktopCallback(t *testing.T) {
-	skipGuestScriptOnWindows(t)
-	cmd := exec.CommandContext(t.Context(), findPythonForTest(t), "-I", "desktop-files.test.py",
-		"FileBrokerTests.test_standalone_browser_returns_login_to_the_original_desktop")
+func TestPortableBrowserAuthorization(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), findPythonForTest(t), "-I", "desktop-auth-import.test.py")
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("desktop callback: %v\n%s", err, out)
+		t.Fatalf("browser authorization: %v\n%s", err, out)
 	}
 }
 

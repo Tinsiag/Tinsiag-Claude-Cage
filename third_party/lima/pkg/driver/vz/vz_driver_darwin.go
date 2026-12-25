@@ -52,6 +52,7 @@ var knownYamlProperties = []string{
 	"DNS",
 	"Env",
 	"Firmware",
+	"GuestIdentity", // hostname and both MACs are consumed by cidata and the network devices
 	"GuestInstallPrefix",
 	"HostResolver",
 	"Images",

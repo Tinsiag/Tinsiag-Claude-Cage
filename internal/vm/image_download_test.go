@@ -3,13 +3,16 @@ package vm
 import (
 	"context"
 	"crypto/sha512"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,6 +20,8 @@ import (
 	"github.com/lima-vm/lima/v2/pkg/fileutils"
 	"github.com/lima-vm/lima/v2/pkg/limatype"
 	"github.com/opencontainers/go-digest"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 // Real failures from the image downloader, joined as instance.Prepare joins
@@ -129,5 +134,51 @@ func TestImageDownloadSummaryNamesHostProxySettingsFailure(t *testing.T) {
 		if want := ImageDownloadMarker + " official:proxy-config:none"; got != want {
 			t.Errorf("%q: summary = %q, want %q", message, got, want)
 		}
+	}
+}
+
+func TestAppCloneReusesPinnedMirrorWithoutNetwork(t *testing.T) {
+	root := t.TempDir()
+	item, _ := storagepath.NewClone("secondary")
+	profile := filepath.Join(root, "clones", item.ID)
+	if err := os.MkdirAll(profile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(item)
+	if err := os.WriteFile(filepath.Join(profile, storagepath.CloneRecord), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("pinned operating system image")
+	sum := sha512.Sum512(payload)
+	pinned := digest.NewDigestFromBytes(digest.SHA512, sum[:])
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(payload) }))
+	defer server.Close()
+	old := http.DefaultTransport
+	http.DefaultTransport = server.Client().Transport
+	defer func() { http.DefaultTransport = old }()
+	arch := limatype.NewArch(runtime.GOARCH)
+	mirror := limatype.File{Location: server.URL + "/image.qcow2", Arch: arch, Digest: pinned}
+	t.Setenv("CAGE_LIMA_CACHE_DIR", filepath.Join(root, "state", "cache", "lima"))
+	if _, err := fileutils.DownloadFile(t.Context(), "", mirror, false, "fixture", arch, nil); err != nil {
+		t.Fatal(err)
+	}
+	server.Close()
+	own := filepath.Join(profile, "state", "cache", "lima")
+	t.Setenv("CAGE_LIMA_CACHE_DIR", own)
+	primary := mirror
+	primary.Location = server.URL + "/uncached.qcow2"
+	images := []limatype.Image{{File: primary}, {File: mirror}}
+	restore := useCloneImageCache(profile, images)
+	dest := filepath.Join(profile, "disk")
+	_, err := fileutils.DownloadFile(t.Context(), dest, images[0].File, false, "fixture", arch, nil)
+	restore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(dest); err != nil || string(b) != string(payload) || os.Getenv("CAGE_LIMA_CACHE_DIR") != own {
+		t.Fatal("wrong image or leaked cache", err)
+	}
+	if _, err := os.Stat(own); !os.IsNotExist(err) {
+		t.Fatal("duplicated cache")
 	}
 }

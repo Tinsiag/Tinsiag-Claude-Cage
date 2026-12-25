@@ -31,7 +31,7 @@ typedef struct {
     WebKitWebContext *web_context;
     WebKitUserContentManager *content;
     GdkRGBA background_color;
-    char *backend, *profile, *token, *smoke_output, *web_data, *web_cache;
+    char *backend, *profile, *app_title, *token, *smoke_output, *web_data, *web_cache;
     const char *storage_phase, *storage_marker;
     int port, result;
     guint backend_commands;
@@ -585,7 +585,7 @@ static void language_refreshed(JsonObject *object, const GError *error, gpointer
         gtk_button_set_label(GTK_BUTTON(app.retry), ui_text("重试连接"));
         gtk_button_set_label(GTK_BUTTON(app.existing), ui_text("打开现有环境保存文件"));
         gtk_button_set_label(GTK_BUTTON(app.complete), ui_text("保存后停止环境并完成更新"));
-        gtk_window_set_title(GTK_WINDOW(app.window), app.needs_update ? ui_text("Cage（更新待完成）") : "Cage");
+        gtk_window_set_title(GTK_WINDOW(app.window), app.needs_update ? ui_text("Cage（更新待完成）") : app.app_title);
         reply_json(pending->reply, pending->context, "true");
     }
     pending_free(pending);
@@ -1559,6 +1559,9 @@ static void bootstrapped(JsonObject *object, const GError *error, gpointer data)
         display_error(text_member(object, "message"));
         return;
     }
+    const char *clone_name = text_member(object, "clone_name");
+    g_free(app.app_title);
+    app.app_title = *clone_name ? g_strconcat("Cage · ", clone_name, NULL) : g_strdup("Cage");
     app.needs_update = strcmp(status, "ready") != 0;
     if (!strcmp(status, "upgrade_pending")) {
         gtk_label_set_text(GTK_LABEL(app.status), text_member(object, "message"));
@@ -1574,7 +1577,7 @@ static void bootstrapped(JsonObject *object, const GError *error, gpointer data)
     g_uri_unref(uri);
     app.ready = FALSE;
     install_bridge();
-    gtk_window_set_title(GTK_WINDOW(app.window), app.needs_update ? ui_text("Cage（更新待完成）") : "Cage");
+    gtk_window_set_title(GTK_WINDOW(app.window), app.needs_update ? ui_text("Cage（更新待完成）") : app.app_title);
     webkit_web_view_load_uri(app.web, url);
 }
 static void bootstrap(const char *option) {
@@ -1999,7 +2002,7 @@ int main(int argc, char **argv) {
     int status = g_application_run(G_APPLICATION(app.application), 1, argv);
     if (app.window) gtk_widget_destroy(app.window);
     g_object_unref(app.application);
-    g_free(app.backend); g_free(app.profile); g_free(app.token); g_free(app.smoke_output);
+    g_free(app.backend); g_free(app.profile); g_free(app.app_title); g_free(app.token); g_free(app.smoke_output);
     g_free(app.web_data); g_free(app.web_cache);
     g_clear_object(&app.web_context);
     g_clear_object(&app.content);

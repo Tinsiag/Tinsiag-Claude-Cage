@@ -95,12 +95,12 @@ export function HostForm({ initial, platform, onSaved, onClose }) {
           <label>
             {tr("远程系统")}
             <InlineSelect
-              inline
               aria-label={tr("远程系统")}
               value={form.platform || "linux"}
               onValueChange={(value) => update("platform", value)}
             >
               <option value="linux">Linux</option>
+              <option value="darwin">macOS</option>
               <option value="windows">{tr("Windows（已部署服务）")}</option>
             </InlineSelect>
           </label>
@@ -196,7 +196,11 @@ export function HostForm({ initial, platform, onSaved, onClose }) {
                   placeholder="cage"
                   spellCheck="false"
                 />
-                <small>{tr("默认使用 cage，也可填写云端程序的绝对路径。")}</small>
+                <small>
+                  {form.platform === "darwin"
+                    ? tr("默认查找用户或系统应用程序目录中的 Cage.app。其他位置请填写包内 Contents/Resources/cage 的绝对路径。")
+                    : tr("默认使用 cage，也可填写云端程序的绝对路径。")}
+                </small>
               </label>
               <label>
                 {tr("Cage 配置文件")}

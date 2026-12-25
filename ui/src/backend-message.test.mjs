@@ -36,6 +36,21 @@ test("desktop app progress uses the selected locale and preserves app names", ()
   assert.equal(localizeBackendMessage(messages[0], formatMessage), messages[0]);
 });
 
+test("a denied version query and a denied package download remain distinct in every locale", () => {
+  const query = "查询桌面应用版本失败：服务器拒绝访问（HTTP 403）。请检查所选代理能否访问版本查询服务。（代码 app.version.forbidden）";
+  const download = "下载桌面应用安装包失败：服务器拒绝访问（HTTP 403）。请检查所选代理能否访问官方下载站点。（代码 app.download.forbidden）";
+  for (const { id } of languages) {
+    const catalog = JSON.parse(read(`./locales/${id}.json`));
+    const tr = (key, ...args) => formatMessage(catalog[key] ?? key, ...args);
+    const [a, b] = [query, download].map(message => localizeBackendMessage(message, tr));
+    assert.notEqual(a, query);
+    assert.notEqual(b, download);
+    assert.notEqual(a.split("HTTP 403")[0], b.split("HTTP 403")[0]);
+    assert.match(a, /HTTP 403.*app\.version\.forbidden/);
+    assert.match(b, /HTTP 403.*app\.download\.forbidden/);
+  }
+});
+
 test("the workbench translates manual update notices returned by the native launcher", () => {
   const catalog = JSON.parse(read("./locales/ru.json"));
   const localize = (source, ...values) => formatMessage(catalog[source] ?? source, ...values);
@@ -113,6 +128,10 @@ test("localizeBackendMessage translates ErrLocalProxyNode and dynamic backend er
     "节点字段 server 存在重复写法，请仅保留一种",
     "Hysteria2 字段 up 与 up_mbps 冲突",
     "订阅的第 2 个节点 DNS 端口无效",
+    "第 2 行节点 DNS 需要远程 HTTPS DoH 地址，不支持用户名、密码或除 #DIRECT 外的 # 参数",
+    "第 1 行节点 DNS 不能使用本机或内网地址",
+    "第 3 行节点 DNS 端口无效",
+    "设置已保存，外网尚未恢复；请重新检查联网条件：恢复联网失败：等待响应超时。请重新检测；仍失败时导出诊断包。",
     "有 3 份节点列表未能从本机缓存读取，这些节点不会导入。可先在原软件中更新配置，再重新检测。",
     "以下节点未导入：WireGuard 暂不支持（2 个）；协议 ssr 暂不支持（1 个）",
     "包含暂不支持的连接选项：proxycommand",

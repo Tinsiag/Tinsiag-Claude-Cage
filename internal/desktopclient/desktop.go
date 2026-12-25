@@ -50,6 +50,7 @@ func (l Launcher) stop(c *Controller) error {
 type DesktopOptions struct{ CompleteUpdate, UseExisting bool }
 
 type DesktopResult struct {
+	CloneName  string             `json:"clone_name,omitempty"`
 	Status     string             `json:"status"`
 	URL        string             `json:"url,omitempty"`
 	Message    string             `json:"message,omitempty"`

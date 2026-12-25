@@ -96,6 +96,8 @@ func (s *Server) installTailnet() error {
 	// plugins are started again by whoever called: at once for an
 	// installation the user asked for, after the environment's components
 	// are back for an update of them.
+	s.hostPagesMu.Lock()
+	defer s.hostPagesMu.Unlock()
 	s.closeHostTools()
 	if _, err := s.ensureTailnetPlugin(); err != nil {
 		return errors.New("Tailscale 已安装，但未能登记为插件：" + err.Error())

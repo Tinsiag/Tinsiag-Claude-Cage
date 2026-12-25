@@ -111,6 +111,7 @@ func TestDeploymentErrorMapsExitStatus(t *testing.T) {
 
 type deploySSHFixture struct {
 	mu           sync.Mutex
+	commands     []string
 	probeOutput  string
 	installExit  uint32
 	uploaded     []byte
@@ -215,10 +216,17 @@ func (f *deploySSHFixture) handleSession(channel ssh.Channel, requests <-chan *s
 		}
 		var payload struct{ Command string }
 		_ = ssh.Unmarshal(req.Payload, &payload)
+		f.mu.Lock()
+		f.commands = append(f.commands, payload.Command)
+		f.mu.Unlock()
 		req.Reply(true, nil)
 
 		var code uint32
 		switch {
+		case strings.Contains(payload.Command, "'mac-workbench' 'probe'"):
+			_, _ = io.WriteString(channel, f.probeOutput)
+		case strings.Contains(payload.Command, "'mac-workbench' 'start'"):
+			_, _ = channel.Write(f.manifestJSON)
 		case strings.Contains(payload.Command, "'cage-cloud' 'probe'"):
 			_, _ = io.WriteString(channel, f.probeOutput)
 			code = 0
@@ -267,7 +275,7 @@ func TestCloudEntrySelectsMatchingArchPayloadOverSSH(t *testing.T) {
 
 	t.Run("missing arm64 without deploy requests confirmation", func(t *testing.T) {
 		f := newDeploySSHFixture(t, "missing:arm64", 0)
-		_, err := cloudEntryWithPayloadDir(context.Background(), f.client, profile, false, func(string) {}, t.TempDir())
+		_, err := cloudEntryWithPayloadDir(context.Background(), f.client, profile, ConnectSecrets{}, func(string) {}, t.TempDir())
 		var structured *Error
 		if !errors.As(err, &structured) || structured.Code != "deployment_required" {
 			t.Fatalf("err = %#v, want deployment_required", err)
@@ -278,7 +286,7 @@ func TestCloudEntrySelectsMatchingArchPayloadOverSSH(t *testing.T) {
 		dir := t.TempDir()
 		writeFixtureKit(t, dir, "amd64", []byte("amd64-only-kit"))
 		f := newDeploySSHFixture(t, "missing:arm64", 0)
-		_, err := cloudEntryWithPayloadDir(context.Background(), f.client, profile, true, func(string) {}, dir)
+		_, err := cloudEntryWithPayloadDir(context.Background(), f.client, profile, ConnectSecrets{Deploy: true}, func(string) {}, dir)
 		var structured *Error
 		if !errors.As(err, &structured) || structured.Code != "payload_missing" || !strings.Contains(structured.Message, "ARM64") {
 			t.Fatalf("err = %#v, want payload_missing mentioning ARM64", err)
@@ -296,7 +304,7 @@ func TestCloudEntrySelectsMatchingArchPayloadOverSSH(t *testing.T) {
 
 		f := newDeploySSHFixture(t, "missing:arm64", 0)
 		var phases []string
-		out, err := cloudEntryWithPayloadDir(context.Background(), f.client, profile, true, func(p string) {
+		out, err := cloudEntryWithPayloadDir(context.Background(), f.client, profile, ConnectSecrets{Deploy: true}, func(p string) {
 			phases = append(phases, p)
 		}, dir)
 		if err != nil {
@@ -329,7 +337,7 @@ func TestCloudEntrySelectsMatchingArchPayloadOverSSH(t *testing.T) {
 				writeFixtureKit(t, dir, "arm64", []byte("wrong-arm64-kit"))
 
 				f := newDeploySSHFixture(t, probe, 0)
-				if _, err := cloudEntryWithPayloadDir(context.Background(), f.client, profile, true, func(string) {}, dir); err != nil {
+				if _, err := cloudEntryWithPayloadDir(context.Background(), f.client, profile, ConnectSecrets{Deploy: true}, func(string) {}, dir); err != nil {
 					t.Fatalf("cloudEntryWithPayloadDir(%s): %v", probe, err)
 				}
 				if uploaded, _ := f.upload(); !bytes.Equal(uploaded, amdBody) {
@@ -339,4 +347,31 @@ func TestCloudEntrySelectsMatchingArchPayloadOverSSH(t *testing.T) {
 		}
 	})
 
+}
+
+func TestMacOfflineRequiresStartConfirmation(t *testing.T) {
+	f := newDeploySSHFixture(t, "user arm64 0.2.8", 0)
+	p := HostProfile{Name: "Mac", Host: "localhost", User: "user", Platform: "darwin", Auth: AuthConfig{Kind: "agent"}}
+	_, err := cloudEntry(context.Background(), f.client, p, ConnectSecrets{Deploy: true}, func(string) {})
+	var problem *Error
+	if !errors.As(err, &problem) || problem.Code != "mac_start_required" || problem.Mac == nil || problem.Mac.Install || problem.Mac.Confirmation == "" {
+		t.Fatalf("expected a prompt to start the existing app, got %v", err)
+	}
+	approved := ConnectSecrets{MacConfirmation: problem.Mac.Confirmation}
+	changed := p
+	changed.ConfigPath = "/other/config.json"
+	_, err = cloudEntry(t.Context(), f.client, changed, approved, func(string) {})
+	if !errors.As(err, &problem) || problem.Code != "mac_start_required" || problem.Mac.Confirmation == approved.MacConfirmation {
+		t.Fatalf("stale approval after a profile change: %v", err)
+	}
+	out, err := cloudEntry(t.Context(), f.client, p, approved, func(string) {})
+	if err != nil || !bytes.Equal(out, f.manifestJSON) {
+		t.Fatalf("unable to start existing Mac app: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	commands := strings.Join(f.commands, "\n")
+	if strings.Count(commands, "'mac-workbench' 'start'") != 1 || strings.Contains(commands, "'cage-cloud'") || strings.Contains(commands, "'mac-workbench' 'install'") {
+		t.Fatal("unexpected installation or repeated start")
+	}
 }

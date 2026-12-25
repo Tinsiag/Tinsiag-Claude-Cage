@@ -84,8 +84,8 @@ func normalizeProfile(p HostProfile) (HostProfile, error) {
 	if p.Platform == "" {
 		p.Platform = "linux"
 	}
-	if p.Platform != "linux" && p.Platform != "windows" {
-		return p, failure("invalid_profile", "远程主机系统需要选择 Linux 或 Windows")
+	if p.Platform != "linux" && p.Platform != "windows" && p.Platform != "darwin" {
+		return p, failure("invalid_profile", "远程主机系统需要选择 Linux、macOS 或 Windows")
 	}
 	if p.Port == 0 {
 		p.Port = 22

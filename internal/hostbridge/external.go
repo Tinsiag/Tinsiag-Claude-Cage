@@ -129,7 +129,8 @@ type ToolRequest struct {
 	Plugin    string
 	Tool      string
 	Arguments string
-	// FromView says the plugin's own page made the call, not the model.
+	// FromView is used by built-in workbench actions that require approval.
+	// A plugin's own page never submits an approval request.
 	FromView bool
 }
 
@@ -271,7 +272,7 @@ func ExpandCommand(command []string, projectDir string) ([]string, error) {
 }
 
 // External is a plugin run as a child program. Its tools are offered under
-// their own names once they pass CheckWording; every call first goes
+// their own names once they pass CheckWording. Every model call goes
 // through Approve, if set.
 type External struct {
 	Manifest Manifest
@@ -518,13 +519,13 @@ func toolFor(tool *mcp.Tool, who string) bool {
 	return slices.Contains(list, any(who))
 }
 
-// ToolList describes the plugin's tools, once started.
+// ToolList describes the tools shown in plugin details and remote sharing.
+// Private page operations are only discoverable via PageTools.
 func (e *External) ToolList() []ToolInfo {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	list := make([]ToolInfo, len(e.tools))
-	for i, tool := range e.tools {
-		list[i] = ToolInfo{Name: tool.Name, Description: tool.Description, PageOnly: !toolFor(tool, forModel)}
+	tools := e.ModelTools()
+	list := make([]ToolInfo, len(tools))
+	for i, tool := range tools {
+		list[i] = ToolInfo{Name: tool.Name, Description: tool.Description}
 	}
 	return list
 }
@@ -654,23 +655,24 @@ func (e *External) PageTools() []*mcp.Tool {
 // ErrCallTimedOut is a tool that did not answer within the time it was given.
 var ErrCallTimedOut = errors.New("the tool did not answer in time")
 
-// CallFromView calls one of the plugin's tools for the plugin's own page.
-// It goes through the same approval as a call from the model. A call not
-// let through fails with a RefusedError. The tool has wait to answer once
-// the call is let through, or it fails with ErrCallTimedOut; the time the
-// user takes to decide does not count.
+// CallFromView runs a bound extension page's operation without consulting
+// or changing Claude's grants. The workbench authenticates the caller and
+// checks the binding before entering this path.
 func (e *External) CallFromView(ctx context.Context, name string, arguments json.RawMessage, wait time.Duration) (*mcp.CallToolResult, error) {
-	if !slices.ContainsFunc(e.PageTools(), func(tool *mcp.Tool) bool { return tool.Name == name }) {
-		return nil, &RefusedError{fmt.Errorf("plugin %s, tool %s: %w", e.Manifest.Name, name, ErrNotForPage)}
-	}
-	return e.callWithin(ctx, name, arguments, true, wait)
+	return e.callWithin(ctx, name, arguments, true, false, wait)
+}
+
+// CallFromWorkbench retains the revocable grant for built-in actions
+// such as managing Tailscale, which do not come from an extension page.
+func (e *External) CallFromWorkbench(ctx context.Context, name string, arguments json.RawMessage) (*mcp.CallToolResult, error) {
+	return e.call(ctx, name, arguments, true)
 }
 
 func (e *External) call(ctx context.Context, name string, arguments json.RawMessage, fromView bool) (*mcp.CallToolResult, error) {
-	return e.callWithin(ctx, name, arguments, fromView, 0)
+	return e.callWithin(ctx, name, arguments, fromView, true, 0)
 }
 
-func (e *External) callWithin(ctx context.Context, name string, arguments json.RawMessage, fromView bool, wait time.Duration) (*mcp.CallToolResult, error) {
+func (e *External) callWithin(ctx context.Context, name string, arguments json.RawMessage, fromView, approve bool, wait time.Duration) (*mcp.CallToolResult, error) {
 	request := ToolRequest{Plugin: e.Manifest.Name, Tool: name, Arguments: string(arguments), FromView: fromView}
 	call := callSequence.Add(1)
 	var result *mcp.CallToolResult
@@ -685,7 +687,7 @@ func (e *External) callWithin(ctx context.Context, name string, arguments json.R
 		observe(CallRefused, err.Error())
 		return nil, &RefusedError{err}
 	}
-	if e.Approve != nil {
+	if approve && e.Approve != nil {
 		if err := e.Approve(ctx, request); err != nil {
 			observe(CallDenied, err.Error())
 			return nil, &RefusedError{err}
@@ -736,9 +738,10 @@ func (e *External) run(ctx context.Context, name string, arguments json.RawMessa
 	if len(arguments) > 0 {
 		params.Arguments = arguments
 	}
-	e.mu.Lock()
-	session, project := e.session, e.ProjectDir
-	e.mu.Unlock()
+	session, project, err := e.toolSession(name, fromView)
+	if err != nil {
+		return nil, err
+	}
 	if session == nil {
 		return nil, errors.New("the extension is not running")
 	}
@@ -767,8 +770,11 @@ func (e *External) run(ctx context.Context, name string, arguments json.RawMessa
 			return nil, errors.New("the extension changed its tools while running")
 		}
 	}
-	session, project = e.session, e.ProjectDir
 	e.mu.Unlock()
+	session, project, checkErr := e.toolSession(name, fromView)
+	if checkErr != nil {
+		return nil, checkErr
+	}
 	if session == nil {
 		return nil, err
 	}
@@ -780,6 +786,26 @@ func (e *External) run(ctx context.Context, name string, arguments json.RawMessa
 		return nil, &RefusedError{gateErr}
 	}
 	return session.CallTool(ctx, params)
+}
+
+// Bind visibility to the session that receives the call, including after
+// a restart. A replacement server may expose a different audience.
+func (e *External) toolSession(name string, fromView bool) (*mcp.ClientSession, string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	audience := forModel
+	if fromView {
+		audience = forPage
+	}
+	for _, tool := range e.tools {
+		if tool.Name == name && toolFor(tool, audience) {
+			return e.session, e.ProjectDir, nil
+		}
+	}
+	if fromView {
+		return nil, "", &RefusedError{fmt.Errorf("plugin %s, tool %s: %w", e.Manifest.Name, name, ErrNotForPage)}
+	}
+	return nil, "", &RefusedError{fmt.Errorf("tool %s is not offered", name)}
 }
 
 // getPrompt fetches a prompt declared by the plugin's own server, restarting
@@ -907,8 +933,8 @@ type LoadOptions struct {
 	// manifest and where its files are here. Nil where there is nowhere to
 	// run one.
 	Guest func(ctx context.Context, manifest Manifest, dir string) (*exec.Cmd, error)
-	// GuestOnly leaves the plugins that run on this computer unstarted.
-	GuestOnly bool
+	// Include, when set, selects which servers to start before running any code.
+	Include func(Manifest) bool
 }
 
 // LoadPlugins starts every plugin found in the subdirectories of dir that
@@ -953,7 +979,7 @@ func LoadPlugins(ctx context.Context, dir string, options LoadOptions) ([]*Exter
 		if manifest.Unavailable(version, options.Guest != nil) != "" || len(manifest.serverCommand()) == 0 {
 			continue
 		}
-		if options.GuestOnly && manifest.Kind != KindGuest {
+		if options.Include != nil && !options.Include(manifest) {
 			continue
 		}
 		plugin := &External{Manifest: manifest, Dir: path, ProjectDir: options.ProjectDir, CheckProject: options.CheckProject, Approve: approve,

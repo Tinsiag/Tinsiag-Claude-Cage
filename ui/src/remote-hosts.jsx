@@ -198,6 +198,7 @@ function Environment({ context, refresh, children }) {
   const [importSSH, setImportSSH] = useState(false);
   const [remove, setRemove] = useState(null);
   const [stop, setStop] = useState(null);
+  const [installPrompt, setInstallPrompt] = useState("");
   const [decision, setDecision] = useState(null);
   const [localLocked, setLocalLocked] = useState(false);
   const [localStatus, setLocalStatus] = useState(null);
@@ -235,10 +236,19 @@ function Environment({ context, refresh, children }) {
     connection?.host_key &&
     ["host_key_unknown", "host_key_changed"].includes(connection.error_code);
   const needsDeploy = connectionHostID === selected && connection?.error_code === "deployment_required";
+  const mac = connectionHostID === selected && host?.platform === "darwin" ? connection?.mac : null;
+  const showInstall = mac?.install && installPrompt === mac.confirmation;
   const phase = connection?.phase || "";
-  const connectingLabel = phase.startsWith("cloud_upload_")
-    ? translate("正在上传部署包 {0}%", phase.slice("cloud_upload_".length))
-    : translate({ cloud_install: "正在安装云端环境…", cloud_detect: "正在检测服务器…", cloud_start: "正在启动服务…" }[phase] || "正在验证…");
+  const connectingLabel = phase.startsWith("mac_download_")
+    ? translate("正在下载 Cage {0}%", phase.slice("mac_download_".length))
+    : phase.startsWith("cloud_upload_")
+      ? translate("正在上传部署包 {0}%", phase.slice("cloud_upload_".length))
+      : translate({
+          cloud_install: hosts.find(h => h.id === connectionHostID)?.platform === "darwin" ? "正在安装…" : "正在安装云端环境…",
+          mac_release: "正在检查版本…",
+          cloud_detect: "正在检测服务器…",
+          cloud_start: "正在启动服务…",
+        }[phase] || "正在验证…");
   const hostName = remote
     ? context.name || "远程主机"
     : local
@@ -419,9 +429,10 @@ function Environment({ context, refresh, children }) {
   // explicitly resume a verified candidate without applying another window's choice.
   async function requestTarget(
     mode,
-    { item = null, secret = "", cancelled = false, deploy = false, controllerID = "" } = {},
+    { item = null, secret = "", cancelled = false, deploy = false, macConfirmation, controllerID = "" } = {},
   ) {
     setPassword("");
+    const target = item ? { host_id: item.id, passphrase: secret, deploy, mac_confirmation: macConfirmation } : {};
     if (!gateway) {
       const old = context.connection;
       if (old?.state === "connecting") return;
@@ -430,7 +441,7 @@ function Environment({ context, refresh, children }) {
       else {
         if (old?.connection_id)
           await api("/client/disconnect", { connection_id: old.connection_id });
-        await api("/client/connect", { host_id: item.id, passphrase: secret, deploy });
+        await api("/client/connect", target);
       }
       await refresh();
       return;
@@ -440,7 +451,7 @@ function Environment({ context, refresh, children }) {
     const pending = await api("/client/candidate", {
       ...route(),
       mode,
-      ...(item ? { host_id: item.id, passphrase: secret, deploy } : {}),
+      ...target,
       ...(controllerID ? { local_controller_id: controllerID } : {}),
     });
     const request = ++serial.current;
@@ -455,7 +466,7 @@ function Environment({ context, refresh, children }) {
         progress.connection?.state === "failed" ||
         progress.connection?.state === "disconnected"
       ) {
-        if (item && secret && (progress.connection?.host_key || progress.connection?.error_code === "deployment_required"))
+        if (item && secret && (progress.connection?.host_key || progress.connection?.mac || progress.connection?.error_code === "deployment_required"))
           secretForTrust.current = { id: item.id, secret };
         await refresh();
         return;
@@ -535,7 +546,16 @@ function Environment({ context, refresh, children }) {
       {tr(label)}
     </button>
   );
-  const modalOpen = Boolean(form || importSSH || remove || stop || decision);
+  const connectSelected = () => {
+    setInstallPrompt("");
+    return act("verify", () => requestTarget("remote", {
+      item: host,
+      secret: password || ((needsDeploy || mac) && secretForTrust.current?.id === host.id ? secretForTrust.current.secret : ""),
+      deploy: needsDeploy,
+      macConfirmation: mac?.confirmation,
+    }));
+  };
+  const modalOpen = Boolean(form || importSSH || remove || stop || decision || showInstall);
   const decisionBusy = busy === "commit" || busy === "cancel";
   const cancelDecision = () => act("cancel", () => cancel(decision.pending));
   const unlockButton = localLocked && (
@@ -727,19 +747,12 @@ function Environment({ context, refresh, children }) {
                               disabled={
                                 Boolean(busy) || verifying || Boolean(decision)
                               }
-                              onClick={() =>
-                                act("verify", () =>
-                                  requestTarget("remote", {
-                                    item: host,
-                                    secret: password || (needsDeploy && secretForTrust.current?.id === host.id ? secretForTrust.current.secret : ""),
-                                    deploy: needsDeploy,
-                                  }),
-                                )
-                              }
+                              onClick={mac?.install ? () => setInstallPrompt(mac.confirmation) : connectSelected}
                             >
                               {busy === "verify" || verifying
                                 ? connectingLabel
-                                : needsDeploy ? tr("部署并连接") : tr("连接此主机")}
+                                : needsDeploy || mac?.install ? tr("部署并连接")
+                                : mac ? tr("启动并连接") : tr("连接此主机")}
                             </button>
                           )
                         )}
@@ -800,7 +813,7 @@ function Environment({ context, refresh, children }) {
                 (!connectionHostID || connectionHostID === selected) && (
                   <div className="ssh-connection" role="alert">
                     <strong>
-                      {connection.message || tr("连接失败，请重试。")}
+                      {tr(connection.message || "连接失败，请重试。")}
                     </strong>
                     {pinnedFailure && (
                       <>
@@ -869,7 +882,7 @@ function Environment({ context, refresh, children }) {
               </h1>
               <p>
                 {context.client_only
-                  ? tr("通过 SSH 连接服务器，首次连接可自动部署 Cage。项目、应用和网络由服务器管理。")
+                  ? tr("通过 SSH 连接远程工作台。首次连接 Linux 或 macOS 时可自动部署 Cage。")
                   : tr("本机和 SSH 主机使用同一个工作台。项目、应用和网络由选中的环境管理。")}
               </p>
               {!context.client_only &&
@@ -909,7 +922,7 @@ function Environment({ context, refresh, children }) {
               {busy === "local" && <p role="status">{tr("正在连接本机工作台…")}</p>}
               {!showHosts && candidate?.connection?.state === "failed" && (
                 <p role="alert" className="error-message">
-                  {candidate.connection.message}
+                  {tr(candidate.connection.message)}
                 </p>
               )}
             </div>
@@ -1037,6 +1050,25 @@ function Environment({ context, refresh, children }) {
               </p>
             )}
             {unlockButton}
+          </div>
+        </Modal>
+      )}
+      {showInstall && (
+        <Modal
+          title={tr("在远程 Mac 上安装 Cage？")}
+          onClose={() => setInstallPrompt("")}
+          footer={
+            <>
+              <button onClick={() => setInstallPrompt("")}>{tr("取消")}</button>
+              <button className="primary" onClick={connectSelected}>{tr("部署并连接")}</button>
+            </>
+          }
+        >
+          <div className="ssh-dialog-body">
+            <p><strong>{host.name}</strong><br /><bdi>{host.user}@{host.host}:{host.port}</bdi></p>
+            <p>Cage {mac.version} · {mac.arch === "arm64" ? "Apple Silicon" : "Intel"} · {Math.ceil(mac.bytes / 1048576)} MiB</p>
+            <code>{mac.target}</code>
+            <p>{tr("安装应用需至少 2 GiB 可用空间。首次使用还需配置工作环境。")}</p>
           </div>
         </Modal>
       )}

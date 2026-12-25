@@ -23,6 +23,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cagecmd"
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 // Terminals is absent from services that predate it.
@@ -36,11 +37,11 @@ type hostCLIStatus struct {
 }
 
 // cliTerminalLine reports the listed terminals; empty when there is no count.
-func cliTerminalLine(c *terminalCounts) string {
+func (messages cliMessages) terminalLine(c *terminalCounts) string {
 	if c == nil || c.Running == 0 && c.Ended == 0 {
 		return ""
 	}
-	return fmt.Sprintf("终端：运行中 %d 个（Claude %d 个，本机终端控制 %d 个），已结束 %d 个。", c.Running, c.Claude, c.HostControlled, c.Ended)
+	return fmt.Sprintf(messages.text("终端：运行中 %d 个（Claude %d 个，本机终端控制 %d 个），已结束 %d 个。"), c.Running, c.Claude, c.HostControlled, c.Ended)
 }
 
 const cliServiceRunning = "Cage 后台服务正在运行。"
@@ -60,7 +61,7 @@ func cliCall(ctx context.Context, c *desktopclient.Controller, method, path stri
 	return &AgentError{HTTPStatus: code, Message: reason}
 }
 
-func waitCLIJob(ctx context.Context, c *desktopclient.Controller, job Job, allowOffline bool) error {
+func (messages cliMessages) waitCLIJob(ctx context.Context, c *desktopclient.Controller, job Job, allowOffline bool) error {
 	if job.ID == "" {
 		return errors.New("后台没有返回环境任务编号")
 	}
@@ -83,12 +84,15 @@ func waitCLIJob(ctx context.Context, c *desktopclient.Controller, job Job, allow
 		return errors.New("环境任务已取消或被替换")
 	}
 	if job.Error != "" && !(allowOffline && job.NetworkCheckFailed) {
+		if job.NetworkCheckFailed {
+			return errors.New(messages.networkError(job.Error))
+		}
 		return errors.New(job.Error)
 	}
 	return nil
 }
 
-func runCLILifecycle(ctx context.Context, c *desktopclient.Controller, action string, allowOffline bool) error {
+func (messages cliMessages) runCLILifecycle(ctx context.Context, c *desktopclient.Controller, action string, allowOffline bool) error {
 	var job Job
 	path := "/api/" + action
 	var input any = struct{}{}
@@ -107,7 +111,7 @@ func runCLILifecycle(ctx context.Context, c *desktopclient.Controller, action st
 		}
 		job = status.Job
 	}
-	return waitCLIJob(ctx, c, job, allowOffline)
+	return messages.waitCLIJob(ctx, c, job, allowOffline)
 }
 
 func launchHostCLIDesktop(config string, windowOnly bool) error {
@@ -135,12 +139,17 @@ func launchHostCLIDesktop(config string, windowOnly bool) error {
 		}
 		command = "/usr/bin/open"
 		args = []string{"-a", bundle}
+		if _, clone := storagepath.ReadClone(filepath.Dir(config)); clone {
+			// LaunchServices normally reactivates any window of this bundle,
+			// ignoring the requested profile. The clone brings its own window forward.
+			args = append(args, "-n")
+		}
 		for _, entry := range launchEnv {
 			args = append(args, "--env", entry)
 		}
 	case "windows":
 		command = filepath.Join(filepath.Dir(dir), "Cage.exe")
-	default:
+	case "linux":
 		command = filepath.Join(dir, "cage-desktop")
 		if _, err = os.Stat(command); err != nil {
 			command = "/usr/bin/cage-desktop"
@@ -149,16 +158,29 @@ func launchHostCLIDesktop(config string, windowOnly bool) error {
 	if _, err = os.Stat(command); err != nil {
 		return errors.New("无法找到随 Cage 安装的桌面窗口")
 	}
+	if runtime.GOOS == "darwin" {
+		// open returns as soon as LaunchServices accepts or rejects the launch.
+		return exec.Command(command, args...).Run()
+	}
 	return desktopclient.StartDetached(desktopclient.WindowVisible, func() *exec.Cmd {
 		cmd := exec.Command(command, args...)
-		cmd.Env = append(workloadEnv(), launchEnv...)
+		cmd.Dir = os.TempDir()
+		env := slices.DeleteFunc(workloadChildEnv(), func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			switch strings.ToUpper(key) {
+			case "CAGE_DESKTOP_OWNER_PID", "CAGE_UPDATE_CONFIRMATION", "CAGE_UPDATE_CALLER_PID", "AGENT_VM_STATE_DIR", "AGENT_VM_LIMA_HOME", "CAGE_LIMA_CACHE_DIR", "CAGE_LOGICAL_LIMA_HOME", "LIMA_TEMPLATES_PATH":
+				return true
+			}
+			return false
+		})
+		cmd.Env = append(env, launchEnv...)
 		return cmd
 	})
 }
 
 // A freshly opened desktop may still be on its environment chooser. Select
 // the local workload with the same generation checks as the native window.
-func showHostCLIDesktop(ctx context.Context, config string, workload *desktopclient.Controller) error {
+func (messages cliMessages) showHostCLIDesktop(ctx context.Context, config string, workload *desktopclient.Controller) error {
 	if err := launchHostCLIDesktop(config, false); err != nil {
 		return err
 	}
@@ -203,7 +225,7 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *desktopcli
 					return nil
 				}
 				if code != http.StatusConflict && code != http.StatusBadGateway && code != http.StatusServiceUnavailable {
-					return fmt.Errorf("无法确认 Cage 窗口的本机连接（HTTP %d）", code)
+					return fmt.Errorf(messages.text("无法确认 Cage 窗口的本机连接（HTTP %d）"), code)
 				}
 			}
 			input := desktopclient.SwitchRequest{Mode: "local", ConnectionID: view.ConnectionID}
@@ -217,7 +239,7 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *desktopcli
 					input.LocalAction = "auto"
 					path = "commit"
 				case "failed":
-					return fmt.Errorf("无法连接 Cage 本机窗口：%s", view.Candidate.Connection.Message)
+					return fmt.Errorf(messages.text("无法连接 Cage 本机窗口：%s"), messages.text(view.Candidate.Connection.Message))
 				}
 			}
 			if path != "" {
@@ -227,7 +249,7 @@ func showHostCLIDesktop(ctx context.Context, config string, workload *desktopcli
 				}
 				// A concurrent window may have advanced the same generation.
 				if code != http.StatusOK && code != http.StatusAccepted && code != http.StatusConflict {
-					return fmt.Errorf("无法打开 Cage 本机环境（HTTP %d）：%s", code, reason)
+					return fmt.Errorf(messages.text("无法打开 Cage 本机环境（HTTP %d）：%s"), code, messages.text(reason))
 				}
 			}
 		}
@@ -269,7 +291,7 @@ func cliResumeTrusted(ctx context.Context, c *desktopclient.Controller) bool {
 	return cliCall(ctx, c, "POST", "/api/desktop-local/trusted-login", in, &reply) == nil && reply.Error == ""
 }
 
-func cliWaitAccess(ctx context.Context, c *desktopclient.Controller, config string, interactive, needsEnvironment bool, stderr io.Writer) (status hostCLIStatus, err error) {
+func (messages cliMessages) cliWaitAccess(ctx context.Context, c *desktopclient.Controller, config string, interactive, needsEnvironment bool, stderr io.Writer) (status hostCLIStatus, err error) {
 	shown, triedTrust := false, false
 	for {
 		err = cliCall(ctx, c, "GET", cliStatusPath, nil, &status)
@@ -307,8 +329,8 @@ func cliWaitAccess(ctx context.Context, c *desktopclient.Controller, config stri
 			return status, errors.New(hint)
 		}
 		if !shown {
-			fmt.Fprintln(stderr, hint+"完成后，当前命令会自动继续。")
-			if err = showHostCLIDesktop(ctx, config, c); err != nil {
+			fmt.Fprintln(stderr, messages.text(hint)+messages.text("完成后，当前命令会自动继续。"))
+			if err = messages.showHostCLIDesktop(ctx, config, c); err != nil {
 				return status, err
 			}
 			shown = true
@@ -338,7 +360,7 @@ func connectHostCage(ctx context.Context, config string, ensure bool) (*desktopc
 	return c, err
 }
 
-func stopHostCage(ctx context.Context, config string, interactive bool, stderr io.Writer) error {
+func (messages cliMessages) stopHostCage(ctx context.Context, config string, interactive bool, stderr io.Writer) error {
 	profile := filepath.Dir(config)
 	free, err := desktopclient.ControllerLockStatus(profile)
 	if err != nil {
@@ -368,10 +390,10 @@ func stopHostCage(ctx context.Context, config string, interactive bool, stderr i
 		return errors.New("无法确认本机环境的状态，请在 Cage 工作台检查后重试")
 	}
 	if view.Busy || view.Running || view.LiveTerminals > 0 {
-		if _, err = cliWaitAccess(ctx, c, config, interactive, false, stderr); err != nil {
+		if _, err = messages.cliWaitAccess(ctx, c, config, interactive, false, stderr); err != nil {
 			return err
 		}
-		if err = runCLILifecycle(ctx, c, "stop", false); err != nil {
+		if err = messages.runCLILifecycle(ctx, c, "stop", false); err != nil {
 			return err
 		}
 		view, err = localControl(c, ctx, "status", desktopLocalRequest{})
@@ -430,6 +452,12 @@ func parseCLIAccount(action string, args []string) (hostCLIRequest, error) {
 }
 
 func HostCLIWithOptions(ctx context.Context, config, action string, args []string, options HostCLIOptions, in, out, errOut *os.File) (int, error) {
+	messages := hostCLIMessages(filepath.Dir(config))
+	code, err := messages.run(ctx, config, action, args, options, in, out, errOut)
+	return code, messages.displayError(err)
+}
+
+func (messages cliMessages) run(ctx context.Context, config, action string, args []string, options HostCLIOptions, in, out, errOut *os.File) (int, error) {
 	if options.CloseOnDisconnect && action != "run" {
 		return 2, errors.New("--cage-close-on-disconnect 只能用于 cage claude")
 	}
@@ -440,11 +468,11 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 		return 0, nil
 	}
 	if action == "stop" || action == "restart" {
-		if err := stopHostCage(ctx, config, term.IsTerminal(int(in.Fd())) && term.IsTerminal(int(out.Fd())), errOut); err != nil {
+		if err := messages.stopHostCage(ctx, config, term.IsTerminal(int(in.Fd())) && term.IsTerminal(int(out.Fd())), errOut); err != nil {
 			return 1, err
 		}
 		if action == "stop" {
-			fmt.Fprintln(out, "Cage 环境和后台服务已停止。")
+			fmt.Fprintln(out, messages.text("Cage 环境和后台服务已停止。"))
 			return 0, nil
 		}
 		action = "start"
@@ -462,11 +490,11 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 		if err != nil {
 			return 1, err
 		}
-		fmt.Fprintln(out, "Cage 后台服务未运行。")
+		fmt.Fprintln(out, messages.text("Cage 后台服务未运行。"))
 		if running {
-			fmt.Fprintln(out, "Cage 环境正在运行。")
+			fmt.Fprintln(out, messages.text("Cage 环境正在运行。"))
 		} else {
-			fmt.Fprintln(out, "Cage 环境已停止。")
+			fmt.Fprintln(out, messages.text("Cage 环境已停止。"))
 		}
 		return 0, nil
 	}
@@ -476,10 +504,10 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 	}
 	defer c.Close()
 	if action == "status" {
-		fmt.Fprintln(out, cliServiceRunning)
+		fmt.Fprintln(out, messages.text(cliServiceRunning))
 	}
 	if action == "accounts" || action == "use-account" || action == "rename-account" {
-		return cliExchange(ctx, c, hostCLIRequest{Action: action, Account: selector, Name: name}, in, out, errOut, out)
+		return messages.cliExchange(ctx, c, hostCLIRequest{Action: action, Account: selector, Name: name}, in, out, errOut, out)
 	}
 	var status hostCLIStatus
 	if action == "status" {
@@ -495,26 +523,26 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 					return 1, err
 				}
 				if local.Known && local.Running {
-					fmt.Fprintln(out, "Cage 环境正在运行。")
+					fmt.Fprintln(out, messages.text("Cage 环境正在运行。"))
 				} else if local.Known {
-					fmt.Fprintln(out, "Cage 环境已停止。")
+					fmt.Fprintln(out, messages.text("Cage 环境已停止。"))
 				}
-				fmt.Fprintln(out, hint)
+				fmt.Fprintln(out, messages.text(hint))
 				return 0, nil
 			}
 			return 1, err
 		}
-		terminals := cliTerminalLine(status.Terminals)
+		terminals := messages.terminalLine(status.Terminals)
 		if status.Ready && status.Running {
-			fmt.Fprintln(out, "Cage 环境已就绪。")
+			fmt.Fprintln(out, messages.text("Cage 环境已就绪。"))
 			if terminals != "" {
 				fmt.Fprintln(out, terminals)
 			}
-			return cliExchange(ctx, c, hostCLIRequest{Action: "account-status"}, in, out, errOut, out)
+			return messages.cliExchange(ctx, c, hostCLIRequest{Action: "account-status"}, in, out, errOut, out)
 		} else if status.Running {
-			fmt.Fprintln(out, "Cage 环境正在准备。")
+			fmt.Fprintln(out, messages.text("Cage 环境正在准备。"))
 		} else {
-			fmt.Fprintln(out, "Cage 环境已停止。")
+			fmt.Fprintln(out, messages.text("Cage 环境已停止。"))
 		}
 		if terminals != "" {
 			fmt.Fprintln(out, terminals)
@@ -532,9 +560,9 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 	}
 	canOpen := action == "login" || tty
 	if action == "login" {
-		fmt.Fprintln(errOut, "正在准备 Claude 账号授权…")
+		fmt.Fprintln(errOut, messages.text("正在准备 Claude 账号授权…"))
 	}
-	status, err = cliWaitAccess(ctx, c, config, canOpen, action != "run-by-name", errOut)
+	status, err = messages.cliWaitAccess(ctx, c, config, canOpen, action != "run-by-name", errOut)
 	if err != nil {
 		return 1, err
 	}
@@ -542,7 +570,7 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 		// Resolve before a cold start or a wait. Pin the same ID at admission so
 		// reassigning a name during boot cannot send the prompt to another account.
 		var resolved strings.Builder
-		code, err := cliExchange(ctx, c, hostCLIRequest{Action: "resolve-name", Name: name}, strings.NewReader(""), &resolved, errOut, nil)
+		code, err := messages.cliExchange(ctx, c, hostCLIRequest{Action: "resolve-name", Name: name}, strings.NewReader(""), &resolved, errOut, nil)
 		if err != nil || code != 0 {
 			return code, err
 		}
@@ -551,7 +579,7 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 			return 1, errors.New("后台未能确认这个名称对应的账号")
 		}
 		if !status.Ready {
-			status, err = cliWaitAccess(ctx, c, config, canOpen, true, errOut)
+			status, err = messages.cliWaitAccess(ctx, c, config, canOpen, true, errOut)
 			if err != nil {
 				return 1, err
 			}
@@ -561,7 +589,7 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 		if status.Job.Kind == "rebuild" {
 			rebuild = false // This invocation is joining the rebuild already underway.
 		}
-		if err := waitCLIJob(ctx, c, status.Job, action == "start"); err != nil {
+		if err := messages.waitCLIJob(ctx, c, status.Job, action == "start"); err != nil {
 			return 1, err
 		}
 		if err := cliCall(ctx, c, "GET", cliStatusPath, nil, &status); err != nil {
@@ -569,12 +597,12 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 		}
 	}
 	if !status.Ready || action == "start" && !status.Running || rebuild {
-		fmt.Fprintln(errOut, "正在启动 Cage 环境…")
+		fmt.Fprintln(errOut, messages.text("正在启动 Cage 环境…"))
 		operation := "start"
 		if rebuild {
 			operation = "rebuild"
 		}
-		if err = runCLILifecycle(ctx, c, operation, action == "start"); err != nil {
+		if err = messages.runCLILifecycle(ctx, c, operation, action == "start"); err != nil {
 			return 1, err
 		}
 		if err = cliCall(ctx, c, "GET", cliStatusPath, nil, &status); err != nil {
@@ -585,17 +613,17 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 		}
 	}
 	if action == "start" {
-		fmt.Fprintln(out, "Cage 后台服务和本机环境已就绪。")
+		fmt.Fprintln(out, messages.text("Cage 后台服务和本机环境已就绪。"))
 		if status.NetworkOpen != nil && !*status.NetworkOpen {
-			fmt.Fprintln(errOut, "本机环境可用，外网尚未放行。请在工作台查看联网检查。")
+			fmt.Fprintln(errOut, messages.text("本机环境可用，外网尚未放行。请在工作台查看联网检查。"))
 		}
 		return 0, nil
 	}
 	if status.Running && status.NetworkOpen != nil && !*status.NetworkOpen && (action == "login" || !cliGlobal(args) && !cliSubcommand(args)) {
 		if status.NetworkPaused {
-			fmt.Fprintln(errOut, "Cage 已暂停联网，可在工作台恢复。")
+			fmt.Fprintln(errOut, messages.text("Cage 已暂停联网，可在工作台恢复。"))
 		} else {
-			fmt.Fprintln(errOut, "Cage 外网尚未放行，请在工作台查看联网检查。")
+			fmt.Fprintln(errOut, messages.text("Cage 外网尚未放行，请在工作台查看联网检查。"))
 		}
 	}
 	var dir string
@@ -611,10 +639,10 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 		request.Cols, request.Rows = uint16(cols), uint16(rows)
 	}
 	login := func() (int, error) {
-		if err := showHostCLIDesktop(ctx, config, c); err != nil {
+		if err := messages.showHostCLIDesktop(ctx, config, c); err != nil {
 			return 1, err
 		}
-		return cliExchange(ctx, c, hostCLIRequest{Action: "login"}, in, out, errOut, nil)
+		return messages.cliExchange(ctx, c, hostCLIRequest{Action: "login"}, in, out, errOut, nil)
 	}
 	if action == "login" {
 		return login()
@@ -622,17 +650,17 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 	if cliShowsPet(action, tty, args) {
 		defer showCLIPet(config)()
 	}
-	code, err := cliExchange(ctx, c, request, stdin, out, errOut, out)
+	code, err := messages.cliExchange(ctx, c, request, stdin, out, errOut, out)
 	if errors.Is(err, errHostCLILogin) && tty && action == "run" && selector == "" {
 		if loginCode, loginErr := login(); loginErr != nil || loginCode != 0 {
 			return loginCode, loginErr
 		}
-		return cliExchange(ctx, c, request, stdin, out, errOut, out)
+		return messages.cliExchange(ctx, c, request, stdin, out, errOut, out)
 	}
 	return code, err
 }
 
-func cliExchange(ctx context.Context, controller *desktopclient.Controller, in hostCLIRequest, stdin io.Reader, stdout, stderr io.Writer, console *os.File) (int, error) {
+func (messages cliMessages) cliExchange(ctx context.Context, controller *desktopclient.Controller, in hostCLIRequest, stdin io.Reader, stdout, stderr io.Writer, console *os.File) (int, error) {
 	u, _ := url.Parse(controller.Origin)
 	header := http.Header{"Origin": {controller.Origin}}
 	header.Set(desktopclient.ConnectionHeader, "local")
@@ -645,7 +673,7 @@ func cliExchange(ctx context.Context, controller *desktopclient.Controller, in h
 	if err != nil {
 		if resp != nil {
 			defer resp.Body.Close()
-			return 1, fmt.Errorf("Cage 终端连接失败（HTTP %d）", resp.StatusCode)
+			return 1, fmt.Errorf(messages.text("Cage 终端连接失败（HTTP %d）"), resp.StatusCode)
 		}
 		return 1, err
 	}
@@ -737,7 +765,7 @@ func cliExchange(ctx context.Context, controller *desktopclient.Controller, in h
 		if err = json.Unmarshal(data, &e); err != nil {
 			return 1, err
 		}
-		e.Message = HostCLIDiagnostic(e.Message)
+		e.Message = HostCLIDiagnostic(messages.text(e.Message))
 		switch e.Type {
 		case "exit":
 			if e.Message != "" {

@@ -164,6 +164,7 @@ func (d *DesktopGateway) Context() ClientContext {
 }
 
 type SwitchRequest struct {
+	MacConfirmation   string `json:"mac_confirmation,omitempty"`
 	ConnectionID      string `json:"connection_id"`
 	CandidateID       string `json:"candidate_id,omitempty"`
 	Mode              string `json:"mode,omitempty"`
@@ -199,7 +200,7 @@ func (d *DesktopGateway) Prepare(in SwitchRequest) (*DesktopCandidate, error) {
 	case "remote":
 		t.Remote = remotehost.NewManager(d.store)
 		secret := []byte(in.Passphrase)
-		st, err := t.Remote.Connect(in.HostID, remotehost.ConnectSecrets{Passphrase: secret, Deploy: in.Deploy})
+		st, err := t.Remote.Connect(in.HostID, remotehost.ConnectSecrets{Passphrase: secret, Deploy: in.Deploy, MacConfirmation: in.MacConfirmation})
 		clear(secret)
 		if err != nil {
 			t.Close()

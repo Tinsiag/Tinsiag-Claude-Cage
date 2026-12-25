@@ -18,6 +18,10 @@ const failureHelp = "在设置中导出诊断包，并附上出错时正在执�
 // existing operation log and never becomes an arbitrary user-facing message.
 func executionFailure(action string, err error, output string) error {
 	lower := strings.ToLower(output)
+	if strings.Contains(output, "下载桌面应用安装包失败") {
+		// Keep the existing curl diagnostics and recovery guidance.
+		action = "下载桌面应用安装包"
+	}
 	if strings.Contains(output, containerenv.ErrShareStartup.Error()) {
 		return usererror.New(action, containerenv.ErrShareStartup.Error(), "请重试启动。若仍失败，请管理员检查服务器的 FUSE 挂载和 AppArmor 拒绝记录。", err)
 	}
@@ -86,6 +90,8 @@ func fileServiceFailure(status int, data []byte) error {
 		"请先完成已打开的文件窗口":            "另一个文件窗口尚未处理。请先完成或关闭该窗口，再重新选择文件。",
 		"每个文件不能超过 2 GB":           "单个文件超过 2 GB 上限。请缩小文件后重新上传。",
 		"项目文件夹尚未连接，请重新打开项目":       "项目文件夹尚未连接。请先在 Cage 中重新打开该项目，再选择目录。",
+		"桌面文件拖放组件不可用":             "当前环境缺少拖放组件。请先用应用内的上传按钮选择文件，再更新环境工具。",
+		"文件接收目标已切换，请返回原位置重试":      "文件接收目标已切换，请返回原位置重试",
 		"目标没有接收文件，请点击支持附件的输入框后重试": "目标没有接收文件。请先点击应用内支持附件的输入框，再重新选择文件。",
 		"上传已取消":       "上传已被取消。需要继续时，请重新选择文件。",
 		"当前窗口没有请求文件夹": "当前窗口需要选择文件，不能接收文件夹。请按应用的窗口提示重新选择。",
@@ -149,6 +155,35 @@ func (b *failureOutput) writer(dst io.Writer) io.Writer {
 }
 
 func desktopInstallFailure(action string, err error, output, lower string) error {
+	if _, detail, ok := strings.Cut(output, "查询桌面应用版本失败："); ok {
+		const query = "查询桌面应用版本"
+		const retry = "尚未开始下载安装包，请稍后重试。"
+		line, _, _ := strings.Cut(detail, "\n")
+		switch strings.TrimSpace(line) {
+		case "证书验证未通过":
+			return usererror.Coded("app.version.certificate", query, "服务器证书验证未通过", "请检查电脑时间和代理设置，保留证书验证。", err)
+		case "服务器拒绝访问（HTTP 403）":
+			return usererror.Coded("app.version.forbidden", query, "服务器拒绝访问（HTTP 403）", "请检查所选代理能否访问版本查询服务。", err)
+		case "连接超时":
+			return usererror.Coded("app.version.timeout", query, "连接超时", retry, err)
+		case "连接中断":
+			return usererror.Coded("app.version.interrupted", query, "连接中断", retry, err)
+		case "插件返回的版本信息无效":
+			reason := "插件返回的版本信息无效"
+			for _, detail := range []string{"返回内容不是 JSON", "插件给出的版本号无效", "插件给出的下载地址无效", "下载地址不在插件声明的官方下载站点内", "插件给出的校验值无效"} {
+				if strings.Contains(output, detail) {
+					reason = detail
+					break
+				}
+			}
+			return usererror.Coded("app.version.invalid", query, reason, "请检查插件是否有更新。", err)
+		default:
+			return usererror.Coded("app.version.failed", query, "未能获取版本信息", retry, err)
+		}
+	}
+	if strings.Contains(output, "下载桌面应用安装包失败（HTTP 403）") {
+		return usererror.Coded("app.download.forbidden", action, "服务器拒绝访问（HTTP 403）", "请检查所选代理能否访问官方下载站点。", err)
+	}
 	if strings.Contains(output, "正在验证 Anthropic 安装源") &&
 		strings.Contains(lower, "the requested url returned error: 403") {
 		return usererror.New(action, "Claude Desktop 签名密钥下载被拒绝（HTTP 403）", "请检查所选代理能否访问 downloads.claude.ai，或在网络与代理设置中换一个节点后重试。", err)

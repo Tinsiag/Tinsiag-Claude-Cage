@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -26,20 +25,21 @@ import (
 // Config exposes display metadata only. Data and subscription credentials stay
 // on the host; ID is a content-bound, session-specific handle, not a file path.
 type Config struct {
-	ID             string `json:"id"`
-	SourceID       string `json:"-"`
-	Client         string `json:"client"`
-	Name           string `json:"name"`
-	Current        bool   `json:"current"`
-	Nodes          int    `json:"nodes"`
-	Skipped        int    `json:"skipped"`
-	Warning        string `json:"warning,omitempty"`
-	Error          string `json:"error,omitempty"`
-	Refreshable    bool   `json:"refreshable"`
-	MigrationGuide bool   `json:"migration_guide,omitempty"`
-	CheckRequired  bool   `json:"check_required,omitempty"`
-	Data           []byte `json:"-"`
-	URL            string `json:"-"`
+	ID                string `json:"id"`
+	SourceID          string `json:"-"`
+	Client            string `json:"client"`
+	Name              string `json:"name"`
+	Current           bool   `json:"current"`
+	Nodes             int    `json:"nodes"`
+	Skipped           int    `json:"skipped"`
+	Warning           string `json:"warning,omitempty"`
+	Error             string `json:"error,omitempty"`
+	Refreshable       bool   `json:"refreshable"`
+	OptionalRefreshID string `json:"optional_refresh_id,omitempty"`
+	MigrationGuide    bool   `json:"migration_guide,omitempty"`
+	CheckRequired     bool   `json:"check_required,omitempty"`
+	Data              []byte `json:"-"`
+	URL               string `json:"-"`
 }
 
 // Layout selects how a client directory is read. Plain scans top-level
@@ -249,11 +249,17 @@ func scan(locations []Location, key []byte, readShared bool) []Config {
 					c.Skipped = len(preview.Sources[0].Skipped)
 				}
 			}
-			if u, err := url.Parse(remote); err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" {
+			if managedproxy.ValidSubscriptionURL(remote) {
 				c.URL = remote
 				c.Refreshable = true
 			}
 			signConfig(&c, identity, key)
+			if loc.Layout == FlClash && c.Error == "" && c.Refreshable {
+				// Bind both choices to the exact same file, metadata and URL.
+				// Old clients use ID and keep only the local copy.
+				c.OptionalRefreshID, c.Refreshable = c.ID, false
+				signConfig(&c, identity, key, "file-only")
+			}
 			return c, true, encrypted
 		}
 		add := func(file, providers, name, remote string, current bool) {
@@ -479,18 +485,29 @@ func scan(locations []Location, key []byte, readShared bool) []Config {
 				if err != nil {
 					continue
 				}
-				count := 0
+				var names []string
 				for _, file := range files {
 					name := file.Name()
 					ext := strings.ToLower(filepath.Ext(name))
 					if file.IsDir() || flutterInternal[strings.ToLower(name)] || (ext != ".yaml" && ext != ".yml" && ext != ".json") {
 						continue
 					}
-					if count >= 32 {
+					names = append(names, name)
+					if len(names) == 32 {
 						break
 					}
-					count++
-					label := name
+				}
+				var profiles map[string]flClashProfile
+				if subdir == "profiles" {
+					profiles = flClashProfiles(root, names)
+				}
+				for _, name := range names {
+					ext := strings.ToLower(filepath.Ext(name))
+					profile := profiles[name]
+					label := profile.label
+					if label == "" {
+						label = name
+					}
 					isCurrent := subdir == "profiles" && current != "" && strings.TrimSuffix(name, filepath.Ext(name)) == current
 					if subdir == "" && (name == "config.yaml" || name == "config.json" || name == "gui-config.json") {
 						isCurrent = true
@@ -498,7 +515,7 @@ func scan(locations []Location, key []byte, readShared bool) []Config {
 							label = "当前生效配置"
 						}
 					}
-					c, ok, _ := build(filepath.Join(subdir, name), subdir, label, "", isCurrent)
+					c, ok, _ := build(filepath.Join(subdir, name), subdir, label, profile.url, isCurrent)
 					// Other Flutter state can also be JSON. Only offer JSON files
 					// with importable nodes, as plain profiles may use this format.
 					if ok && (ext != ".json" || c.Error == "") {
@@ -782,7 +799,7 @@ func listWithin(root, subdir string) ([]os.DirEntry, error) {
 }
 
 func displayName(name string) string {
-	name = strings.TrimSpace(name)
+	name = managedproxy.SourceDisplayName(name)
 	for len(name) > 60 {
 		r := []rune(name)
 		name = string(r[:len(r)-1])
@@ -846,6 +863,7 @@ func nodeData(root, providers string, data []byte) ([]byte, string, error) {
 	var input struct {
 		Hosts     managedproxy.NodeHosts `yaml:"hosts"`
 		DNS       yaml.Node              `yaml:"dns"`
+		Groups    yaml.Node              `yaml:"proxy-groups"`
 		Proxies   []map[string]any       `yaml:"proxies"`
 		Payload   []map[string]any       `yaml:"payload"`
 		Providers map[string]struct {
@@ -942,20 +960,30 @@ func nodeData(root, providers string, data []byte) ([]byte, string, error) {
 		}
 	}
 	output := map[string]any{"proxies": unique}
-	if len(input.Hosts) != 0 {
-		used := managedproxy.NodeHosts{}
-		for _, node := range unique {
-			input.Hosts.Collect(node, used)
-		}
+	if len(input.Hosts) != 0 || input.Groups.Kind == yaml.SequenceNode {
+		nodes := unique
 		for _, provider := range inline {
 			payload, _ := provider["payload"].([]any)
 			for _, item := range payload {
-				node, _ := item.(map[string]any)
-				input.Hosts.Collect(node, used)
+				if node, ok := item.(map[string]any); ok {
+					nodes = append(nodes, node)
+				}
 			}
 		}
-		if len(used) > 0 {
-			output["hosts"] = used
+		var groups []map[string]any
+		if input.Groups.Kind == yaml.SequenceNode && input.Groups.Decode(&groups) == nil {
+			if kept := managedproxy.ReferencedDialerGroups(groups, nodes); len(kept) > 0 {
+				output["proxy-groups"] = kept
+			}
+		}
+		if len(input.Hosts) != 0 {
+			used := managedproxy.NodeHosts{}
+			for _, node := range nodes {
+				input.Hosts.Collect(node, used)
+			}
+			if len(used) > 0 {
+				output["hosts"] = used
+			}
 		}
 	}
 	if len(inline) > 0 {

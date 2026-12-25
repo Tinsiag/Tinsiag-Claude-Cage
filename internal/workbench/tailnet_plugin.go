@@ -76,20 +76,13 @@ func (s *Server) ensureTailnetPlugin() (bool, error) {
 
 var errTailnetNotRunning = errors.New("the plugin is not running")
 
-// callTailnet calls one of the running plugin's tools, as its page would.
+// callTailnet is an action of the built-in network panel.
 func (s *Server) callTailnet(ctx context.Context, tool string, arguments json.RawMessage) (*mcp.CallToolResult, error) {
 	if s.tailnetTool != nil {
 		return s.tailnetTool(ctx, tool, arguments)
 	}
-	s.mu.Lock()
-	tools := s.hostTools
-	s.mu.Unlock()
-	if tools != nil {
-		for _, plugin := range tools.plugins {
-			if plugin.Manifest.Name == tailnetPlugin {
-				return plugin.CallFromView(ctx, tool, arguments, 0)
-			}
-		}
+	if plugin := s.loadedPlugin(tailnetPlugin); plugin != nil {
+		return plugin.CallFromWorkbench(ctx, tool, arguments)
 	}
 	return nil, errTailnetNotRunning
 }

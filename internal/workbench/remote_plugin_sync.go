@@ -100,6 +100,8 @@ func (s *Server) syncHostPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.op.Unlock()
+	s.hostPagesMu.Lock()
+	defer s.hostPagesMu.Unlock()
 
 	s.mu.Lock()
 	ready, closing := s.ready, s.closing
@@ -149,7 +151,7 @@ func (s *Server) syncHostPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ready {
-		s.ensureHostTools()
+		s.ensureHostToolsLocked()
 	}
 	digest, _ := hostbridge.PluginDigest(target, name)
 	jsonReply(w, desktopclient.RemotePluginSyncEntry{

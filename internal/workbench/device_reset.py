@@ -336,7 +336,7 @@ class DeviceResetter:
         ]
         subprocess.run(["systemctl", "stop", *services], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def rotate_os_identity(self, hostname: str, machine_id: str, old_mac: str, new_mac: str, old_ext_suffix: str):
+    def rotate_os_identity(self, hostname: str, machine_id: str, old_mac: str, new_mac: str, old_ext_suffix: str, *, keep_ssh=False):
         if hostname:
             if not HOST_RE.match(hostname):
                 raise Refused("invalid_hostname")
@@ -394,6 +394,8 @@ class DeviceResetter:
             if old_ext.exists() and not old_ext.is_symlink():
                 shutil.rmtree(old_ext, ignore_errors=True)
 
+        if keep_ssh:
+            return
         ssh_dir = self.etc_dir / "ssh"
         if ssh_dir.is_dir():
             for key_file in ssh_dir.glob("ssh_host_*"):
@@ -604,6 +606,17 @@ def dispatch(resetter: DeviceResetter, request: dict):
     action = request.get("action")
     if action == "inspect":
         return resetter.inspect()
+    if action == "migrate":
+        resetter.rotate_os_identity(request["hostname"], request["machine_id"], request["old_mac"],
+                                    request["new_mac"], "", keep_ssh=True)
+        return {"status": "ok", "os_rotated": True}
+    if action == "verify_migration":
+        matches = (read_text_safe(resetter.etc_dir / "machine-id") == request["machine_id"]
+                   and read_text_safe(resetter.etc_dir / "hostname") == request["hostname"]
+                   and os.uname().nodename == request["hostname"]
+                   and any(read_text_safe(path) == request["new_mac"]
+                           for path in Path("/sys/class/net").glob("*/address")))
+        return {"matches": matches}
     if action == "reset":
         return resetter.reset(request)
     if action == "restore":

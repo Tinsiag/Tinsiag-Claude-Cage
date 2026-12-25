@@ -15,6 +15,8 @@ const exit = "b".repeat(24),
 
 async function scenario(withRelays, single = false) {
   let fail = true,
+    localCalls = 0,
+    deviceCalls = 0,
     accountCalls = 0;
   const route = withRelays
     ? [{ relay: { strategy: "fallback", node_ids: [a, d] } }, { node_id: old }]
@@ -56,8 +58,18 @@ async function scenario(withRelays, single = false) {
     waitForReady: false,
     beforeNavigate: async (page, state) => {
       state.status.local_vm_storage = true;
-      state.status.ready = true;
-      state.status.vm_running = true;
+      state.status.ready = !single;
+      state.status.vm_running = !single;
+      if (single) {
+        await page.route("**/api/start", async (request) => {
+          assert.equal(proxy.selected, exit);
+          assert.equal(accountCalls, 0);
+          state.status.vm_running = state.status.ready = true;
+          proxy.network_open = true;
+          proxy.state = "ready";
+          await request.fulfill({ json: { id: "start" } });
+        });
+      }
       await page.route("**/import-test/*", async (route) => {
         const file = new URL(route.request().url()).pathname.split("/").at(-1);
         const body = await readFile(`${dir}/${file}`);
@@ -81,6 +93,10 @@ async function scenario(withRelays, single = false) {
               email: "person@example.test",
               plan: "",
               can_replace: true,
+              has_device: !single,
+              can_overwrite: withRelays,
+              country: "MY",
+              timezone: "Asia/Kuala_Lumpur",
               needs_front: true,
               line: "SOCKS5 · MY（包内出口）",
               cookie_count: 1,
@@ -88,22 +104,39 @@ async function scenario(withRelays, single = false) {
               expired_count: 0,
               duplicate_count: 0,
               code_present: false,
-              web_session: true,
+              google_session: withRelays || accountCalls > 0 ? true : single ? null : false,
+              web_session: accountCalls === 0,
+              browser_state_present: withRelays,
               desktop_session: false,
               width: 1600,
               height: 900,
             };
-          else if (body.name === "prepare_network")
+          else if (body.name === "use_local_network") {
+            localCalls++;
+            result = {exit_node_id: ""};
+          } else if (body.name === "prepare_network")
             result = { exit_node_id: exit };
-          else if (body.name === "import_here") {
+          else if (body.name === "migrate_device") {
+            assert.ok(proxy.network_open);
+            assert.equal(accountCalls, 0);
+            deviceCalls++;
+            result = { running: true };
+          } else if (body.name === "migration_status") {
+            result = { running: false };
+          } else if (body.name === "import_here") {
             assert.ok(proxy.network_open);
             assert.equal(proxy.selected, exit);
             accountCalls++;
             result = {
               label: "测试导入账号",
-              cookies: "restored",
-              cookie_count: 1,
-              network: "selected",
+              cookies: accountCalls > 1 ? "kept" : single ? "pending" : "restored",
+              cookie_count: withRelays || single || accountCalls > 1 ? 0 : 1,
+              browser_state: withRelays,
+              network: accountCalls === 1 ? "selected" : "kept",
+              imported_exit: accountCalls === 1 ? {
+                name: "SOCKS5 · MY", address: "198.51.100.24:10800",
+                ip: single ? undefined : "203.0.113.90",
+              } : undefined,
             };
           } else result = { cancelled: true };
           return route.fulfill({
@@ -120,7 +153,7 @@ async function scenario(withRelays, single = false) {
             plugins: [
               {
                 name: "environment-import",
-                display_name: "Claude 账号导入",
+                display_name: "容器迁移",
                 enabled: true,
                 supported: true,
                 kind: "host",
@@ -128,7 +161,7 @@ async function scenario(withRelays, single = false) {
                   views: [
                     {
                       id: "importer",
-                      title: "Claude 账号导入",
+                      title: "容器迁移",
                       url: "/import-test/index.html",
                     },
                   ],
@@ -148,8 +181,8 @@ async function scenario(withRelays, single = false) {
           proxy.route_hops =
             body.hops || body.node_ids.map((id) => ({ node_id: id }));
           proxy.selected = proxy.route_hops.at(-1).node_id;
-          proxy.network_open = !fail;
-          proxy.state = fail ? "paused" : "ready";
+          proxy.network_open = !fail && state.status.vm_running;
+          proxy.state = fail ? "paused" : proxy.network_open ? "ready" : "prepared";
           state.status.job = {
             id: "route-job",
             running: false,
@@ -163,12 +196,28 @@ async function scenario(withRelays, single = false) {
   });
   try {
     await page
-      .getByRole("button", { name: "打开 Claude 账号导入", exact: true })
+      .getByRole("button", { name: "打开 容器迁移", exact: true })
       .click();
-    const frame = page.frameLocator('iframe[title="Claude 账号导入"]');
+    const frame = page.frameLocator('iframe[title="容器迁移"]');
     await frame
       .getByRole("button", { name: "选择环境包", exact: true })
       .click();
+    await frame.getByRole("heading", {name:"选择导入方式"}).waitFor();
+    assert.equal(await frame.locator("#google").innerText(),
+      withRelays ? "有未过期的登录记录" : single ? "无法判断登录状态" : "未检测到登录记录");
+    assert.equal(await frame.locator("#web").innerText(), "有未过期的登录记录");
+    assert.equal(await frame.locator("#overwriteChoice").isVisible(), withRelays);
+    if (!single) assert.ok(await frame.locator('[value="separate"]').isChecked());
+    await frame.locator(withRelays ? '[value="overwrite"]' : '[value="account"]').check();
+    if (single) {
+      await frame.locator("#useExit").uncheck();
+      await frame.getByRole("button", { name: "下一步：配置网络" }).click();
+      await page.getByRole("heading", { name: "配置导入环境的网络" }).waitFor();
+      assert.equal(localCalls, 1);
+      assert.equal(await page.locator(".proxy-imported-exit").count(),0);
+      await page.getByRole("button",{name:"返回导入预览",exact:true}).click();
+      await frame.locator("#useExit").check();
+    }
     await frame.getByRole("button", { name: "下一步：配置网络" }).click();
     await page.getByRole("heading", { name: "配置导入环境的网络" }).waitFor();
     const next = page.getByRole("button", { name: "下一步：导入账号数据" });
@@ -226,7 +275,7 @@ async function scenario(withRelays, single = false) {
     await page
       .getByRole("button", { name: "返回导入预览", exact: true })
       .click();
-    await frame.getByRole("heading", { name: "确认导入内容" }).waitFor();
+    await frame.getByRole("heading", { name: "选择导入方式" }).waitFor();
     assert.equal(accountCalls, 0);
     await frame.getByRole("button", { name: "下一步：配置网络" }).click();
     await page.getByRole("heading", { name: "配置导入环境的网络" }).waitFor();
@@ -248,6 +297,13 @@ async function scenario(withRelays, single = false) {
     assert.equal(accountCalls, 0);
     fail = false;
     await page.getByRole("button", { name: /^(应用代理|重新应用)$/ }).click();
+    if (single) {
+      const start = page.getByRole("button", { name: "启动并检查", exact: true });
+      await start.waitFor({timeout: 6000});
+      assert.equal(await next.isDisabled(), true);
+      assert.equal(accountCalls, 0);
+      await start.click();
+    }
     await next.waitFor();
     await page.waitForFunction(
       () =>
@@ -265,14 +321,26 @@ async function scenario(withRelays, single = false) {
       });
     await next.click();
     await frame
-      .getByRole("heading", { name: "导入账号数据", exact: true })
+      .getByRole("heading", { name: withRelays ? "确认覆盖本机设备" : "导入账号数据", exact: true })
       .waitFor();
     assert.equal(accountCalls, 0);
     await frame
-      .getByRole("button", { name: "导入账号数据", exact: true })
+      .getByRole("button", { name: withRelays ? "覆盖并重启" : "导入账号数据", exact: true })
       .click();
-    await frame.getByText(/已恢复 1 条浏览器 Cookie/).waitFor();
+    await frame.locator("#done").waitFor();
+    const loginResult = site => frame.locator("#result-" + site).innerText({ timeout: 2500 });
+    assert.equal(await loginResult("google"), withRelays ? "已恢复登录记录" : single ? "无法判断包内登录状态" : "包内未检测到登录记录");
+    assert.equal(await loginResult("web"), single ? "包内有登录记录，恢复结果待确认" : "已恢复登录记录");
+    if (!withRelays && !single) await frame.getByText(/已恢复 1 条浏览器 Cookie/).waitFor();
+    assert.equal(await frame.locator("#exitNode").innerText(), "SOCKS5 · MY · 198.51.100.24:10800");
+    assert.equal(await frame.locator("#exitIP").isVisible(), !single);
+    if (!single) assert.equal(await frame.locator("#exitIP").innerText(), "203.0.113.90");
+    if (withRelays && process.env.CAGE_IMPORT_SCREENSHOT_DIR)
+      await frame.locator("#done").screenshot({
+        path: join(process.env.CAGE_IMPORT_SCREENSHOT_DIR, `${process.env.CAGE_TEST_BROWSER || "chromium"}-result.png`),
+      });
     assert.equal(accountCalls, 1);
+    assert.equal(deviceCalls, withRelays ? 1 : 0);
     assert.equal(proxy.selected, exit);
     assert.deepEqual(
       proxy.route_hops,
@@ -283,6 +351,24 @@ async function scenario(withRelays, single = false) {
           ]
         : [{ node_id: e }, { node_id: exit }],
     );
+    if (!withRelays && !single) {
+      // Reuse the same iframe and route, but decline the second package's exit.
+      await frame.getByRole("button", { name: "继续导入" }).click();
+      await frame.getByRole("button", { name: "选择环境包" }).click();
+      await frame.getByRole("heading", { name: "选择导入方式" }).waitFor();
+      await frame.locator('[value="account"]').check();
+      await frame.locator("#useExit").uncheck();
+      await frame.getByRole("button", { name: "下一步：配置网络" }).click();
+      await next.click({ timeout: 8000 });
+      await frame.getByRole("button", { name: "导入账号数据", exact: true }).click();
+      await frame.getByText(/已保留当前网络/).waitFor();
+      assert.equal(await loginResult("google"), "包内有登录记录，已保留现有浏览器数据");
+      assert.equal(await loginResult("web"), "包内未检测到登录记录");
+      assert.equal(await frame.locator("#exitSummary").isVisible(), false);
+      assert.equal(await frame.locator("#exitNode").textContent(), "");
+      assert.equal(await frame.locator("#exitIP").textContent(), "");
+      assert.equal(localCalls, 1);
+    }
     assert.deepEqual(errors, []);
     console.log(
       JSON.stringify({

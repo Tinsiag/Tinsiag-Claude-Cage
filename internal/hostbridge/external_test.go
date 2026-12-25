@@ -167,15 +167,27 @@ func TestToolsAreOfferedOnlyToWhomTheyAreFor(t *testing.T) {
 	if !slices.Equal(slices.Sorted(slices.Values(page)), []string{"page_action", "repeat_text"}) {
 		t.Fatalf("offered to the page: %v", page)
 	}
-	for _, info := range plugin.ToolList() {
-		if info.PageOnly != (info.Name == "page_action") {
-			t.Fatalf("%s page only: %t", info.Name, info.PageOnly)
-		}
+	if list := plugin.ToolList(); len(list) != 2 || slices.ContainsFunc(list, func(info ToolInfo) bool { return info.Name == "page_action" }) {
+		t.Errorf("plugin details should list only Claude tools: %+v", list)
+	}
+	asked := 0
+	plugin.Approve = func(_ context.Context, req ToolRequest) error {
+		asked++
+		return errors.New("denied")
 	}
 	if result, err := plugin.CallFromView(ctx, "page_action", json.RawMessage(`{"text":"x"}`), time.Minute); err != nil || result.IsError {
 		t.Fatalf("the page's own tool: %v %+v", err, result)
 	}
 	var refused *RefusedError
+	if _, err := plugin.CallFromView(ctx, "repeat_text", json.RawMessage(`{"text":"x"}`), time.Minute); err != nil || asked != 0 {
+		t.Fatalf("page call entered Claude approval: %v, asked %d", err, asked)
+	}
+	if _, err := plugin.CallForModel(ctx, "repeat_text", json.RawMessage(`{"text":"x"}`)); !errors.As(err, &refused) || asked != 1 {
+		t.Fatalf("model call bypassed approval: %v, asked %d", err, asked)
+	}
+	if _, err := plugin.CallFromWorkbench(ctx, "repeat_text", nil); !errors.As(err, &refused) || asked != 2 {
+		t.Fatalf("built-in action bypassed approval: %v, asked %d", err, asked)
+	}
 	if _, err := plugin.CallFromView(ctx, "model_action", json.RawMessage(`{"text":"x"}`), time.Minute); !errors.As(err, &refused) {
 		t.Fatalf("the page called a tool that is the model's alone: %v", err)
 	}

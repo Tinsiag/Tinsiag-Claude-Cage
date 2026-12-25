@@ -1,10 +1,32 @@
 ---
 title: 云端部署与 SSH
-description: 将工作环境放到自己的 Linux VPS，通过桌面 Cage 部署、连接和管理服务器上的任务。
+description: 通过 SSH 在 Mac 上安装、启动和连接 Cage，或在 Linux 服务器上部署和管理工作环境。
 group: 远程使用
 order: 8
-keywords: 云端 远程部署 VPS SSH 无KVM rootless 服务器 主机 指纹 远程项目
+keywords: 云端 远程部署 VPS SSH macOS Mac 无KVM rootless 服务器 主机 指纹 远程项目
 ---
+## 通过 SSH 连接 Mac
+
+在手边电脑的完整版或轻量客户端里，可以通过 SSH 安装并启动远程 Mac 上的 Cage。远程 Mac 需开启“远程登录”，允许你的普通用户通过 SSH 密钥登录，并保持唤醒和网络可达。安装和后台启动需要 macOS 14 或更高版本，并支持硬件虚拟化。
+
+1. 打开“SSH 主机”，点击加号，将“远程系统”设为“macOS”。从 SSH 配置导入的主机默认使用 Linux，连接前点“编辑”修改系统。
+2. 填写远程 Mac 的地址、端口和用户名，选择本机私钥文件或 SSH agent。要继续使用已有工作台，请填原来运行 Cage 的 macOS 用户。保存后点击“连接此主机”。
+3. 首次连接时，独立核对远程 Mac 的 SSH 主机指纹，一致后再信任。根据界面提示继续。
+
+| 远程 Mac 的状态 | 下一步 |
+| --- | --- |
+| 工作台正在运行 | 直接进入工作台，按提示解锁远程账户。 |
+| 已安装，后台未启动 | 点击“启动并连接”。Cage 通过 SSH 启动后台，保留已有应用和数据。 |
+| 尚未安装 | 点击“部署并连接”，核对主机、用户、芯片、版本和安装位置，确认后开始下载和传输。 |
+
+首次安装时，手边电脑从 GitHub 下载适合远程芯片的 Cage 正式版，核对发行包摘要，再通过 SSH 传输。远程 Mac 复核摘要、开发者签名、系统信任结果、版本和架构后，将应用放到 `~/Applications/Cage.app`。安装应用需要至少 2 GiB 可用空间，Debian 环境和个人数据另需空间。安装过程不会覆盖已有应用，也不会配置开机自启。
+
+首次进入工作台后，请创建远程账户并保存恢复密钥。点击“配置网络与代理”，在远程 Mac 上选好并应用代理，再点“启动环境”准备 Debian。看到登录页表示后台已经启动，虚拟机的可用状态以工作台内的检查结果为准。本机的“记住我”和 Touch ID 仅限本机使用。
+
+默认先在远程用户的 `~/Applications` 查找 `Cage.app`，再查找 `/Applications`。安装在其他位置时，展开“云端安装路径”，在“Cage 程序路径”填写包内程序的绝对路径，例如 `/Volumes/Tools/Cage.app/Contents/Resources/cage`。使用自定义配置时，在“Cage 配置文件”填写该实例的配置文件绝对路径。
+
+连接会沿用远程 Mac 上的账户、项目和虚拟机。可直接打开远程 Mac 上的项目，当前不支持把连接端的项目目录反向挂载到 Mac。断开 SSH 会保留远程后台。注销、睡眠或重启后，请重新连接并检查任务状态。下文的容器部署步骤适用于 Linux。
+
 ## 什么时候选择云端
 
 希望任务在服务器上持续运行，或本机不适合运行虚拟机时，可以使用云端模式。终端、浏览器、编辑器、Claude Desktop 和网络出口位于服务器，电脑显示同一套工作台。本机虚拟机可以保持关闭。
@@ -61,6 +83,10 @@ keywords: 云端 远程部署 VPS SSH 无KVM rootless 服务器 主机 指纹 �
   <a href="../../www/public/docs/screenshots/ssh-host-form.jpg" target="_blank" rel="noopener" aria-label="查看原图：远程主机地址、认证与私钥路径表单"><img src="../../www/public/docs/screenshots/ssh-host-form.jpg" alt="远程主机地址、认证与私钥路径表单" width="2560" height="1764" loading="lazy" decoding="async" /></a>
   <figcaption>远程主机地址、认证与私钥路径表单。截图版本：0.1.6-alpha-preview（开发构建） · macOS 原生应用 · 2026-11-07。<a href="../../www/public/docs/screenshots/ssh-host-form.jpg" target="_blank" rel="noopener">查看原图（2560 × 1764） ↗</a></figcaption>
 </figure>
+
+## 用手机连接云主机
+
+在已解锁的云端工作台打开“设置 → 远程连接”，核对主机名，再按[手机连接指南](mobile.md)单独配对。云主机通过自己的网络连接中继。断开桌面 SSH 后，只要云主机仍在线、已解锁且能连接中继，手机就可以重新连接。依赖本机共享的目录或插件仍需保持原连接。
 
 ## 服务器项目与本机共享
 

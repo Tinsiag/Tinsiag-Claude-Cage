@@ -14,16 +14,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
-
-// hostViewCallWait is how long a page's tool call may take.
-const hostViewCallWait = 60 * time.Second
 
 // hostViewSecret is what the pages' addresses are derived from. It is kept
 // in the configuration folder so that the process that hands out an address
@@ -189,7 +186,6 @@ func (s *Server) servePluginView(w http.ResponseWriter, r *http.Request) {
 
 // The reasons a page's call fails, as the page is told them.
 const (
-	hostCallRefused     = -32001
 	hostCallNotAllowed  = -32002
 	hostCallUnavailable = -32003
 	hostCallTimedOut    = -32004
@@ -221,27 +217,30 @@ func (s *Server) callHostTool(w http.ResponseWriter, r *http.Request) {
 		hostCallError(w, http.StatusForbidden, hostCallNotAllowed, "这个页面不属于已启用的插件")
 		return
 	}
-	s.mu.Lock()
-	tools := s.hostTools
-	s.mu.Unlock()
-	var plugin *hostbridge.External
-	if tools != nil {
-		for _, loaded := range tools.plugins {
-			if loaded.Manifest.Name == body.Plugin {
-				plugin = loaded
-			}
+	plugin := s.loadedPlugin(body.Plugin)
+	// Trust the running program's kind even if its manifest on disk has
+	// changed. On first use, check trust before starting any local program.
+	if (manifest.Kind == hostbridge.KindHost || plugin != nil && plugin.Manifest.Kind == hostbridge.KindHost) && !s.hasPluginControlView(r) {
+		hostCallError(w, http.StatusForbidden, hostCallNotAllowed, "请在受信任的 Cage 窗口里使用这个页面")
+		return
+	}
+	if plugin == nil && view.Server != "" && localPageServer(manifest) && !s.clientOnly && !s.desktopEntry {
+		s.hostPagesMu.Lock()
+		s.mu.Lock()
+		closing := s.closing
+		s.mu.Unlock()
+		if !closing && r.Context().Err() == nil {
+			s.ensureHostPages()
+			plugin = s.loadedPlugin(body.Plugin)
 		}
+		s.hostPagesMu.Unlock()
 	}
 	if view.Server == "" || plugin == nil {
 		hostCallError(w, http.StatusConflict, hostCallUnavailable, "插件没有在运行，或这个页面没有可调用的服务")
 		return
 	}
-	// By what is running, not what the folder says now. A plugin on this
-	// computer acts on it; only a trusted desktop window may drive one. A
-	// plugin inside the environment acts where any signed-in workbench
-	// already does.
-	if plugin.Manifest.Kind != hostbridge.KindGuest && !s.hasPluginControlView(r) {
-		hostCallError(w, http.StatusForbidden, hostCallNotAllowed, "请在受信任的 Cage 窗口里使用这个页面")
+	if bound, ok := hostView(plugin.Manifest, body.View); !ok || bound.Server != view.Server {
+		hostCallError(w, http.StatusForbidden, hostCallNotAllowed, "页面绑定已更改，请重新加载插件")
 		return
 	}
 	switch body.Method {
@@ -256,21 +255,14 @@ func (s *Server) callHostTool(w http.ResponseWriter, r *http.Request) {
 			hostCallError(w, http.StatusBadRequest, -32602, "参数无效")
 			return
 		}
-		// The limit is on the tool; the user may take longer to decide.
-		result, err := plugin.CallFromView(r.Context(), body.Name, body.Arguments, hostViewCallWait)
-		var refused *hostbridge.RefusedError
-		var unshowable desktopclient.UnshowableRequest
+		result, err := plugin.CallFromView(r.Context(), body.Name, body.Arguments, controlapi.HostViewCallWait)
 		switch {
 		case err == nil:
 			jsonReply(w, result)
 		case errors.Is(err, hostbridge.ErrNotForPage):
 			hostCallError(w, http.StatusForbidden, hostCallNotAllowed, "这个工具不提供给页面使用")
-		case errors.As(err, &unshowable):
-			hostCallError(w, http.StatusForbidden, hostCallNotAllowed, "请求超出限制："+unshowable.Error())
 		case errors.Is(err, hostbridge.ErrCallTimedOut):
 			hostCallError(w, http.StatusGatewayTimeout, hostCallTimedOut, "工具在 60 秒内没有返回结果")
-		case errors.As(err, &refused):
-			hostCallError(w, http.StatusForbidden, hostCallRefused, "没有获得允许："+refused.Error())
 		default:
 			hostCallError(w, http.StatusBadGateway, hostCallFailed, "工具执行出错："+err.Error())
 		}

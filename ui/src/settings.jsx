@@ -37,6 +37,7 @@ import { ProxySettings } from "./proxy-settings";
 import { ExitPolicyFields } from "./exit-policy";
 import { canonicalExitPolicy } from "./safety-state.mjs";
 import { AgentAwakeSettings } from "./agent-awake-settings";
+import { AppClones } from "./app-clones";
 import { EnvironmentVersions } from "./environment-versions";
 import { EnvironmentStorage } from "./environment-storage";
 import { EnvironmentPackage } from "./environment-package";
@@ -226,7 +227,7 @@ export function SettingsPanel({
       const result = await api("/settings/probe", draft);
       setProbe(result);
       if (draft.auto_timezone && result.timezone)
-        setDraft((previous) => ({ ...previous, timezone: result.timezone }));
+        setDraft((previous) => ({ ...previous, timezone: result.retained_timezone || result.timezone }));
       if (draft.auto_language && result.suggested_locale)
         setDraft((previous) => ({
           ...previous,
@@ -292,6 +293,11 @@ export function SettingsPanel({
   }, [section]);
   const sameInterface = (draft.egress_interface || "") === (current.egress_interface || "");
   const currentLoc = probe || (sameInterface ? status.location : null);
+  const timezoneNotice = draft.auto_timezone && currentLoc?.retained_timezone && (
+    <small role="status" className="timezone-notice">
+      {tr("时区检测结果不一致。本次检测为 {0}，继续使用 {1}。", currentLoc.timezone, currentLoc.retained_timezone)}
+    </small>
+  );
   const closeRef = useRef(close);
   closeRef.current = close;
   useEffect(() => {
@@ -357,9 +363,17 @@ export function SettingsPanel({
           {section === "account" && <AccountSettings busy={busy} onDirty={setAccountDirty} onConfirm={onConfirm} />}
           {/* The parts of this section that must wait for a job say so themselves; an export can be cancelled there. */}
           <fieldset className="settings-fields" disabled={busy && !(section === "project" && (status.storage_recovery?.required || isPackageJob(status.job)))}>
-            {section === "mobile" && (isRemoteClient()
-              ? <section className="section-title"><h3>{tr("连接这台电脑")}</h3><p>{tr("请先切换到这台电脑的本机环境，再生成或管理手机配对码。")}</p></section>
-              : <MobilePairSettings onOpenWakeSettings={localMacVM ? () => setSection("project") : undefined} relay={draft.mobile_relay ?? ""} savedRelay={current.mobile_relay ?? ""} onChange={value => update("mobile_relay",value)} onConfirm={onConfirm} />)}
+            {section === "mobile" && (
+              <MobilePairSettings
+                key={getClientContext().connection_id}
+                target={getClientContext()}
+                onOpenWakeSettings={localMacVM ? () => setSection("project") : undefined}
+                relay={draft.mobile_relay ?? ""}
+                savedRelay={current.mobile_relay ?? ""}
+                onChange={value => update("mobile_relay", value)}
+                onConfirm={onConfirm}
+              />
+            )}
             {section === "network" && (
               <>
                 <ProxySettings
@@ -406,6 +420,7 @@ export function SettingsPanel({
                           </>
                         ) : tr("通过当前节点查询 IP 和位置")}
                       </small>
+                      {timezoneNotice}
                       {currentLoc && (
                         <ExitIPDetails
                           location={currentLoc}
@@ -573,15 +588,16 @@ export function SettingsPanel({
                 <div className="settings-card">
                   <label
                     className="settings-row settings-switch-row"
+                    htmlFor="settings-auto-timezone"
                     title={tr("在启动或应用设置时重新查询，不会静默重启正在运行的任务。")}
                   >
                     <span className="settings-row-copy">
                       <strong>{tr("跟随出口 IP 的时区")}</strong>
-                      {draft.auto_timezone && (
+                      {draft.auto_timezone && (timezoneNotice || (
                         <small className="settings-inline-value">
-                          {probe?.timezone || currentLoc?.timezone || draft.timezone}
+                          {currentLoc?.timezone || draft.timezone}
                         </small>
-                      )}
+                      ))}
                     </span>
                     <span className="settings-row-inline">
                       {draft.auto_timezone && (
@@ -600,6 +616,8 @@ export function SettingsPanel({
                       <input
                         role="switch"
                         type="checkbox"
+                        id="settings-auto-timezone"
+                        aria-label={tr("跟随出口 IP 的时区")}
                         checked={draft.auto_timezone}
                         onChange={(e) => update("auto_timezone", e.target.checked)}
                       />
@@ -911,6 +929,7 @@ export function SettingsPanel({
                     ["新建终端", "⌘⇧↵"],
                     ["地址栏", "⌘L"],
                     ["关闭当前标签", "⌘W"],
+                    ...(usesControl ? [["关闭终端", "⌘⇧W"]] : []),
                     ["切换标签", "⌘1–9"],
                     ["设置", "⌘,"],
                     ["终端复制粘贴", usesControl ? "Ctrl+Shift+C / V" : "⌘C / ⌘V"],
@@ -939,6 +958,7 @@ export function SettingsPanel({
                     </div>
                     <FolderOpen size={18} className="settings-row-icon" />
                   </div>
+                  {status.local_vm_storage && <AppClones />}
                 </div>
                 {localMacVM && <AgentAwakeSettings />}
                 {status.local_vm_storage && !isRemoteClient() && <EnvironmentStorage status={status} onConfirm={onConfirm} />}

@@ -258,8 +258,9 @@ func TestLoadPluginsCanLeaveHostPluginsOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := false
-	plugins, failures := LoadPlugins(context.Background(), dir, LoadOptions{GuestOnly: true,
-		Guest: func(context.Context, Manifest, string) (*exec.Cmd, error) { started = true; return nil, nil }})
+	plugins, failures := LoadPlugins(context.Background(), dir, LoadOptions{
+		Include: func(m Manifest) bool { return m.Kind == KindGuest },
+		Guest:   func(context.Context, Manifest, string) (*exec.Cmd, error) { started = true; return nil, nil }})
 	if len(plugins) != 0 || len(failures) != 0 || started {
 		t.Fatalf("a plugin on this computer was started: %d %v", len(plugins), failures)
 	}

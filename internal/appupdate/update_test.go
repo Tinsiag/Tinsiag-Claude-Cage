@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,46 @@ import (
 
 func fixtureRelease(v string, pre bool) release {
 	return release{Tag: "v" + v, Prerelease: pre, Assets: []asset{{Name: "Cage-" + v + "-macos-arm64.dmg", URL: "https://github.com/" + repository + "/releases/download/v" + v + "/Cage-" + v + "-macos-arm64.dmg", Size: 3, Digest: "sha256:" + strings.Repeat("a", 64), State: "uploaded"}}}
+}
+
+func TestMacInstallerRequiresMatchingStableReleaseChecksums(t *testing.T) {
+	r := fixtureRelease("0.2.0", false)
+	base := "https://github.com/" + repository + "/releases/download/v0.2.0/"
+	intel := r.Assets[0]
+	intel.Name = "Cage-0.2.0-macos-amd64.dmg"
+	intel.URL = base + intel.Name
+	intel.Digest = "sha256:" + strings.Repeat("b", 64)
+	r.Assets = append(r.Assets, intel, asset{Name: "SHA256SUMS", URL: base + "SHA256SUMS", State: "uploaded", Size: 200})
+	var sums string
+	for _, a := range r.Assets[:2] {
+		sums += strings.TrimPrefix(a.Digest, "sha256:") + "  " + a.Name + "\n"
+	}
+	client := &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+		body := sums
+		switch req.URL.String() {
+		case releasesURL:
+			data, _ := json.Marshal([]release{fixtureRelease("0.3.0-rc.1", true), r})
+			body = string(data)
+		case base + "SHA256SUMS":
+		default:
+			t.Fatal("unexpected download during probe", req.URL)
+		}
+		return responseClient(body, 200).Transport.RoundTrip(req)
+	})}
+	for i, arch := range []string{"arm64", "amd64"} {
+		m, err := macInstaller(t.Context(), client, arch)
+		if err != nil || m.archive != r.Assets[i] || "sha256:"+m.SHA256 != m.archive.Digest {
+			t.Fatalf("%s: %#v, %v", arch, m, err)
+		}
+	}
+	sums = strings.Replace(sums, strings.Repeat("b", 64), strings.Repeat("a", 64), 1)
+	if _, err := macInstaller(t.Context(), client, "amd64"); err == nil {
+		t.Fatal("accepted mismatched checksum")
+	}
+	r.Assets = r.Assets[:2]
+	if _, err := macInstaller(t.Context(), client, "arm64"); err == nil {
+		t.Fatal("accepted a release without SHA256SUMS")
+	}
 }
 func TestReleaseSelectionPreservesChannelsAndNumericPrereleases(t *testing.T) {
 	rs := []release{fixtureRelease("0.2.0-alpha.9", true), fixtureRelease("0.2.0-alpha.10", true), fixtureRelease("0.1.0", false)}

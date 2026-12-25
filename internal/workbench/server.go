@@ -20,6 +20,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
@@ -92,7 +93,7 @@ type Server struct {
 	locationError                                    string
 	networkIntentError                               string
 	credentials                                      guestCredentials
-	desktopFileOwners                                map[string]string
+	desktopFileOwners                                map[string]desktopFileBinding
 	terminals                                        terminalManager
 	notifications                                    notificationHub
 	companion                                        companionHub
@@ -108,10 +109,13 @@ type Server struct {
 	mobileConnectMu                                  sync.Mutex
 	audioClients                                     int
 	audioInputClients                                int
+	baseShare                                        *projectShare
 	projectShares                                    map[string]*projectShare
 	hostCLIUses                                      map[*hostCLIUse]bool
 	hostCLIBrowser                                   hostCLIFocus
-	hostTools                                        *hostTools
+	hostPagesMu                                      sync.Mutex // serialize page startup with plugin changes; lock after op (if needed), before mu
+	hostPages                                        *hostTools // local page services, owned by the workbench
+	hostTools                                        *hostTools // environment plugins and Claude connection
 	hostToolsRemoved                                 bool
 	hostMarket                                       hostMarketCache
 	hostMarketStats                                  hostMarketStatsCache
@@ -184,13 +188,17 @@ func ServeDesktop(fullConfigPath string) error {
 	return desktopclient.WithListener(desktopclient.DesktopConfigPath(fullConfigPath), func(l *desktopclient.Listener) error { return serve(l, fullConfigPath) })
 }
 
+func newPreferences() Preferences {
+	return Preferences{Keyboard: defaultKeyboard(), AutoTimezone: true, AutoLanguage: true, ProjectFileCache: true, HostPluginsOff: desktopclient.HostCommandsPlugin}
+}
+
 func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 	profile, configPath, exe := l.Profile, l.ConfigPath, l.Executable
 	if err := diagnostics.New(profile).ImportLegacy(profile); err != nil {
 		diagnostics.Log("warn", "diagnostics", "legacy log import failed: "+err.Error())
 	}
 	var err error
-	s := &Server{profile: profile, configPath: configPath, exe: exe, origin: l.Origin, token: l.Token, session: l.Session, preferences: Preferences{Keyboard: defaultKeyboard(), AutoTimezone: true, AutoLanguage: true, ProjectFileCache: true}}
+	s := &Server{profile: profile, configPath: configPath, exe: exe, origin: l.Origin, token: l.Token, session: l.Session, preferences: newPreferences()}
 	s.desktopEntry = fullConfigPath != ""
 	s.appUpdateConfigPath = configPath
 	if fullConfigPath != "" {
@@ -231,9 +239,8 @@ func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 		if b, e := os.ReadFile(filepath.Join(profile, "workbench.json")); e == nil {
 			// Existing profiles without this field used manual language settings.
 			s.preferences.AutoLanguage = false
+			s.preferences.HostPluginsOff = ""
 			_ = json.Unmarshal(b, &s.preferences)
-		} else if os.IsNotExist(e) {
-			s.preferences.HostPluginsOff = desktopclient.HostCommandsPlugin
 		}
 		if !s.storageRecoveryStatus().Required {
 			if err = s.prepareEnvironment(); err != nil {
@@ -313,6 +320,8 @@ func (s *Server) handler() http.Handler {
 		mux.HandleFunc("POST /api/desktop-local/trusted-login", s.localTrustedLogin)
 		mux.HandleFunc("POST /api/desktop-local/{action}", s.desktopLocalControl)
 	}
+	mux.HandleFunc("GET /api/app-clones", s.appClones)
+	mux.HandleFunc("POST /api/app-clones", s.appClones)
 	mux.HandleFunc("GET /api/status", s.status)
 	mux.HandleFunc("GET /api/host-cli", s.hostCLI)
 	mux.HandleFunc("GET /api/environment/initialization", s.initialization)
@@ -337,7 +346,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/host/interfaces", s.hostInterfaces)
 	mux.HandleFunc("GET /api/host-tools", s.getHostTools)
 	mux.HandleFunc("POST /api/host-tools", s.setHostTools)
-	mux.HandleFunc("POST /api/host-tools/call", s.callHostTool)
+	mux.HandleFunc("POST "+controlapi.HostViewCallPath, s.callHostTool)
 	mux.HandleFunc("GET /api/host-tools/market", s.getHostMarket)
 	mux.HandleFunc("GET /api/host-tools/market/stats", s.getHostMarketStats)
 	mux.HandleFunc("GET /api/host-tools/drafts", s.getHostPluginDrafts)
@@ -399,6 +408,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/start", s.start)
 	mux.HandleFunc("POST /api/stop", s.stop)
 	mux.HandleFunc("POST /api/safety/check", s.safetyCheck)
+	mux.HandleFunc("POST /api/safety/repair-share", s.repairShare)
 	mux.HandleFunc("POST /api/safety/close", s.pauseNetwork)
 	mux.HandleFunc("GET /api/safety/report", s.safetyExport)
 	mux.HandleFunc("GET /api/tailscale", s.tailnet)
@@ -586,6 +596,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	view := map[string]any{
 		"account_desktops_supported": s.accountDesktopsSupported(),
+		"portable_browser_state":     1,
 		"account_networks_supported": s.accountNetworksSupported(),
 		"plugin_desktops_supported":  localStorage,
 		"desktop_catalog_revision":   s.desktopCatalogRevision.Load(),
@@ -791,7 +802,8 @@ func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
 	// location cache or let a late reply overwrite a more recent preview.
 	s.mu.Lock()
 	if s.lastSettingsProbe == nil || loc.CheckedAt.After(s.lastSettingsProbe.CheckedAt) {
-		s.lastSettingsProbe = &Location{IP: loc.IP, CountryCode: loc.CountryCode, Source: loc.Source, CheckedAt: loc.CheckedAt}
+		s.lastSettingsProbe = &Location{IP: loc.IP, CountryCode: loc.CountryCode, Source: loc.Source,
+			CheckedAt: loc.CheckedAt, Timezone: loc.Timezone, RetainedTimezone: loc.RetainedTimezone}
 	}
 	s.mu.Unlock()
 	loc.IPClassification = exitpolicy.LookupIPClassification(r.Context(), filepath.Join(s.profile, "IP2PROXY.BIN"), loc.IP)

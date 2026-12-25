@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 )
 
 // The archive holds the plugin's files, programs still programs, and the
@@ -134,5 +137,37 @@ func TestGuestPluginFilesAreCopiedWhole(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		_ = left.Process.Kill()
 		t.Fatal("the program left from before kept running")
+	}
+}
+
+// An imported profile starts with Claude tools disabled. Only its guest
+// restore helper should run, without enabling unrelated model servers.
+func TestImportedProfileStartsGuestRestoreWithoutClaudeTools(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"browser-restore", "unrelated"} {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		manifest := `{"name":"` + name + `","version":"0.2.1","kind":"guest",
+			"description":"Restore the imported browser and application authorization data.","permissions":[],
+			"engines":{"cage":">=0.2.7"},
+			"contributes":{"mcpServers":[{"id":"restore","command":["python3","-I","-B","restore.py"]}]}}`
+		if err := os.WriteFile(filepath.Join(dir, hostbridge.ManifestFile), []byte(manifest), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TEST_PLUGIN_SERVE", "browser-restore")
+	loaded, failures := hostbridge.LoadPlugins(t.Context(), root, hostbridge.LoadOptions{
+		Version: "0.2.9-rc", Include: workbenchUsesServer,
+		Guest: func(ctx context.Context, m hostbridge.Manifest, dir string) (*exec.Cmd, error) {
+			return exec.CommandContext(ctx, os.Args[0]), nil
+		},
+	})
+	for _, p := range loaded {
+		defer p.Close()
+	}
+	if len(failures) != 0 || len(loaded) != 1 || loaded[0].Manifest.Name != "browser-restore" || !loaded[0].Running() {
+		t.Fatalf("expected only the imported profile helper, loaded %d, failures %v", len(loaded), failures)
 	}
 }

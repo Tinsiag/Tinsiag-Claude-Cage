@@ -237,3 +237,50 @@ func TestLimaSetGuestHostnamePreservesIdentity(t *testing.T) {
 		t.Fatalf("stale boot metadata was retained: %v", err)
 	}
 }
+
+func TestMigrationUsesPackagedHardwareOnlyForEnvironment(t *testing.T) {
+	l := newTestLima(t)
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	cfg, _ := json.Marshal(cage.DefaultConfig())
+	if err := os.WriteFile(path, cfg, 0600); err != nil {
+		t.Fatal(err)
+	}
+	wanted, err := guestidentity.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := guestprofile.New(guestprofile.Options{Hostname: wanted.Hostname})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Migration = &guestprofile.Migration{Hardware: *wanted, MachineID: "0123456789abcdef0123456789abcdef"}
+	if err := guestprofile.Replace(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(cage.ConfigEnv, path)
+	if err := l.Create(ctx, "base-building", "template:debian-13", Settings{Mounts: &[]Mount{}}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Clone(ctx, "base-building", "base"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"base-building", "base"} {
+		info, err := l.CurrentIdentity(ctx, name)
+		if err != nil || info.Identity == nil || info.Identity.UUID == wanted.UUID {
+			t.Fatalf("template %s inherited environment identity: %v", name, err)
+		}
+	}
+	name := cage.InstanceName(dir, cage.EnvironmentDir(dir))
+	if err := l.Clone(ctx, "base", name); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Edit(ctx, name, Settings{CPUs: 2}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := l.CurrentIdentity(ctx, name)
+	if err != nil || !reflect.DeepEqual(info.Identity, wanted) {
+		t.Fatalf("saved VM identity differs from package: %v", err)
+	}
+}

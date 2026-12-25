@@ -445,7 +445,20 @@ func (c Config) StartScript() string {
 	return c.GuestProfile.Linux(markGuestStart(body))
 }
 
-func (c Config) SetupScript() string { return c.GuestProfile.Linux(GuestSetup) }
+func (c Config) SetupScript() string {
+	script := c.GuestProfile.Linux(GuestSetup)
+	if p := c.GuestProfile; p != nil && p.Migration != nil {
+		// Install before the first boot of the persistent disk. Rewriting this
+		// during normal service startup would undo a later device reset.
+		script += "\n" + fmt.Sprintf(`set -e
+printf '%%s\n' %s | sudo tee /etc/machine-id >/dev/null
+if [ -f /var/lib/dbus/machine-id ] && [ ! /var/lib/dbus/machine-id -ef /etc/machine-id ]; then
+    sudo cp /etc/machine-id /var/lib/dbus/machine-id
+fi
+`, shellescape.Quote(p.Migration.MachineID))
+	}
+	return script
+}
 
 // clearAccountComment empties the work account's comment field. Environments
 // created by earlier versions copied the host account's full name into it.

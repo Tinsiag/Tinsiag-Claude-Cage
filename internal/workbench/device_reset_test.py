@@ -77,6 +77,17 @@ class DeviceResetTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_migration_updates_os_and_netplan_without_resetting_data(self):
+        result = MOD.dispatch(self.resetter, {"action": "migrate", "hostname": "WORK-2",
+            "machine_id": "b" * 32, "old_mac": "02:aa:bb:cc:dd:ee", "new_mac": "06:01:22:33:44:55"})
+        self.assertTrue(result["os_rotated"])
+        self.assertEqual((self.etc_dir / "hostname").read_text().strip(), "WORK-2")
+        self.assertEqual((self.dbus_dir / "machine-id").read_text().strip(), "b" * 32)
+        self.assertIn("06:01:22:33:44:55", (self.etc_dir / "netplan/50-cloud-init.yaml").read_text())
+        self.assertEqual((self.etc_dir / "ssh/ssh_host_ed25519_key").read_text(), "old-key")
+        self.assertEqual((self.browser_home / "profile/Default/Cookies").read_bytes(), b"cookie-data")
+        self.assertEqual((self.work_home / "my-project/main.go").read_text(), "package main\n")
+
     def test_inspect_and_recoverable_reset_and_restore(self):
         inv = self.resetter.inspect()
         self.assertEqual(inv["hostname"], "OLD-HOST")

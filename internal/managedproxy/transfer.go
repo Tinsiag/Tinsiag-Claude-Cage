@@ -3,7 +3,6 @@ package managedproxy
 import (
 	"encoding/hex"
 	"errors"
-	"net/url"
 	"slices"
 	"strings"
 )
@@ -24,7 +23,7 @@ func Transferred(data []byte) (_ Store, dropped int, err error) {
 	}
 	for i := range s.Sources {
 		src := &s.Sources[i]
-		if !transferredURL(src.URL) {
+		if !ValidSubscriptionURL(src.URL) {
 			src.URL = ""
 		}
 		if src.Interval < 0 || src.Interval > 168 {
@@ -32,6 +31,9 @@ func Transferred(data []byte) (_ Store, dropped int, err error) {
 		}
 		if _, err := validateSourceDNS(src.NodeDNS); err != nil {
 			src.NodeDNS = nil
+		}
+		if _, err := ValidateManualNodeDNS(src.ManualNodeDNS); err != nil {
+			src.ManualNodeDNS = nil
 		}
 		dropped += src.keepTransferable()
 	}
@@ -46,11 +48,6 @@ func Transferred(data []byte) (_ Store, dropped int, err error) {
 		}
 	}
 	return s, dropped, nil
-}
-
-func transferredURL(raw string) bool {
-	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
 }
 
 // keepTransferable removes the nodes and relays Parse would not have made,

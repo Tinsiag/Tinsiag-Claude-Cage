@@ -17,25 +17,26 @@ def store_secrets(items):
     from gi.repository import Gio, GLib
     connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     destination = 'org.freedesktop.secrets'
+    interface = 'org.freedesktop.Secret'
     def call(path, interface, method, value):
         return connection.call_sync(destination, path, interface, method, value, None,
                                     Gio.DBusCallFlags.NONE, 10000, None).unpack()
-    _, session = call('/org/freedesktop/secrets', destination + '.Service', 'OpenSession',
+    _, session = call('/org/freedesktop/secrets', interface + '.Service', 'OpenSession',
                       GLib.Variant('(sv)', ('plain', GLib.Variant('s', ''))))
     try:
         for item in items:
             secret = base64.b64decode(item['secretBase64'], validate=True)
             properties = {
-                destination + '.Item.Label': GLib.Variant('s', item['label']),
-                destination + '.Item.Attributes': GLib.Variant('a{ss}', item['attributes']),
+                interface + '.Item.Label': GLib.Variant('s', item['label']),
+                interface + '.Item.Attributes': GLib.Variant('a{ss}', item['attributes']),
             }
-            _, prompt = call('/org/freedesktop/secrets/aliases/default', destination + '.Collection',
+            _, prompt = call('/org/freedesktop/secrets/aliases/default', interface + '.Collection',
                              'CreateItem', GLib.Variant('(a{sv}(oayays)b)',
                              (properties, (session, b'', secret, item['contentType']), True)))
             if prompt != '/':
                 raise RuntimeError('The account keyring requires confirmation')
     finally:
-        call(session, destination + '.Session', 'Close', None)
+        call(session, interface + '.Session', 'Close', None)
 
 
 class Pipe:
@@ -151,10 +152,25 @@ def restore(base, command):
     (base / '.authorization-import-failed').unlink(missing_ok=True)
 
 
+def restore_browser(base):
+    """Import before either browser or Desktop opens its encrypted storage."""
+    pending = base / 'browser-authorization.json'
+    if not pending.exists():
+        return
+    if pending.is_symlink():
+        raise ValueError('Unexpected browser authorization file')
+    payload = json.loads(pending.read_bytes())
+    store_secrets(payload['secrets'])
+    pending.unlink()
+
+
 def main():
     os.umask(0o077)
     base = Path(sys.argv[1])
     command = sys.argv[2:]
+    if command == ['--browser']:
+        restore_browser(base)
+        return
     if not base.is_absolute() or not command:
         raise ValueError('Application and account directory are required')
     def stop(number, _):

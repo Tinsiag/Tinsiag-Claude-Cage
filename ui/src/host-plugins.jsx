@@ -94,14 +94,22 @@ function contributions(item) {
 }
 const contributionText = item => contributions(item).map(entry => entry.title).join(translate("；"));
 
-// purposes are what a plugin is for: abilities for Claude, from its MCP
-// servers, and changes to the app, from its pages. A plugin without
-// contributions is a first-version one: one MCP server.
+// A legacy plugin declares one server. A page can also use MCP privately,
+// so only advertise Claude access for extensions after tool discovery.
+const hasServer = item => !item.contributes || Boolean(item.contributes.mcp_servers?.length);
+const hasWorkbenchUI = item => Boolean(item.contributes?.views?.length || item.contributes?.desktop_apps?.length);
+const pageNotice = item => item.contributes?.views?.length && hasServer(item) &&
+  translate("扩展页面可以自动执行本插件的操作，不会逐次请求授权。");
+// Drafts and older remote workbenches can still include private page actions.
+const claudeTools = item => (item?.tools || []).filter(tool => !tool.page_only);
+const offersClaudeTools = item => item.loaded
+  ? Boolean(claudeTools(item).length || item.prompts?.length)
+  : hasServer(item) && !hasWorkbenchUI(item);
+
 export function purposes(item) {
-  const contributes = item?.contributes;
-  if (!contributes) return ["Claude 工具"];
+  const contributes = item.contributes || {};
   const list = [];
-  if (contributes.mcp_servers?.length) list.push("Claude 工具");
+  if (offersClaudeTools(item)) list.push("Claude 工具");
   if (contributes.views?.length) list.push("界面扩展");
   if (contributes.desktop_apps?.length) list.push("桌面应用");
   return list;
@@ -327,8 +335,9 @@ function entryInfo(entry, view) {
       : plugin.enabled === false ? { tone: "off", label: "已停用" }
       : !plugin.supported ? { tone: "problem", label: unsupportedLabel(plugin) }
       : plugin.needs_settings ? { tone: "waiting", label: "需要配置" }
-      : !view.enabled ? { tone: "", label: "未开启" }
       : plugin.loaded ? { tone: "online", label: "运行中" }
+      : hasWorkbenchUI(plugin) ? { tone: "online", label: "已启用" }
+      : !view.enabled ? { tone: "", label: "未开启" }
       : view.running ? { tone: "", label: "未加载" } : { tone: "waiting", label: "等待启动" };
   } else if (!item.supported) state = { tone: "problem", label: unsupportedLabel(item) };
   return { item, title: pluginTitle(item, fallback), text: plugin?.problem || pluginText(item, fallback), version: item.version, state };
@@ -372,19 +381,19 @@ async function installPlugin(model, entry, onConfirm) {
   const adds = contributionText(offer);
   const runs = offer.kind === "guest"
     ? translate("插件在 Cage 环境中以普通用户身份运行，它声明需要：{0}。", permissionText(offer.permissions))
-    : translate("插件以你的系统账户权限在这台电脑上运行，它声明需要：{0}。调用前会弹窗征求你的同意，你可以选择始终允许。", permissionText(offer.permissions));
-  // A plugin with tools can be allowed for good at install: the user's nod is remembered.
-  const offerAlways = !replace && offer.source === "market" && purposes(offer).includes("Claude 工具");
+    : translate("插件以你的系统账户权限在本机运行（{0}）。", permissionText(offer.permissions));
+  // A view's private service does not imply there are tools to authorize.
+  const offerAlways = !replace && offer.source === "market" && offersClaudeTools(offer);
   const answer = offer.source === "market" ? await onConfirm({
     title: replace ? translate("更新「{0}」到 {1}？", pluginTitle(offer), offer.version) : translate("安装「{0}」？", pluginTitle(offer)),
-    body: [runs, adds && translate("它还会添加：{0}。", adds), translate("只安装你信任的插件。"), replace && translate("旧版本会移到数据目录的 plugins-removed 中保留。")].filter(Boolean).join(" "),
+    body: [runs, adds && translate("它还会添加：{0}。", adds), pageNotice(offer), translate("只安装你信任的插件。"), replace && translate("旧版本会移到数据目录的 plugins-removed 中保留。")].filter(Boolean).join(" "),
     confirm: replace ? "更新" : "安装",
     ...(offerAlways ? { check: "安装后始终允许它的工具，不再逐次询问" } : {}),
   }) : true;
   if (!answer) return false;
   const body = offer.source === "market" ? { install: offer.name, source: "market", ...(replace ? { replace: true } : {}) } : { install: offer.name };
   const installed = await model.change(body, `install:${offer.name}`);
-  if (installed && answer.checked) await model.change({ plugin: offer.name, always: true }, `always:${offer.name}`);
+  if (installed && offerAlways && answer.checked) await model.change({ plugin: offer.name, always: true }, `always:${offer.name}`);
   return installed;
 }
 
@@ -586,7 +595,7 @@ export function HostPluginsSidebar({ visible, model, page, onPage, onBack, onCon
           {tr("插件")}
         </span>
         <span className="plugin-sidebar-tools">
-          <button className="icon-button" disabled={!view?.enabled || Boolean(busy)} onClick={() => model.change({ reload: true }, "reload")}
+          <button className="icon-button" disabled={!view?.available || Boolean(busy)} onClick={() => model.change({ reload: true }, "reload")}
             aria-label={tr("重新加载插件")} title={tr("重新加载插件")}><RefreshCw size={15} className={busy === "reload" ? "spin" : undefined} /></button>
           <button className={`icon-button ${page?.kind === "settings" ? "active" : ""}`} aria-current={page?.kind === "settings" ? "page" : undefined}
             onClick={() => onPage({ kind: "settings" })} aria-label={tr("插件设置")} title={tr("插件设置")}><Settings size={16} /></button>
@@ -611,9 +620,6 @@ export function HostPluginsSidebar({ visible, model, page, onPage, onBack, onCon
           {draftCount > 0 && <em aria-hidden="true">{draftCount}</em>}
           <ChevronRight size={15} className="trailing-icon" />
         </button>
-        {view && !view.enabled && view.available && <button type="button" className="plugin-sidebar-notice" onClick={() => onPage({ kind: "settings" })}>
-          <ShieldCheck size={17} /><span><strong>{tr("主机工具未开启")}</strong><small>{tr("插件不会运行。点此前往设置开启。")}</small></span>
-        </button>}
         {!view && <p className="plugin-sidebar-hint" role={error ? "alert" : "status"}>{error || tr("正在读取插件…")}</p>}
         {view && <SidebarSection title={tr("已安装")} count={installed.length} open={open} onToggle={() => setOpen(value => !value)}>
           {shown.map(entry => <PluginRow key={entry.name} entry={entry} view={view} busy={busy}
@@ -653,7 +659,7 @@ function MarketCard({ entry, view, busy, onOpen, onInstall }) {
             </span>}
           </span>
           <span className="plugin-card-description">{pluginText(offer)}</span>
-          <PurposeTags item={offer} />
+          <PurposeTags item={update ? offer : entry.plugin || offer} />
         </span>
       </button>
       <footer>
@@ -756,9 +762,7 @@ function confirmHostMode(onConfirm) {
   });
 }
 
-// Grants shows whether the plugin's tools are asked about on each call or
-// allowed for good. The same grant covers calls from Claude and from the
-// plugin's own pages. The built-in commands plugin (Host Mode) grants
+// Grants controls calls from Claude. The built-in commands plugin grants
 // computer-wide commands and local file access, while keeping any legacy
 // per-project grants visible so they can still be revoked.
 function Grants({ model, plugin, onConfirm }) {
@@ -815,8 +819,7 @@ function Grants({ model, plugin, onConfirm }) {
     <section className="plugin-grants" aria-label={tr("授权")}>
       <div className="plugin-grants-head">
         <div>
-          <strong>{tr("授权")}</strong>
-          <p>{always ? tr("Claude 和插件页面调用它的工具时不再询问。插件更新后如果需要新的权限，会重新询问。") : tr("Claude 或插件页面每次调用它的工具前，都会弹窗询问。")}</p>
+          <strong>{tr("Claude 工具")}</strong>
         </div>
         <div className="plugin-segmented" role="radiogroup" aria-label={tr("调用工具时")}>
           <button type="button" role="radio" aria-checked={!always} disabled={Boolean(busy)} onClick={() => always && change({ plugin: plugin.name, always: false }, key)}>{tr("每次询问")}</button>
@@ -917,7 +920,7 @@ function PluginSettings({ model, plugin, onConfirm, hidden = false }) {
 function Detail({ model, name, onConfirm, onPage }) {
   const tr = useTranslation();
   const { view, busy, change } = model;
-  const [tab, setTab] = useState(() => view?.plugins?.find(item => item.name === name)?.needs_settings ? "settings" : "tools");
+  const [selectedTab, setTab] = useState(() => view?.plugins?.find(item => item.name === name)?.needs_settings ? "settings" : null);
   const { installed, available } = pluginEntries(model);
   const entry = [...installed, ...available].find(item => item.name === name);
   if (!entry) return (
@@ -930,9 +933,12 @@ function Detail({ model, name, onConfirm, onPage }) {
   );
   const info = entryInfo(entry, view);
   const plugin = entry.plugin, offer = entry.offer;
-  const tools = plugin?.tools || [];
+  const tools = claudeTools(plugin);
   const declared = (plugin || offer).permissions || [];
   const added = contributions(plugin || offer);
+  const showTools = tools.length > 0 || (!info.item.loaded && offersClaudeTools(info.item));
+  const defaultTab = added.length ? "contributions" : showTools ? "tools" : "permissions";
+  const tab = selectedTab === "tools" && !showTools ? defaultTab : selectedTab || defaultTab;
   // The open-source project and requirements the market says the plugin has.
   const listing = offer || entry.listing;
   const upstream = listing?.source;
@@ -942,6 +948,7 @@ function Detail({ model, name, onConfirm, onPage }) {
   const installing = busy === `install:${name}`, removing = busy === `remove:${name}`, switching = busy === `switch:${name}`;
   const hostMode = plugin?.built_in && name === "commands";
   const on = plugin?.enabled !== false && (!hostMode || view.enabled);
+  const needsHostTools = plugin && on && !hasWorkbenchUI(plugin) && offersClaudeTools(plugin) && !view.enabled && view.available;
   const togglePlugin = async () => {
     if (hostMode && !on) {
       if (!await confirmHostMode(onConfirm)) return;
@@ -1009,13 +1016,13 @@ function Detail({ model, name, onConfirm, onPage }) {
             {plugin && !plugin.built_in && <button type="button" disabled={Boolean(busy)} onClick={remove}>
               {removing ? <LoaderCircle size={15} className="spin" /> : <Trash2 size={15} />}{removing ? tr("正在卸载…") : tr("卸载")}
             </button>}
-            {plugin && !view.enabled && view.available && <button type="button" onClick={() => onPage({ kind: "settings" })}><Settings size={15} />{tr("开启主机工具")}</button>}
+            {needsHostTools && <button type="button" onClick={() => onPage({ kind: "settings" })}><Settings size={15} />{tr("开启主机工具")}</button>}
           </div>
         </div>
       </header>
       {plugin && !on && <div className="plugin-banner" role="status"><CircleAlert size={17} /><div>
         <strong>{plugin.built_in && name === "commands" ? tr("主机模式已停用") : tr("插件已停用")}</strong>
-        <p>{tr("插件不会运行，Claude 也看不到它提供的工具。打开上方开关即可恢复。")}</p>
+        {offersClaudeTools(plugin) && <p>{tr("插件不会运行，Claude 也看不到它提供的工具。打开上方开关即可恢复。")}</p>}
       </div></div>}
       {plugin && on && plugin.needs_settings && <div className="plugin-banner" role="status"><CircleAlert size={17} /><div>
         <strong>{tr("插件需要配置")}</strong>
@@ -1027,10 +1034,10 @@ function Detail({ model, name, onConfirm, onPage }) {
       </div></div>}
       {offer?.problem && <div className="plugin-banner problem" role="status"><TriangleAlert size={17} /><div><strong>{plugin ? tr("暂时无法更新") : tr("暂时无法安装")}</strong><p>{offer.problem}</p></div></div>}
       <nav className="plugin-tabs" role="tablist" aria-label={tr("{0} 的内容", (info.title))}>
-        <button type="button" role="tab" aria-selected={tab === "tools"} onClick={() => setTab("tools")}>{tr("工具")}<em>{tools.length}</em></button>
-        <button type="button" role="tab" aria-selected={tab === "permissions"} onClick={() => setTab("permissions")}>{plugin ? tr("授权与权限") : tr("权限")}<em>{declared.length}</em></button>
-        {plugin?.settings?.length > 0 && <button type="button" role="tab" aria-selected={tab === "settings"} onClick={() => setTab("settings")}>{tr("设置")}<em>{plugin.settings.length}</em></button>}
         {added.length > 0 && <button type="button" role="tab" aria-selected={tab === "contributions"} onClick={() => setTab("contributions")}>{tr("功能")}<em>{added.length}</em></button>}
+        {showTools && <button type="button" role="tab" aria-selected={tab === "tools"} onClick={() => setTab("tools")}>{tr("Claude 工具")}<em>{tools.length}</em></button>}
+        <button type="button" role="tab" aria-selected={tab === "permissions"} onClick={() => setTab("permissions")}>{plugin && showTools ? tr("授权与权限") : tr("权限")}<em>{declared.length}</em></button>
+        {plugin?.settings?.length > 0 && <button type="button" role="tab" aria-selected={tab === "settings"} onClick={() => setTab("settings")}>{tr("设置")}<em>{plugin.settings.length}</em></button>}
       </nav>
       <div className="plugin-page-body">
         <div className="plugin-page-main" role="tabpanel">
@@ -1038,12 +1045,11 @@ function Detail({ model, name, onConfirm, onPage }) {
             <PluginSettings key={plugin.name} model={model} plugin={plugin} onConfirm={onConfirm} hidden={tab !== "settings"} />
           )}
           {tab === "settings" && plugin?.settings?.length ? null
-          : tab === "contributions" && added.length ? <>
-            <p className="plugin-page-lead">{tr("除了提供给 Claude 的工具，插件还会在应用中添加这些内容。")}</p>
+          : tab === "contributions" && added.length ?
             <ul className="plugin-permission-list">
               {added.map(({ key, icon: Icon, title, text }) => <li key={key}><span><Icon size={17} /></span><div><strong>{title}</strong><p>{text}</p></div></li>)}
             </ul>
-          </> : tab !== "permissions" ? tools.length ? <ul className="plugin-tool-list">
+          : tab !== "permissions" ? tools.length ? <ul className="plugin-tool-list">
             {tools.map(tool => <li key={tool.name}>
               <span className="plugin-tool-icon"><Wrench size={15} /></span>
               <div><code>{tool.name}</code><p>{toolNotes[tool.name] ? tr(toolNotes[tool.name]) : tool.description || tr("没有说明")}</p></div>
@@ -1052,7 +1058,7 @@ function Detail({ model, name, onConfirm, onPage }) {
             <Wrench size={22} />
             <p>{!plugin ? tr("安装并运行后，这里会列出插件提供给 Claude 的工具。") : plugin.needs_settings ? tr("填写必填设置后，这里会列出插件提供的工具。") : plugin.problem ? tr("插件无法加载，没有可用的工具。") : !on ? tr("启用插件后，这里会列出它提供的工具。") : !view.enabled ? tr("开启主机工具后，这里会列出插件提供的工具。") : tr("插件运行后，这里会列出它提供的工具。")}</p>
           </div> : <>
-            {plugin && <Grants model={model} plugin={plugin} onConfirm={onConfirm} />}
+            {plugin && showTools && <Grants model={model} plugin={plugin} onConfirm={onConfirm} />}
             <p className="plugin-page-lead">{tr("权限由插件自行声明，供你在安装前判断。")}</p>
             {declared.length ? <ul className="plugin-permission-list">
               {declared.map(key => {
@@ -1112,8 +1118,8 @@ function SettingsPage({ model, status, onConfirm }) {
     })) return;
     await change({ enabled: !view.enabled }, "toggle");
   };
-  const state = !view.available ? { tone: "problem", label: "此环境不支持" } : view.running ? { tone: "online", label: "已开启，插件正在运行" }
-    : waiting ? { tone: "waiting", label: status?.ready ? "已开启，正在启动插件" : "已开启，环境启动后生效" } : { tone: "", label: "未开启" };
+  const state = !view.available ? { tone: "problem", label: "此环境不支持" } : view.running ? { tone: "online", label: "已启用" }
+    : waiting ? { tone: "waiting", label: status?.ready ? "启动中" : "已开启，环境启动后生效" } : { tone: "", label: "未开启" };
   const syncLabel = !syncStatus ? tr("等待同步")
     : syncStatus.state === "syncing" ? tr("正在从本机同步…")
     : syncStatus.state === "locked" ? tr("等待远程解锁后自动同步")
@@ -1145,7 +1151,7 @@ function SettingsPage({ model, status, onConfirm }) {
         </div>
         <div className="plugin-master-footer">
           <StateChip state={state} />
-          {view.enabled && <button type="button" disabled={Boolean(busy) || !status?.ready} onClick={() => change({ reload: true }, "reload")}>
+          {view.available && <button type="button" disabled={Boolean(busy) || !status?.ready} onClick={() => change({ reload: true }, "reload")}>
             <RefreshCw size={15} className={busy === "reload" ? "spin" : undefined} />{tr("重新加载插件")}
           </button>}
         </div>
@@ -1270,6 +1276,7 @@ function DraftCard({ draft, model, onConfirm, onPage }) {
   const discarding = busy === `draft-discard:${draft.id}`;
   const title = draft.display_name || pluginTitle({ name: draft.name });
   const added = contributions(draft);
+  const tools = claudeTools(draft);
   const declared = draft.permissions || [];
 
   const openFile = async (relPath) => {
@@ -1292,11 +1299,11 @@ function DraftCard({ draft, model, onConfirm, onPage }) {
       ? translate("同名插件已安装，旧版本会移到 plugins-removed 中保留，且原有的「始终允许」授权会被强制撤销。")
       : "";
     const runNote = kind === "host"
-      ? translate("你将以「主机插件」身份在这台电脑上运行它，调用前会逐次弹窗询问。请先展开并确认源码可信。")
+      ? translate("插件以你的系统账户权限运行。只安装你信任的插件。")
       : translate("插件将在 Cage 环境内以普通用户身份运行。");
     const confirmed = await onConfirm({
       title: draft.exists ? translate("覆盖安装草稿「{0}」？", title) : translate("安装自定义插件「{0}」？", title),
-      body: [runNote, overwriteNote].filter(Boolean).join(" "),
+      body: [runNote, pageNotice(draft), overwriteNote].filter(Boolean).join(" "),
       confirm: draft.exists ? "覆盖并重载" : "安装并重载",
       danger: kind === "host" || draft.existing_source === "default",
     });
@@ -1375,10 +1382,10 @@ function DraftCard({ draft, model, onConfirm, onPage }) {
           <span className="plugin-draft-label">{tr("声明权限")}</span>
           <span>{permissionText(declared)}</span>
         </div>
-        {draft.tools?.length > 0 && (
+        {tools.length > 0 && (
           <div>
             <span className="plugin-draft-label">{tr("MCP 工具")}</span>
-            <span className="plugin-draft-chips">{draft.tools.map(t => <code key={t.name}>{t.name}</code>)}</span>
+            <span className="plugin-draft-chips">{tools.map(t => <code key={t.name}>{t.name}</code>)}</span>
           </div>
         )}
         {added.length > 0 && (
@@ -1394,7 +1401,7 @@ function DraftCard({ draft, model, onConfirm, onPage }) {
           <TriangleAlert size={16} />
           <div>
             <strong>{tr("主机插件风险提示")}</strong>
-            <p>{tr("主机插件以你的系统账户在这台电脑上运行，不受环境隔离保护。请仔细检查下方所有文件后再安装；安装后默认逐次弹窗确认，且原有授权会被清空。")}</p>
+            <p>{tr("插件以你的系统账户权限运行。只安装你信任的插件。")}</p>
           </div>
         </div>
       )}

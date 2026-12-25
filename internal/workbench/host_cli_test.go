@@ -69,15 +69,15 @@ func TestHostCLIAccountNamesAndRenaming(t *testing.T) {
 		}
 		return code, string(data), err
 	}
-	if code, _, err := call("account", "use", "#03"); code != 0 || err != nil {
+	if code, _, err := call("account", "use", "#01"); code != 0 || err != nil {
 		t.Fatalf("select display number: %d %v", code, err)
 	}
-	if code, _, err := call("account", "rename", "03", "工作"); code != 0 || err != nil {
+	if code, _, err := call("account", "rename", "01", "工作"); code != 0 || err != nil {
 		t.Fatalf("rename: %d %v", code, err)
 	}
 	code, output, err := call("account", "list")
 	fields := strings.Fields(output)
-	for _, want := range []string{"ID", "NAME", "EMAIL", "#3", a.ID, "工作", a.Email, "[CLI]"} {
+	for _, want := range []string{"ID", "NAME", "EMAIL", "#1", a.ID, "工作", a.Email, "[CLI]"} {
 		if err != nil || code != 0 || !slices.Contains(fields, want) {
 			t.Fatalf("missing %q in account list: %q %d %v", want, output, code, err)
 		}
@@ -97,7 +97,7 @@ func TestHostCLIAccountNamesAndRenaming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, selector := range []string{a.ID, "3", "#03", "工作", a.Email, a.Label} {
+	for _, selector := range []string{a.ID, "1", "#01", "工作", a.Email, a.Label} {
 		if id, err := resolveCLIAccount(list, selector); err != nil || id != a.ID {
 			t.Fatalf("explicit selector %q: %q %v", selector, id, err)
 		}
@@ -106,13 +106,14 @@ func TestHostCLIAccountNamesAndRenaming(t *testing.T) {
 		t.Fatal("a verified email was implicitly used as a shortcut name")
 	}
 	s.account.lock()
-	if code, _, err := call("account", "rename", "3", "blocked"); code == 0 || err == nil {
+	if code, _, err := call("account", "rename", "1", "blocked"); code == 0 || err == nil {
 		t.Fatal("locked workbench allowed a rename")
 	}
 }
 
 func TestHostCLINamedColdStartRejectsReassignedName(t *testing.T) {
 	s := agentTestController(t)
+	setHostCLILanguage(t, s, "zh-CN")
 	first := claudeAccount{Number: 1, ID: strings.Repeat("a", 24), Name: "work", Email: "one@example.test", Source: "managed", Status: "ready"}
 	second := claudeAccount{Number: 2, ID: strings.Repeat("b", 24), Name: "other", Email: "two@example.test", Source: "managed", Status: "ready"}
 	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{first, second}}); err != nil {
@@ -149,6 +150,7 @@ func TestHostCLINamedColdStartRejectsReassignedName(t *testing.T) {
 
 func TestHostCLIStartBootsOnceWithoutSharingOrLoggingIn(t *testing.T) {
 	s := agentTestController(t)
+	setHostCLILanguage(t, s, "zh-CN")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := writePrivate(filepath.Join(s.profile, "initialization.json"), initializationRecord{Version: 1, Completed: true}); err != nil {
@@ -199,6 +201,7 @@ func TestRebuildDiskRequiresPrivateLocalCLI(t *testing.T) {
 
 func TestHostCLIStartRequiresRunningGuestAndReportsOffline(t *testing.T) {
 	s := agentTestController(t)
+	setHostCLILanguage(t, s, "zh-CN")
 	if err := writePrivate(filepath.Join(s.profile, "initialization.json"), initializationRecord{Version: 1, Completed: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -240,6 +243,7 @@ func TestHostCLIStartRequiresRunningGuestAndReportsOffline(t *testing.T) {
 
 func TestHostCLIStatusReportsRunningVMLocked(t *testing.T) {
 	s := agentTestController(t)
+	setHostCLILanguage(t, s, "zh-CN")
 	s.instanceID = randomToken()
 	markTestVMRunning(t, s)
 	s.account.lock()
@@ -469,7 +473,7 @@ func TestHostCLILoginUsesGuestBrowserAndSelectsVerifiedAccount(t *testing.T) {
 	call := func(action, selector string) string {
 		t.Helper()
 		var out, stderr bytes.Buffer
-		n, err := cliExchange(ctx, client, hostCLIRequest{Action: action, Account: selector}, strings.NewReader(""), &out, &stderr, nil)
+		n, err := hostCLIMessages(s.profile).cliExchange(ctx, client, hostCLIRequest{Action: action, Account: selector}, strings.NewReader(""), &out, &stderr, nil)
 		if err != nil || n != 0 {
 			t.Fatalf("%s: %v (%d) %s", action, err, n, stderr.String())
 		}
@@ -529,10 +533,10 @@ func TestHostCLILoginDoesNotFallBackWhenAccountBrowserFails(t *testing.T) {
 	}
 	defer client.Close()
 	var out, stderr bytes.Buffer
-	if n, err := cliExchange(ctx, client, hostCLIRequest{Action: "use-account", Account: "#1"}, strings.NewReader(""), &out, &stderr, nil); n != 0 || err != nil {
+	if n, err := hostCLIMessages(s.profile).cliExchange(ctx, client, hostCLIRequest{Action: "use-account", Account: "#1"}, strings.NewReader(""), &out, &stderr, nil); n != 0 || err != nil {
 		t.Fatalf("pin test account: %d %v %s", n, err, stderr.String())
 	}
-	n, err := cliExchange(ctx, client, hostCLIRequest{Action: "login"}, strings.NewReader(""), &out, &stderr, nil)
+	n, err := hostCLIMessages(s.profile).cliExchange(ctx, client, hostCLIRequest{Action: "login"}, strings.NewReader(""), &out, &stderr, nil)
 	if n == 0 || !strings.Contains(stderr.String()+fmt.Sprint(err), "test profile unavailable") {
 		t.Fatalf("login bypassed the selected browser: %d %v %s", n, err, stderr.String())
 	}

@@ -321,6 +321,7 @@ func TestHostTerminalAutoDismissPreferenceIsOptIn(t *testing.T) {
 
 func TestTerminalBulkRoutesAndRuntimeStatusCounts(t *testing.T) {
 	s := agentTestController(t)
+	setHostCLILanguage(t, s, "zh-CN")
 	running, _ := startControlledRequest(t, &s.terminals, terminalRequest{hostInput: true}, "claude")
 	ended, endedFile := startControlledRequest(t, &s.terminals, terminalRequest{}, "shell")
 	exitNormally(t, ended, endedFile)
@@ -349,7 +350,7 @@ func TestTerminalBulkRoutesAndRuntimeStatusCounts(t *testing.T) {
 		t.Fatalf("cage status omitted terminal counts: %q, %v", line, err)
 	}
 	// A service that predates the counts prints no terminal line.
-	if cliTerminalLine(nil) != "" {
+	if cliMessages(nil).terminalLine(nil) != "" {
 		t.Fatal("older status produced a terminal line")
 	}
 
@@ -395,13 +396,16 @@ func TestTerminalOverviewInBrowser(t *testing.T) {
 	s := testServer(t)
 	t.Cleanup(s.terminals.close)
 	host, _ := startControlledRequest(t, &s.terminals, terminalRequest{hostInput: true}, "claude")
+	detached, _ := startControlledRequest(t, &s.terminals, terminalRequest{hostInput: true}, "claude")
+	detached.mu.Lock()
+	detached.hostInput = false
+	detached.title = "Detached"
+	detached.mu.Unlock()
 	startControlledRequest(t, &s.terminals, terminalRequest{}, "shell")
 	draft := terminalRequest{loginDraft: &claudeSelection{}}
 	startControlledRequest(t, &s.terminals, draft, "claude-login")
 	pending, waiting := startControlledRequest(t, &s.terminals, draft, "claude-login")
 	exitNormally(t, pending, waiting)
-	ended, file := startControlledRequest(t, &s.terminals, terminalRequest{}, "shell")
-	exitNormally(t, ended, file)
 
 	server := httptest.NewServer(s.handler())
 	defer server.Close()

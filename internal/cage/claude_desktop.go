@@ -93,8 +93,8 @@ func AccountBrowserSupportScript() string {
 		"sudo tee /usr/local/lib/desktop-auth-browser.py >/dev/null <<'DESKTOP_AUTH_BROWSER'\n" + desktopAuthBrowser + "\nDESKTOP_AUTH_BROWSER\nsudo chmod 0755 /usr/local/lib/desktop-auth-browser.py\n"
 }
 
-// DesktopAuthorizationImportScript installs the local application import helper
-// only when opening Desktop. Browser provisioning remains Firefox-only.
+// DesktopAuthorizationImportScript installs the account keyring and application
+// import helper before either browser or Desktop opens encrypted storage.
 func DesktopAuthorizationImportScript() string {
 	return "sudo tee /usr/local/lib/desktop-auth-import.py >/dev/null <<'DESKTOP_AUTH_IMPORT'\n" + desktopAuthImport + "\nDESKTOP_AUTH_IMPORT\n"
 }

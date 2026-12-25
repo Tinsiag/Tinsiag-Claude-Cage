@@ -30,6 +30,17 @@ func TestTerminalLoginCallbackOnLinux(t *testing.T) {
 	})
 	t.Cleanup(func() { s.beginClose(); s.activities.Wait() })
 	s.terminals.sessions = map[string]*terminalSession{}
+	const authorize = "https://claude.com/cai/oauth/authorize?state=fixture-secret&code_challenge=sample&redirect_uri="
+	open := func(id, callback string) string {
+		t.Helper()
+		address := authorize + url.QueryEscape(callback)
+		w := request(s, "POST", "/api/terminals/"+id+"/login-link", s.origin, `{"url":"`+address+`"}`, true)
+		var result map[string]string
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result["terminal_id"] != id || result["login_request"] == "" || (<-browsers).url != address {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return result["login_request"]
+	}
 	start := func(id, kind, profile string) (*terminalSession, net.Listener, string) {
 		session := newTerminalSession(nil)
 		session.kind, session.id, session.physicalProfile = kind, id, profile
@@ -39,12 +50,7 @@ func TestTerminalLoginCallbackOnLinux(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { listener.Close() })
-		address := "https://claude.com/cai/oauth/authorize?state=fixture-secret&redirect_uri=" + url.QueryEscape("http://"+listener.Addr().String()+"/callback")
-		w := request(s, "POST", "/api/terminals/"+id+"/login-link", s.origin, `{"url":"`+address+`"}`, true)
-		var result map[string]string
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result["terminal_id"] != id || result["login_request"] == "" || (<-browsers).url != address {
-			t.Fatal(w.Code, w.Body.String())
-		}
+		requestID := open(id, "http://"+listener.Addr().String()+"/callback")
 		_, port, _ := net.SplitHostPort(listener.Addr().String())
 		waitLogin := time.Now().Add(6 * time.Second)
 		for {
@@ -56,7 +62,7 @@ func TestTerminalLoginCallbackOnLinux(t *testing.T) {
 			}
 			time.Sleep(15 * time.Millisecond)
 		}
-		return session, listener, result["login_request"]
+		return session, listener, requestID
 	}
 	write := func(dir, body string) {
 		if err := os.MkdirAll(dir, 0700); err != nil {
@@ -91,6 +97,12 @@ func TestTerminalLoginCallbackOnLinux(t *testing.T) {
 	write(def, "existing")
 	a, first, one := start("first", "shell", "")
 	b, second, two := start("second", "shell", "")
+	// Code prints a second URL for manual entry while the first tab can
+	// still complete the loopback callback. Either terminal may use it.
+	const manual = "https://platform.claude.com/oauth/code/callback"
+	if open(a.id, manual) != one {
+		t.Error("opening the printed code link replaced the shell's pending login")
+	}
 	complete(b, second, two, def)
 	if a.summary()["login_return"] != "" {
 		t.Fatal("another shell captured the authorization")
@@ -98,6 +110,9 @@ func TestTerminalLoginCallbackOnLinux(t *testing.T) {
 	complete(a, first, one, def)
 	profile := strings.Repeat("e", 24)
 	c, third, three := start("managed", "claude", profile)
+	if open(c.id, manual) != three {
+		t.Error("opening the printed code link replaced the Claude terminal's pending login")
+	}
 	complete(c, third, three, filepath.Join(home, ".local/share/workbench/claude-accounts", profile, "config"))
 	cancelled, unused, _ := start("cancelled", "shell", "")
 	unused.Close()

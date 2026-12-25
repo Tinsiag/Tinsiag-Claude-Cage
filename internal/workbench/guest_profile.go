@@ -54,6 +54,10 @@ func (s *Server) guestProfileOptions(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	if p != nil {
+		// The editor only uses the public preferences, never raw machine IDs.
+		p.Migration = nil
+	}
 	jsonReply(w, struct {
 		Profile     *guestprofile.Profile     `json:"profile"`
 		Editable    bool                      `json:"editable"`

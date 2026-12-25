@@ -33,6 +33,7 @@ internal sealed class MainWindow : Form
     private readonly CompanionHost companion;
     private readonly AppUpdater updater;
     private int expectedPort;
+    private string appTitle = "Cage";
     private bool controllerNeedsUpdate, allowQuit, bootstrapping, initializing, webFailed, quitProbeInFlight, pickerOpen;
     private bool? lastPublishedVisible, lastPublishedFocused;
     private bool completingSmoke;
@@ -552,6 +553,9 @@ internal sealed class MainWindow : Form
                 DisplayError(data.Text("message"));
                 return;
             }
+            var cloneName = data.Text("clone_name");
+            appTitle = string.IsNullOrEmpty(cloneName) ? "Cage" : "Cage · " + cloneName;
+            tray.Text = appTitle;
             controllerNeedsUpdate = data.Text("status") != "ready";
             if (data.Text("status") == "upgrade_pending")
             {
@@ -559,7 +563,7 @@ internal sealed class MainWindow : Form
             }
             var entry = UpdatePolicy.Entry(data.Text("url")); expectedPort = entry.Port;
             smokePhase = "loading_workbench";
-            Text = controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : "Cage";
+            Text = controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : appTitle;
             web.CoreWebView2.Navigate(entry.AbsoluteUri);
         }
         catch (OperationCanceledException) { if (!lifetime.IsCancellationRequested) Error(InterfaceLanguage.Text("启动工作台失败：等待本机后台响应超时。请点击“重试连接”；仍失败时请保留此提示并反馈给维护者。")); }
@@ -805,7 +809,7 @@ internal sealed class MainWindow : Form
                     retry.Text = InterfaceLanguage.Text("重试连接");
                     existing.Text = InterfaceLanguage.Text("打开现有环境保存文件");
                     complete.Text = InterfaceLanguage.Text("保存后停止环境并完成更新");
-                    Text = controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : "Cage";
+                    Text = controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : appTitle;
                     result = true; break;
                 case "appearance":
                     var mode = request.Text("mode"); var background = request.Text("background");

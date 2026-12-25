@@ -45,6 +45,26 @@ func runVMCommand(path, state string, args, startArgs []string, cfg cage.Config,
 			return fail(err)
 		}
 	}
+	if len(args) == 2 && args[0] == "info" && args[1] == "--migration" {
+		if err := exportMigration(filepath.Dir(path), state, cfg); err != nil {
+			return fail(err)
+		}
+		return 0
+	}
+	if len(args) == 2 && args[0] == "info" && args[1] == "--restore-disk" {
+		if err := offlineRestore(filepath.Dir(path), state, os.Stdin); err != nil {
+			return fail(err)
+		}
+		fmt.Println(`{"restored":true}`)
+		return 0
+	}
+	if len(args) == 2 && args[0] == "info" && args[1] == "--backup-disk" {
+		if err := offlineBackup(filepath.Dir(path), state, os.Stdin); err != nil {
+			return fail(err)
+		}
+		fmt.Println(`{"backed_up":true}`)
+		return 0
+	}
 	if management {
 		code := cli.Main(args, cli.Stdio())
 		if code == 0 && args[0] == "stop" && !keepProxy {
@@ -92,22 +112,7 @@ func runVMCommand(path, state string, args, startArgs []string, cfg cage.Config,
 		})
 	}
 	if args[0] == "update-tools" {
-		// Same boot as vm-start. The update writes through the project share;
-		// an unmounted share would land those writes on the VM's own disk.
-		// The user asked to change the environment, so remounting by restart
-		// is part of that update. A normal update, with the share still
-		// mounted, does not restart.
-		probe, err := cli.StartArgs(nil)
-		if err != nil {
-			return fail(err)
-		}
-		if result := cli.Main(probe, cli.Stdio()); result != 0 {
-			return result
-		}
-		if err := workbench.RunMaintenanceScript(context.Background(), path, cage.ToolsUpdateScriptFor(os.Getenv(cage.InstallTLS12Env) == "1"), os.Stdout, os.Stderr); err != nil {
-			return fail(err)
-		}
-		return 0
+		return updateEnvironmentTools(path, cli.MainInVMDir)
 	}
 	if args[0] == "access" {
 		args = []string{"run", "bash", "-c", `d="$HOME/.config/workbench"; test -d "$d" || d="$HOME/.config/claude-cage"; printf 'Editor password: '; sed -n 's/^password: //p' "$d/code-server.yaml"; printf 'Browser password: '; cat "$d/browser-password"; printf '\n'`}
@@ -120,4 +125,29 @@ func runVMCommand(path, state string, args, startArgs []string, cfg cage.Config,
 		warnClosedNetwork(path, os.Stderr)
 	}
 	return cli.MainInVMDir(args, cli.Stdio(), runVMDir)
+}
+
+func updateEnvironmentTools(path string, launch func([]string, cli.IO, string) int) int {
+	// Same boot as vm-start. The update writes through the project share;
+	// an unmounted share would land those writes on the VM's own disk.
+	// The user asked to change the environment, so remounting by restart
+	// is part of that update. A normal update, with the share still
+	// mounted, does not restart.
+	probe, err := cli.StartArgs(nil)
+	if err != nil {
+		return fail(err)
+	}
+	// Use the same recorded path as the maintenance SSH target, even if
+	// the caller is in another project or the directory is a symlink.
+	directory := cage.EnvironmentDir(filepath.Dir(path))
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return fail(err)
+	}
+	if result := launch(probe, cli.Stdio(), directory); result != 0 {
+		return result
+	}
+	if err := workbench.RunMaintenanceScript(context.Background(), path, cage.ToolsUpdateScriptFor(os.Getenv(cage.InstallTLS12Env) == "1"), os.Stdout, os.Stderr); err != nil {
+		return fail(err)
+	}
+	return 0
 }

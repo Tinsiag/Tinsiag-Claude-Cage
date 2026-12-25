@@ -300,8 +300,7 @@ func (s *Server) mobileProjects(w http.ResponseWriter, r *http.Request) {
 	ready := s.ready && !s.closing
 	shared := sharedCLILauncher(claudeTerminalCommand(s.preferences))
 	s.mu.Unlock()
-	name, _ := os.Hostname()
-	jsonReply(w, map[string]any{"projects": projects, "ready": ready, "host": name, "shared_sessions": shared})
+	jsonReply(w, map[string]any{"projects": projects, "ready": ready, "host": mobileHostName(), "shared_sessions": shared})
 }
 func (s *Server) mobileSessions(w http.ResponseWriter, r *http.Request) {
 	paths, err := s.projectPaths()
@@ -335,6 +334,7 @@ func (s *Server) mobileSessions(w http.ResponseWriter, r *http.Request) {
 	if !ready || notice != "" {
 		for i := range sessions {
 			sessions[i].Active = false
+			sessions[i].AwaitingApproval = false
 			sessions[i].Paused = false
 		}
 	}

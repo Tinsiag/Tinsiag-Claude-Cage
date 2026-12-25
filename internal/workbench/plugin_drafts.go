@@ -614,6 +614,8 @@ func (s *Server) installHostPluginDraft(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer s.op.Unlock()
+	s.hostPagesMu.Lock()
+	defer s.hostPagesMu.Unlock()
 
 	if !hostbridge.ValidPluginName(body.ID) {
 		requestError(w, errors.New("插件名称无效"))
@@ -729,7 +731,7 @@ func (s *Server) installHostPluginDraft(w http.ResponseWriter, r *http.Request) 
 	ready := s.ready
 	s.mu.Unlock()
 	if ready || !s.hostToolsView().Enabled {
-		s.ensureHostTools()
+		s.ensureHostToolsLocked()
 	}
 	jsonReply(w, s.hostToolsView())
 }

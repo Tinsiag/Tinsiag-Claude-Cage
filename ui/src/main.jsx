@@ -52,13 +52,14 @@ import { HostApprovalOverlay } from "./host-approval-modal";
 import { PluginView, FloatingPluginView } from "./plugin-view";
 import { pluginNavigation } from "./plugin-desktop-app-state.mjs";
 import { PluginDesktopApp, desktopAppPath } from "./plugin-desktop-app";
+import { PaneTabs } from "./workspace-tabs";
 import { WorkspaceSidebar } from "./workspace-sidebar";
 import { useCLISessions, desktopSessionRequest, sessionsChanged } from "./cli-sessions";
 import { SessionAccount } from "./session-account";
 import { accountCaption } from "./account-privacy";
 import { accountRedactor, anonymousDesktop, dialogTitle } from "./account-privacy-state.mjs";
 import { TerminalMenu } from "./terminal-menu";
-import { TERMINAL_LIMIT, endedTerminalTargets, liveTerminalCount, runningTerminalTargets, terminalCounts, terminalResultMatches } from "./session-order.mjs";
+import { TERMINAL_LIMIT, endedTerminalTargets, liveTerminalCount, runningTerminalTargets, terminalCounts, terminalResultMatches, terminalTabs } from "./session-order.mjs";
 import { InitializationGate } from "./initialization";
 import { EnvironmentStorage } from "./environment-storage";
 import { EnvironmentReplaced } from "./environment-package";
@@ -93,6 +94,7 @@ import { ProjectDialog } from "./project-dialog";
 import {
   readLocal,
   orderedTabs,
+  moveItem,
   splitTab,
   projectName,
   projectGroups,
@@ -194,6 +196,7 @@ function App() {
     [proxy, setProxy] = useState(null),
     [tabs, setTabs] = useState([]),
     [terminalTabsScope, setTerminalTabsScope] = useState(""),
+    [stripOrder, setStripOrder] = useState({}),
     [browser, setBrowser] = useState({ tabs: [] }),
     [settingsOpen, setSettingsOpen] = useState(false),
     [guestSystem, setGuestSystem] = useState(undefined),
@@ -715,6 +718,7 @@ function App() {
     if (tab?.kind === "terminal") {
       setSelectedProject(tab.workspace);
       if (focusContent) {
+        if (window.matchMedia("(max-width: 520px)").matches) setSidebarCollapsed(true);
         // Release the tab on activation. Arrow navigation keeps its focus for F2.
         if (document.activeElement?.matches('[role="tab"]')) document.activeElement.blur();
         terminalControls.current.get(id)?.focus();
@@ -979,6 +983,7 @@ function App() {
     }
     setTabs((list) => [...list.filter((t) => (!replacingScope || t.kind !== "terminal") &&
       t.id !== tab.id && (!tab.cli_session_id || t.cli_session_id !== tab.cli_session_id)), tab]);
+    if (window.matchMedia("(max-width: 520px)").matches) setSidebarCollapsed(true);
     setSelectedProject(result.workspace);
     setDesktopOpen(false);
     setHome(false);
@@ -1048,6 +1053,7 @@ function App() {
     setTailnetLogin(null);
     const result = await action("/browser/editor", { workspace: path });
     if (result) {
+      if (window.matchMedia("(max-width: 520px)").matches) setSidebarCollapsed(true);
       setManagementPage("");
       setDesktopOpen(false);
       setHome(false);
@@ -1069,25 +1075,24 @@ function App() {
     }
   };
   const closeTab = async (tab, anchor) => {
-    // An ended conversation terminal only holds its output; closing it keeps the conversation.
-    if (tab.cli_session_id && !tab.closed) return archiveSession({id:tab.cli_session_id, title:tab.title}, anchor);
     if (tab.kind === "terminal") {
-      if (
-        !tab.closed &&
-        !(await confirm({
-          title: "关闭这个终端会话？",
-          body: "该终端中的交互命令可能被中断。网页和其他终端不受影响。",
-          confirm: "关闭终端",
-        }))
-      )
-        return;
-      try {
-        await api("/terminals/" + tab.sessionId, undefined, "DELETE");
-        terminalListRevision.current++;
-      } catch (e) {
-        notify(e.message);
+      // DELETE also archives live conversations on older hosts. Stop and
+      // dismiss the very same generation, keeping history available to resume.
+      const targets = tab.closed ? endedTerminalTargets([tab]) : runningTerminalTargets([tab]);
+      if (!targets.length) {
+        notify(tr("{0} 个终端状态已变化，未处理。", 1));
+        refreshStatus.current?.();
         return;
       }
+      if (!tab.closed && !(await confirmStop(targets, {
+        anchor, title: "关闭这个终端会话？", confirm: "关闭终端",
+        body: tab.cli_session_id
+          ? "当前交互会中断。会话历史保留在项目中，可重新打开。"
+          : "该终端中的交互命令可能被中断。网页和其他终端不受影响。",
+      }))) return;
+      if (!(await dismissEndedTerminals(targets))) return;
+      const latest = layoutTabsRef.current.find(item => item.id === tab.id);
+      if ((latest && latest.generation !== tab.generation) || activeRef.current !== active) return;
     } else {
       if (
         tab.kind === "editor" &&
@@ -1099,8 +1104,8 @@ function App() {
       )
         return;
       if (!(await action("/browser/close", { id: tab.id }))) return;
+      setTabs((list) => list.filter((t) => t.id !== tab.id));
     }
-    setTabs((list) => list.filter((t) => t.id !== tab.id));
     if (tab.incognito) setPrivateTabMetadata(previous => Object.fromEntries(Object.entries(previous).map(([key, value]) => [key,
       Object.fromEntries(Object.entries(value).filter(([id]) => id !== tab.id).map(([id, item]) =>
         [id, id === "order" ? item.filter(id => id !== tab.id) : item])),
@@ -1113,11 +1118,7 @@ function App() {
       setLayout({ active: remaining });
       await select(remaining);
     } else if (active === tab.id && !terminalGroups.some(tree => containsPane(tree, tab.id))) {
-      const group = displayTabs.filter((item) =>
-        tab.kind === "terminal"
-          ? item.kind === "terminal" && item.workspace === tab.workspace
-          : item.kind !== "terminal",
-      );
+      const group = tab.kind === "terminal" ? openTerminals : browserTabs;
       const at = group.findIndex((item) => item.id === tab.id);
       const next = group[at + 1] || group[at - 1];
       if (next) await select(next.id);
@@ -1126,33 +1127,40 @@ function App() {
   };
   // Closes only tabs whose process has ended. The host re-checks each one and
   // keeps any terminal that is running or replaced under the same ID.
-  const dismissEndedTerminals = async () => {
-    const terminals = endedTerminalTargets(tabs);
+  const dismissEndedTerminals = async (terminals = endedTerminalTargets(tabs)) => {
     if (!terminals.length) return;
     try {
       const result = await api("/terminals/dismiss-ended", { terminals });
       terminalListRevision.current++;
       const wasDismissed = terminalResultMatches(terminals, result.dismissed || []);
-      setTabs(list => list.filter(tab => !(tab.closed && wasDismissed(tab))));
+      setTabs(list => list.filter(tab => !wasDismissed(tab)));
       if (result.kept?.length) notify(tr("{0} 个终端状态已变化，未处理。", result.kept.length));
+      return result.dismissed?.length === terminals.length;
     } catch (error) {
       notify(error.message);
+    } finally {
+      refreshStatus.current?.();
     }
-    refreshStatus.current?.();
   };
   // Ends the running terminals listed now, after an explicit confirmation.
   // Tabs, output, conversation history and archives remain.
-  const stopRunningTerminals = async anchor => {
-    const terminals = runningTerminalTargets(tabs);
+  const stopRunningTerminals = async (anchor, targetTab, name) => {
+    const selected = targetTab ? [targetTab] : tabs;
+    const terminals = runningTerminalTargets(selected);
     if (!terminals.length) return;
-    const { hostControlled } = terminalCounts(tabs);
-    let result = null;
-    const confirmed = await confirm({
-      title: tr("停止全部 {0} 个运行中的终端？", terminals.length),
+    const { hostControlled } = terminalCounts(selected);
+    if (await confirmStop(terminals, {
+      title: targetTab ? tr("停止 {0}", name) : tr("停止全部 {0} 个运行中的终端？", terminals.length),
       body: hostControlled
         ? tr("运行中的命令和 Claude 会被中断，其中 {0} 个由本机终端控制。终端标签、输出和会话历史会保留，归档不变。", hostControlled)
         : tr("运行中的命令和 Claude 会被中断。终端标签、输出和会话历史会保留，归档不变。"),
-      confirm: "停止全部终端", pendingLabel: "正在停止…", danger: true, anchor,
+      confirm: targetTab ? "关闭终端" : "停止全部终端", anchor,
+    })) refreshStatus.current?.();
+  };
+  const confirmStop = async (terminals, options) => {
+    let result = null;
+    const confirmed = await confirm({
+      ...options, pendingLabel: "正在停止…", danger: true,
       submit: async () => { result = await api("/terminals/stop-running", { terminals }); },
     });
     if (!confirmed || !result) return;
@@ -1167,7 +1175,8 @@ function App() {
     ].filter(Boolean).join(" ");
     if (report) notify(report, failed ? "error" : undefined);
     sessionsChanged();
-    refreshStatus.current?.();
+    if (stopped.length !== terminals.length) refreshStatus.current?.();
+    return stopped.length === terminals.length;
   };
   const stop = async () => {
     if (
@@ -1319,13 +1328,17 @@ function App() {
           }
           const all = [
             ...b.tabs,
-            ...t.filter(item => !item.background_login).map((item) => ({
-              ...item,
-              id: "terminal:" + item.id,
-              sessionId: item.id,
-              terminalKind: item.kind,
-              kind: "terminal",
-            })),
+            // A controller returns a map snapshot. Use creation order for new
+            // entries; mergeTabs keeps the positions of existing IDs.
+            ...t.filter(item => !item.background_login)
+              .sort((a, b) => a.generation - b.generation)
+              .map((item) => ({
+                ...item,
+                id: "terminal:" + item.id,
+                sessionId: item.id,
+                terminalKind: item.kind,
+                kind: "terminal",
+              })),
           ];
           // The legacy client-wide tab remains the fallback when the environment
           // has no saved selection or its saved tab no longer exists.
@@ -1465,6 +1478,7 @@ function App() {
     managementPage,
     desktopOpen,
     viewingAccountDesktop,
+    pluginDesktopOpen,
     showHome,
     safetyOpen,
     dialog,
@@ -1654,8 +1668,11 @@ function App() {
       });
       setTabs((previous) => mergeBrowserTabs(previous, b.tabs));
       const focusLogin = b.focus && b.tabs.some(tab => tab.id === b.active && tab.login);
-      if (focusLogin) {
-        if (accountLogin.current) tabsBeforeLogin.current = b.active;
+      // Desktop apps request focus for ordinary web pages too. A stale
+      // active tab already lost its focus flag in liveBrowserSnapshot.
+      const focusFromApp = b.focus && b.active && notificationViewRef.current.pluginDesktopOpen;
+      if (focusLogin || focusFromApp) {
+        if (focusLogin && accountLogin.current) tabsBeforeLogin.current = b.active;
         browserDismissed.current = false;
         setManagementPage("");
       }
@@ -1729,7 +1746,10 @@ function App() {
       window.dispatchEvent(new Event("cage-input-interrupted"));
       const targetEl = event.target instanceof Element ? event.target : null;
       const inDesktopPane = Boolean(targetEl?.closest(".account-desktop-screen, .desktop-screen"));
-      const inTerminal = Boolean(targetEl?.closest(".terminal-view, .xterm"));
+      // A resuming CLI may still be preparing its terminal, leaving focus on
+      // the document. Use the same terminal shortcuts as the pane header.
+      const inTerminal = Boolean(targetEl?.closest(".terminal-lane, .split-terminal-tabs") ||
+        (targetEl === document.body && switchingTerminals));
       const intent = resolveWorkbenchShortcut(event, {
         isMac,
         inEnvironmentDialog: Boolean(document.querySelector("[data-environment-dialog]")),
@@ -1790,7 +1810,7 @@ function App() {
       else if (intent.type === "close-tab") {
         handle = () => closeTab(current);
       } else if (intent.type === "switch-index") {
-        const tab = intent.digit === 9 ? switchTabs.at(-1) : switchTabs[intent.digit - 1];
+        const tab = !switchingTerminals && intent.digit === 9 ? switchTabs.at(-1) : switchTabs[intent.digit - 1];
         if (tab) handle = () => select(tab.id);
       } else if (intent.type === "switch-relative") {
         const at = switchTabs.findIndex((t) => t.id === active);
@@ -1946,6 +1966,7 @@ function App() {
     rename,
     showHome,
     savedTabs,
+    stripOrder,
     selectedProject,
     desktopOpen,
     pluginDesktopOpen,
@@ -1969,13 +1990,19 @@ function App() {
     tab.claude_account_id || tab.terminalKind === "claude-login" ? { ...tab,
       claudeLabel: terminalAccountName(tab), claudeAccountNumber: claudeNumbers.get(tab.claude_account_id) } : tab);
   const browserTabs = displayTabs.filter((tab) => tab.kind !== "terminal");
-  const switchTabs =
-    terminal && !showHome
-      ? displayTabs.filter(
-          (tab) =>
-            tab.kind === "terminal" && tab.workspace === current.workspace,
-        )
-      : dualBrowser ? browserTabs.filter(tab => current.id === rightId ? tab.id === rightId : tab.id !== rightId) : browserTabs;
+  const editorTabs = browserTabs.filter(tab => tab.kind === "editor");
+  // Shortcut order follows the strip, independent of pins and sidebar activity.
+  // The strip belongs to this window. Never write its order into sidebar
+  // metadata or reorder the live terminal panes.
+  const openTerminals = orderedTabs(terminalTabs(tabs), stripOrder.scope === terminalTabsScope ? stripOrder : {});
+  const reorderTerminal = (from, to, after) => {
+    const ids = openTerminals.map(tab => tab.id);
+    const order = moveItem(ids, from, to, after);
+    if (order !== ids) setStripOrder({ scope: terminalTabsScope, order });
+  };
+  const switchingTerminals = terminal && !showHome;
+  const switchTabs = switchingTerminals ? openTerminals
+    : dualBrowser ? browserTabs.filter(tab => current.id === rightId ? tab.id === rightId : tab.id !== rightId) : browserTabs;
   const renameTab = (tab) =>
     setRename({ id: tab.id, title: tabName({ ...tab, incognito: false }, metadata, project, tr) });
   const updateSharedMetadata = async (tab, changes) => {
@@ -2075,6 +2102,11 @@ function App() {
     if (tab && tab.id !== activeRef.current) void select(tab.id, false);
   };
   const terminalAccountRequest = (path, options) => api("/cli" + path, options.body);
+  const terminalStrip = id => openTerminals.length > 1 && <PaneTabs tabs={openTerminals} active={id}
+    label={tr("终端")} onSelect={select} onReorder={reorderTerminal} title={item => {
+      const name = tr(projectName(item.workspace, groups));
+      return name + " · " + tabName(item, metadata, name, tr);
+    }} />;
   const terminalHeader = (tab, firstSplitPane) => {
     const path = tab?.workspace || workspace;
     const account = tab?.claude_account_id && terminalAccountName(tab);
@@ -2098,7 +2130,7 @@ function App() {
         }}
       />
     ) : null;
-    return <TerminalHeader tab={tab} project={tr(projectName(path, groups, tr("新项目")))} metadata={metadata}
+    return <TerminalHeader tab={tab} tabs={tab && !firstSplitPane && terminalStrip(tab.id)} project={tr(projectName(path, groups, tr("新项目")))} metadata={metadata}
       contentWorkspace={path} terminalDetail={detail} terminalDetailHint={tab?.claude_account_source === "default"
         ? "此终端按启动时的普通终端登录标记。若普通终端已换号，请重新打开工作会话确认身份。" : detail}
       accountControl={accountControl}
@@ -2139,13 +2171,20 @@ function App() {
   const enrollmentWindow = loginWindows.find(entry => entry.account_id === enrollmentAccountID);
   const returnTab = inLoginBrowser ? "terminal:" + terminalReturn.session :
     tabs.find(tab => tab.terminalKind === "claude-login" && !tab.closed && tab.browser_instance_id === activeDesktopID)?.id;
-  const workspaceHeader = tab => <header className="chrome">
+  const workspaceHeader = tab => <header className={tab.kind === "editor" ? "chrome editor-header" : "chrome"}>
     {sidebarButton(paneSide(tab.id))}
     {expandButton(tab)}
     <LoginReturn key={tab.id + ":" + tab.document} tab={tab} windows={loginWindows}
       tabs={browserTabs} select={select} focus={entry => accountDesktops.act(entry, "focus")} />
-    {tab.kind === "editor" && <button disabled={recoveringEditor} onClick={() => recoverEditor(tab)}>{tr("恢复编辑器")}</button>}
-    <button onClick={() => closeTab(tab)}>{tr("关闭")}</button>
+    {tab.kind === "editor" && <PaneTabs tabs={editorTabs} active={tab.id} label={tr("文件编辑器")}
+      title={item => metadata[item.id]?.title || tr(projectName(item.workspace, groups))} onSelect={select} />}
+    {tab.kind === "editor" && <button className="editor-action" title={tr("恢复编辑器")} aria-label={tr("恢复编辑器")}
+      disabled={recoveringEditor} onClick={() => recoverEditor(tab)}>
+      <RefreshCw size={15} aria-hidden="true"/><span>{tr("恢复编辑器")}</span>
+    </button>}
+    <button className="editor-action" title={tr("关闭")} aria-label={tr("关闭")} onClick={() => closeTab(tab)}>
+      <X size={16} aria-hidden="true"/><span>{tr("关闭")}</span>
+    </button>
   </header>;
   const dialogs = (
     <>
@@ -2566,6 +2605,7 @@ function App() {
                     </div>
                   </section>
                 )}
+                {visibleTerminalTree && <div className="split-terminal-tabs">{terminalStrip(active)}</div>}
                 <TerminalSplitView tree={visibleTerminalTree} active={active}
                   visible={!desktopOpen && !showHome && (terminal || panes.some(pane => pane.kind === "terminal"))}
                   onResize={(id, ratio) => setTerminalGroups(previous => resizeTerminalSplit(previous, id, ratio))}>
@@ -2845,7 +2885,7 @@ function App() {
             <button onClick={() => openSettings("region")}>
               <Clock3 size={12} />
               {settings.timezone}
-              {settings.auto_timezone ? " " + tr("· 自动") : ""}
+              {settings.auto_timezone && (" " + (status.location?.retained_timezone ? tr("· 时区分歧") : tr("· 自动")))}
             </button>
             <span className="status-divider" />
             <NetworkLatency

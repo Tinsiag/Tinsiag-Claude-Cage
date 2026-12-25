@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
-import { createWorkbench } from "./workbench-fixture.mjs";
+import { createWorkbench, reorderThenFocus } from "./workbench-fixture.mjs";
 
 const engine = process.env.CAGE_TEST_BROWSER || "chromium";
 const output = process.env.CAGE_TEST_CAPTURE || "/tmp/cage-session-order";
@@ -76,9 +76,9 @@ try {
   await startDrag(docs, first);
   await page.mouse.up();
   assert.deepEqual(await projectOrder(), [secondProject, firstProject, thirdProject]);
-  await docs.press("Alt+ArrowDown");
+  assert.ok(await reorderThenFocus(docs, "ArrowDown", design), "previous reorder stole focus from the next project");
   assert.deepEqual(await projectOrder(), [firstProject, secondProject, thirdProject]);
-  await design.press("Alt+ArrowUp");
+  await page.keyboard.press("Alt+ArrowUp");
   assert.deepEqual(await projectOrder(), [firstProject, thirdProject, secondProject]);
   await page.waitForFunction(name => document.activeElement.textContent === name, thirdProject);
   assert.deepEqual(await order(), [sessions[1].title, sessions[0].title, sessions[2].title], "project reorder changed session order");
@@ -90,6 +90,9 @@ try {
   await page.mouse.up();
   assert.deepEqual(await designProject.locator(".sidebar-tab > button").allTextContents(), [available.title, occupied.title]);
   await project.getByRole("img",{name:"会话正在运行"}).waitFor();
+  await saved.getByRole("img", {name:"历史会话",exact:true}).waitFor({timeout:2500});
+  const idle = project.getByRole("tab",{name:sessions[0].title,exact:true});
+  await idle.getByRole("img", {name:"会话已打开",exact:true}).waitFor();
   await mkdir(output,{recursive:true});
   await page.screenshot({path:`${output}/${engine}-active.png`});
   const phoneContext = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,userAgent:"CageMobile/1"});
@@ -124,9 +127,19 @@ try {
   assert.deepEqual(await order(),[sessions[2].title,sessions[1].title,sessions[0].title],"opening changed order");
   await project.getByRole("tab",{name:sessions[0].title,exact:true}).click();
   assert.deepEqual(await order(),[sessions[2].title,sessions[1].title,sessions[0].title],"click changed order");
+  const waitingPosition = await target.boundingBox();
+  sessions[1].awaiting_approval = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("cage-cli-sessions-changed")));
+  await target.getByRole("img",{name:"Claude Code 等待确认",exact:true}).waitFor();
+  assert.equal(await target.getByRole("img",{name:"会话正在运行"}).count(),0);
+  assert.deepEqual(await target.boundingBox(),waitingPosition,"state icon moved the session row");
+  assert.deepEqual(await order(),[sessions[2].title,sessions[1].title,sessions[0].title],"waiting changed manual order");
+  await page.screenshot({path:`${output}/${engine}-approval.png`});
+  delete sessions[1].awaiting_approval;
   sessions[1].active = false;
   await page.evaluate(() => window.dispatchEvent(new Event("cage-cli-sessions-changed")));
   await project.getByRole("img",{name:"会话正在运行"}).waitFor({state:"hidden"});
+  await target.getByRole("img",{name:"历史会话",exact:true}).waitFor();
   assert.deepEqual(await order(),[sessions[2].title,sessions[1].title,sessions[0].title],"activity changed manual order");
   await page.reload();
   await project.getByRole("tab",{name:sessions[2].title,exact:true}).waitFor();
@@ -136,6 +149,8 @@ try {
   await selected.focus(); await selected.press("Alt+ArrowDown");
   assert.deepEqual(await order(),[sessions[1].title,sessions[2].title,sessions[0].title],"keyboard reorder failed");
   await page.waitForFunction(name => document.activeElement.getAttribute("aria-label") === name, sessions[2].title);
+  assert.ok(await reorderThenFocus(selected, "ArrowUp", design), "session reorder stole focus from the project");
+  assert.deepEqual(await order(), [sessions[2].title, sessions[1].title, sessions[0].title]);
   const before = await order();
   await startDrag(selected, design);
   await page.mouse.up();

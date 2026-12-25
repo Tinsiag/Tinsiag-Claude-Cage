@@ -45,7 +45,7 @@ type terminalSession struct {
 	loginPrefix           int
 	envID                 string // TERM_SESSION_ID of this PTY, independent of tab replacements
 	loginReturn           string
-	stopLoginWatch        context.CancelFunc
+	loginWatch            *terminalLoginWatch
 	claudeAccountSource   string
 	worktree              string // Claude Code worktree name of the session it serves.
 	cmd                   *exec.Cmd
@@ -183,8 +183,9 @@ func (t *terminalSession) stopPTY() bool {
 func (t *terminalSession) closePTY() {
 	t.closeOnce.Do(func() {
 		t.mu.Lock()
-		if t.stopLoginWatch != nil {
-			t.stopLoginWatch()
+		if t.loginWatch != nil {
+			t.loginWatch.cancel()
+			t.loginWatch = nil
 		}
 		t.mu.Unlock()
 		if t.stopping != nil {

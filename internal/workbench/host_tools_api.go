@@ -184,11 +184,17 @@ func (s *Server) hostPluginDir() string { return filepath.Join(s.profile, "plugi
 func (s *Server) hostToolsView() hostToolsView {
 	s.mu.Lock()
 	enabled, tools, off := s.preferences.HostTools, s.hostTools, hostPluginsOff(s.preferences)
-	var pluginProblems, missingPrograms map[string]string
+	pluginProblems, missingPrograms := map[string]string{}, map[string]string{}
 	var problems []string
-	if tools != nil {
-		// Replaced, not changed, when a plugin restarts for a new project.
-		pluginProblems, missingPrograms, problems = tools.pluginProblems, tools.missingPrograms, tools.problems
+	var external []*hostbridge.External
+	for _, group := range []*hostTools{s.hostPages, tools} {
+		if group == nil {
+			continue
+		}
+		maps.Copy(pluginProblems, group.pluginProblems)
+		maps.Copy(missingPrograms, group.missingPrograms)
+		problems = append(problems, group.problems...)
+		external = append(external, group.plugins...)
 	}
 	s.mu.Unlock()
 	view := hostToolsView{
@@ -209,14 +215,12 @@ func (s *Server) hostToolsView() hostToolsView {
 	s.pluginSettingsMu.Lock()
 	settings := s.readPluginSettings()
 	s.pluginSettingsMu.Unlock()
-	if tools != nil {
-		view.Problems = problems
-		for _, plugin := range tools.plugins {
-			// One waiting for a project folder is kept, not running.
-			if plugin.Running() {
-				loaded[plugin.Manifest.Name] = plugin.ToolList()
-				loadedPrompts[plugin.Manifest.Name] = plugin.PromptList()
-			}
+	view.Problems = problems
+	for _, plugin := range external {
+		// One waiting for a project folder is kept, not running.
+		if plugin.Running() {
+			loaded[plugin.Manifest.Name] = plugin.ToolList()
+			loadedPrompts[plugin.Manifest.Name] = plugin.PromptList()
 		}
 	}
 	grants := s.hostGrantStore()
@@ -261,10 +265,7 @@ func (s *Server) hostToolsView() hostToolsView {
 			plugin.Settings = pluginSettingsView(manifest, settings[manifest.Name])
 			plugin.NeedsSettings = len(pluginMissingSettings(manifest, settings[manifest.Name])) > 0
 		}
-		// A page of a plugin on this computer has nothing to call while the
-		// tools are turned off; one inside the environment still does.
-		if plugin.Supported && plugin.Enabled && manifest.Name == entry.Name() && plugin.Contributes != nil &&
-			(enabled || manifest.Kind == hostbridge.KindGuest) {
+		if plugin.Supported && plugin.Enabled && manifest.Name == entry.Name() && plugin.Contributes != nil {
 			for index := range plugin.Contributes.Views {
 				plugin.Contributes.Views[index].URL = s.hostViewURL(manifest.Name, plugin.Contributes.Views[index].ID)
 			}
@@ -390,6 +391,14 @@ func (s *Server) setHostPluginAlways(name, project string, always bool) error {
 	if err != nil || manifest.Name != name {
 		return errors.New("没有找到这个插件")
 	}
+	// Older clients may offer an install-time grant for a private page
+	// service. Only a discovered model tool can justify that grant.
+	if len(manifest.ServerCommand()) == 0 || len(manifest.Contributes.Views) > 0 {
+		p := s.loadedPlugin(name)
+		if p == nil || !p.Running() || len(p.ModelTools()) == 0 {
+			return errors.New("这个扩展没有可授权给 Claude 的工具")
+		}
+	}
 	return grants.Grant(desktopclient.HostGrantPlugin+name, manifest.Permissions)
 }
 
@@ -468,6 +477,8 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.op.Unlock()
+	s.hostPagesMu.Lock()
+	defer s.hostPagesMu.Unlock()
 	s.mu.Lock()
 	previous, ready, closing := s.preferences, s.ready, s.closing
 	s.mu.Unlock()
@@ -528,7 +539,7 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 	if body.Install != "" {
 		if err := s.installFromMarket(r.Context(), body.Install, body.Replace); err != nil {
 			if ready || !s.hostToolsView().Enabled {
-				s.ensureHostTools()
+				s.ensureHostToolsLocked()
 			}
 			requestError(w, errors.New("插件安装失败："+err.Error()))
 			return
@@ -537,7 +548,7 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 	if body.RestoreDefault != "" {
 		if err := s.bundledPlugins().restore(body.RestoreDefault, body.Replace); err != nil {
 			if ready || !s.hostToolsView().Enabled {
-				s.ensureHostTools()
+				s.ensureHostToolsLocked()
 			}
 			requestError(w, errors.New("默认插件安装失败："+err.Error()))
 			return
@@ -548,7 +559,7 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 		s.closeHostTools()
 		if err := s.removeHostPlugin(body.Remove); err != nil {
 			if ready || !s.hostToolsView().Enabled {
-				s.ensureHostTools()
+				s.ensureHostToolsLocked()
 			}
 			requestError(w, err)
 			return
@@ -565,7 +576,7 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 	}
 	var applyErr error
 	if ready || !s.hostToolsView().Enabled {
-		applyErr = s.ensureHostTools()
+		applyErr = s.ensureHostToolsLocked()
 	}
 	if grantAfterStart {
 		if applyErr == nil {

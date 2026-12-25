@@ -122,7 +122,7 @@ func (s *Server) openBrowserLink(ctx context.Context, link browserLink) ([]byte,
 	var cancel context.CancelFunc
 	if t := link.origin; t != nil && t.kind != "claude-login" {
 		result["terminal_id"] = t.id
-		result["login_request"], cancel = s.trackTerminalLogin(t, link.URL, profile, account)
+		result["login_request"], cancel = s.trackTerminalLogin(t, link.URL, profile, account, a.BrowserInstanceID)
 	}
 	if err = s.openAccountBrowserPage(ctx, a, link); err != nil {
 		if cancel != nil {

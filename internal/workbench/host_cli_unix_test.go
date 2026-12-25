@@ -34,6 +34,7 @@ import (
 
 func TestHostCLIProtocolRunsNativeArgvAndPipes(t *testing.T) {
 	s := agentTestController(t)
+	setHostCLILanguage(t, s, "ru")
 	s.ready = true
 	proj, resolveErr := filepath.EvalSymlinks(t.TempDir())
 	if resolveErr != nil {
@@ -48,7 +49,7 @@ func TestHostCLIProtocolRunsNativeArgvAndPipes(t *testing.T) {
 	// The CLI launch, stdin/EOF, two output streams and exit status travel
 	// through the real authenticated controller and the OpenSSH executable.
 	probe := filepath.Join(home, "claude")
-	script := "#!/usr/bin/env python3\nimport sys,os,json\nprint(json.dumps([sys.argv[1:],sys.stdin.read(),os.getcwd(),os.getenv('COLORTERM','')]))\nprint('diagnostic',file=sys.stderr)\nsys.exit(27)\n"
+	script := "#!/usr/bin/env python3\nimport sys,os,json\nprint(json.dumps([sys.argv[1:],sys.stdin.read(),os.getcwd(),os.getenv('COLORTERM','')]))\nprint('正在启动 Cage 环境…',file=sys.stderr)\nsys.exit(27)\n"
 	if err := os.WriteFile(probe, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -73,8 +74,8 @@ func TestHostCLIProtocolRunsNativeArgvAndPipes(t *testing.T) {
 	var out, errorsOut bytes.Buffer
 	pipe := strings.Repeat("流\n", 50_000)
 	t.Setenv("COLORTERM", "truecolor")
-	code, e := cliExchange(ctx, c, hostCLIRequest{Action: "run", Args: args, Directory: dir}, strings.NewReader(pipe), &out, &errorsOut, nil)
-	if e != nil || code != 27 || errorsOut.String() != "diagnostic\n" {
+	code, e := hostCLIMessages(s.profile).cliExchange(ctx, c, hostCLIRequest{Action: "run", Args: args, Directory: dir}, strings.NewReader(pipe), &out, &errorsOut, nil)
+	if e != nil || code != 27 || errorsOut.String() != "正在启动 Cage 环境…\n" {
 		t.Fatalf("code=%d err=%v stdout=%q stderr=%q", code, e, out.String(), errorsOut.String())
 	}
 	var actual []json.RawMessage
@@ -114,6 +115,7 @@ func TestHostCLIFirstLoginWaitsForVerifiedManagedAccount(t *testing.T) {
 	}{{"without Claude authorization", false}, {"with Claude authorization", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := agentTestController(t)
+			setHostCLILanguage(t, s, "zh-CN")
 			s.ready = true
 			s.claudeAccounts.probe = func(_ context.Context, id string) (claudeGuestSnapshot, error) {
 				if id == "default" || !tc.authorized {
@@ -142,7 +144,7 @@ func TestHostCLIFirstLoginWaitsForVerifiedManagedAccount(t *testing.T) {
 			}
 			defer client.Close()
 			var stderr bytes.Buffer
-			code, err := cliExchange(ctx, client, hostCLIRequest{Action: "login"}, strings.NewReader(""), io.Discard, &stderr, nil)
+			code, err := hostCLIMessages(s.profile).cliExchange(ctx, client, hostCLIRequest{Action: "login"}, strings.NewReader(""), io.Discard, &stderr, nil)
 			if !tc.authorized {
 				if err == nil || code == 0 || !strings.Contains(err.Error(), "Claude") || strings.Contains(stderr.String(), "Claude 账号已登录") {
 					t.Fatalf("unexpected result without Claude authorization: %d %v %q", code, err, stderr.String())
@@ -195,7 +197,7 @@ func TestHostCLICancelStopsPipeGuestUnderBackpressure(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = cliExchange(command, client, hostCLIRequest{Action: "run", Directory: project, Args: []string{"-p"}}, io.LimitReader(zeroReader{}, 16<<20), io.Discard, io.Discard, nil)
+		_, _ = hostCLIMessages(s.profile).cliExchange(command, client, hostCLIRequest{Action: "run", Directory: project, Args: []string{"-p"}}, io.LimitReader(zeroReader{}, 16<<20), io.Discard, io.Discard, nil)
 	}()
 	var pid int
 	for pid == 0 {
@@ -766,7 +768,7 @@ func TestHostCLIDebianPassiveProject(t *testing.T) {
 		t.Helper()
 		stdout.Reset()
 		stderr.Reset()
-		code, err := cliExchange(ctx, client, hostCLIRequest{Action: "run", Args: args, Directory: project}, strings.NewReader(""), &stdout, &stderr, nil)
+		code, err := hostCLIMessages(s.profile).cliExchange(ctx, client, hostCLIRequest{Action: "run", Args: args, Directory: project}, strings.NewReader(""), &stdout, &stderr, nil)
 		if err != nil || code != 0 {
 			t.Fatalf("%q: %d %v %s %s", args, code, err, stdout.String(), stderr.String())
 		}

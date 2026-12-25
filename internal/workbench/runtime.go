@@ -569,7 +569,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 	if err != nil {
 		return err
 	}
-	loc, probeErr := probeEnvironmentLocation(ctx, cfg, preferences)
+	loc, probeErr := s.probeRegion(ctx, cfg, preferences, cfg.Timezone)
 	if s.operationContext().Err() != nil {
 		return s.operationContext().Err()
 	}
@@ -688,7 +688,7 @@ func (s *Server) stopEnvironment() (returned error) {
 	s.mobileCLI.stopAll()
 	s.desktopAppOps.cancelAll()
 	s.closeProjectShares()
-	s.closeHostTools()
+	s.closeEnvironmentTools()
 	s.notifications.stopWatcher()
 	if _, err := os.Stat(filepath.Join(s.instanceDir(), "lima.yaml")); !containerenv.Configured(s.profile) && os.IsNotExist(err) {
 		return nil
@@ -800,7 +800,7 @@ func (s *Server) probeCandidateLocation(ctx context.Context, old, candidate cage
 			return Location{}, nil, err
 		}
 	}
-	loc, err := probeEnvironmentLocation(ctx, probeCfg, prefs)
+	loc, err := s.probeRegion(ctx, probeCfg, prefs, old.Timezone)
 	return loc, observed, err
 }
 

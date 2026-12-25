@@ -885,5 +885,11 @@ func (s *Server) defaultDesktopScope(ctx context.Context) (string, error) {
 	mode := "shared"
 	config := "[Service]\nBindReadOnlyPaths=" + marker + ":/run/desktop-session/account-scope\n"
 	subject := claudeIdentityHash(account.Email, account.Organization)
-	return "sudo install -d -m 0755 " + directory + "\nprintf '%s\\n' " + shellescape.Quote(account.ID+" "+mode+" "+account.guestID()+" "+subject) + " | sudo tee " + marker + " >/dev/null\nprintf %s " + shellescape.Quote(config) + " | sudo tee " + override + " >/dev/null\n", nil
+	scope := account.ID + " " + mode + " " + account.guestID() + " " + subject
+	// Email login can start entirely inside Desktop. Its browser may have
+	// been claimed before the account existed and have a different ID.
+	if account.DesktopInstanceID == "default" && account.hasBrowser() {
+		scope += " " + account.BrowserInstanceID
+	}
+	return "sudo install -d -m 0755 " + directory + "\nprintf '%s\\n' " + shellescape.Quote(scope) + " | sudo tee " + marker + " >/dev/null\nprintf %s " + shellescape.Quote(config) + " | sudo tee " + override + " >/dev/null\n", nil
 }

@@ -69,6 +69,7 @@ Issue 按涉及的主机系统带有三个标签：`macOS 主机`、`Windows 主
 | 主机终端粘贴图片 | `internal/workbench/host_cli_image.go` | `host_cli_image_unix.go`（osascript） | `host_cli_image_windows.go` | `host_cli_image_unix.go`（wl-paste、xclip） |
 | 主机终端的桌宠 | `internal/workbench/host_cli_pet.go`、`companion_bridge.go` | 不适用（仅 Windows 有桌宠） | `host_cli_pet_windows.go`、`TerminalCompanion.cs` | 不适用（仅 Windows 有桌宠） |
 | 应用更新 | `internal/appupdate`、`cmd/cage/update_native.go` | `desktop/Updates.swift`、`UpdateInstaller.swift` | `AppUpdater.cs`、`UpdateInstaller.cs`、`UpdateRecovery.cs` | `internal/appupdate/package_linux.go` |
+| SSH 远程工作台（按远端系统选择，三个连接端共用） | `ui/src/remote-hosts.jsx`、`internal/remotehost` | `mac_deploy.go`、`mac_workbench.sh`、`mac_install.sh`、`internal/appupdate/mac_installer.go` | `connector.go` 连接已部署服务 | `deploy.go`、`deploy/cloud` |
 | 安装、卸载与打包 | — | `scripts/build-app.sh`、`package-macos.sh` | `packaging/windows/Cage.nsi`、`installation-files.ps1` | `scripts/build-linux.sh`、`package-linux.sh`、`packaging/linux` |
 | 终端 | `internal/workbench/terminal*.go` | `terminal_unix.go` | `terminal_windows.go`（ConPTY） | `terminal_unix.go` |
 | 打开本机文件、通知与询问 | `internal/workbench/desktop_file_open.go`、`internal/desktop` | `desktop_file_open_unix.go` | `desktop_file_open_windows.go` | `desktop_file_open_unix.go` |
@@ -90,7 +91,7 @@ Issue 按涉及的主机系统带有三个标签：`macOS 主机`、`Windows 主
 - Windows 随包的 QEMU 版本低于 `host` CPU 型号的要求，客机 CPU 用 `qemu64` 加手工特性白名单；Intel Mac 与 Linux 直接透传宿主 CPU。
 - 主机到客机的 SSH，macOS（vz）走 vsock，Windows 与 Linux 走 QEMU 的用户态网络。
 - 代理核心绑定网卡时，三个平台用的系统接口不同（`IP_BOUND_IF`、`IP_UNICAST_IF`、`SO_BINDTODEVICE`），同一份 `interface-name` 配置的行为不完全相同。
-- Windows 的终端经 ConPTY 转一层。Windows 10（build 20348 之前）必须使用安装目录中的 OpenConsole，缺少这对文件时终端直接失败，不再退回会丢掉滚轮的系统 conhost；Windows 11 及更新版本仍用系统主机。macOS 与 Linux 的 PTY 原样透传字节，不加载 ConPTY。
+- Windows 的终端优先使用随附的 OpenConsole 转发滚动和清行指令。组件缺失或加载失败时，build 20348 及以上版本可用系统 conhost。更早版本的系统控制台会丢失滚轮事件，终端直接报告启动失败。macOS 与 Linux 的 PTY 原样透传字节，不加载 ConPTY。
 - Linux 原生窗口仍基于 GTK 3 与 WebKit2GTK 4.1（以兼容 Ubuntu 22.04 基线），不支持 Wayland 的 `wp_fractional_scale_v1` 分数缩放协议；X11 下的 `Xft.dpi` 分数缩放由 `cage-desktop.c` 透传给共用层保持 1:1 渲染，Wayland 125%/150%/175% 分数缩放仍依赖合成器缩放。Windows WebView2 与 macOS WKWebView 原生上报准确 `devicePixelRatio`。
 
 ### 防回归与防漂移

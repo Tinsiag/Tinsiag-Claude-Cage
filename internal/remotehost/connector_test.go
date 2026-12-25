@@ -384,9 +384,9 @@ func TestServerEntryCommandQuotesPaths(t *testing.T) {
 	}
 }
 
-func TestLinuxCloudEntryChecksControlBeforeRunningCage(t *testing.T) {
+func TestCloudEntryChecksControlBeforeRunningCage(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("探测命令由远端 Linux shell 执行")
+		t.Skip("探测命令由远端 POSIX shell 执行")
 	}
 	dir := t.TempDir()
 	profileDir := filepath.Join(dir, "existing 'profile'")
@@ -401,18 +401,32 @@ func TestLinuxCloudEntryChecksControlBeforeRunningCage(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "cage"), []byte(stub), 0700); err != nil {
 		t.Fatal(err)
 	}
+	app := filepath.Join(dir, "Applications/Cage.app/Contents/Resources")
+	if err := os.MkdirAll(app, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app, "cage"), []byte(stub), 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	envConfig := filepath.Join(profileDir, "env.json")
 	explicitConfig := dir + "/missing/../existing 'profile'/renamed.json"
+	if err := os.WriteFile(filepath.Clean(explicitConfig), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("CLAUDE_CAGE_CONFIG", envConfig)
-	for _, tc := range []struct{ name, config, want string }{
-		{"empty profile", filepath.Join(dir, "fresh", "config.json"), ""},
-		{"existing with explicit path", explicitConfig, explicitConfig},
-		{"existing from login environment", "", envConfig},
+	for _, tc := range []struct{ name, platform, config, want string }{
+		{"empty profile", "linux", filepath.Join(dir, "fresh", "config.json"), ""},
+		{"empty Mac profile", "darwin", filepath.Join(dir, "fresh", "config.json"), ""},
+		{"wrong Mac config in running directory", "darwin", filepath.Join(profileDir, "wrong.json"), ""},
+		{"existing with explicit path", "linux", explicitConfig, explicitConfig},
+		{"existing from login environment", "linux", "", envConfig},
+		{"existing Mac profile", "darwin", explicitConfig, explicitConfig},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, fixtureHandler(t, http.NotFoundHandler()))
+			f.profile.Platform, f.manifest.Platform, f.manifest.Runtime = tc.platform, tc.platform, "lima"
 			f.profile.ConfigPath = tc.config
 			connectFixture(t, f)
 			out, err := exec.Command("sh", "-c", <-f.commands).CombinedOutput()
@@ -661,5 +675,58 @@ function cage { [Console]::WriteLine($env:CLAUDE_CAGE_CONFIG); [Console]::WriteL
 	output, err := cmd.CombinedOutput()
 	if err != nil || strings.ReplaceAll(string(output), "\r\n", "\n") != profile.ConfigPath+"\nserver-entry --json\n" {
 		t.Fatalf("PowerShell entry output = %q, error = %v", output, err)
+	}
+}
+
+func TestMacSSHWorkbench(t *testing.T) {
+	f := newFixture(t, fixtureHandler(t, http.NotFoundHandler()))
+	f.profile.Platform = "darwin"
+	f.manifest.Platform, f.manifest.Runtime = "darwin", "lima"
+	s := connectFixture(t, f)
+	if s.Manifest.Platform != "darwin" || s.Manifest.InstanceID != f.manifest.InstanceID {
+		t.Fatal("did not reach the selected Mac")
+	}
+
+	f.profile.Platform = "linux"
+	_, err := connect(context.Background(), f.profile, ConnectSecrets{}, func(string) {})
+	var problem *Error
+	if !errors.As(err, &problem) || problem.Code != "platform_mismatch" {
+		t.Fatalf("Mac accepted as Linux: %v", err)
+	}
+	invalid := f.manifest
+	invalid.Runtime = "container"
+	if ValidateManifest(invalid) == nil {
+		t.Fatal("Mac reported a Linux-only container")
+	}
+}
+
+func TestMacEntryFindsUserAppAndHonorsExplicitPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executes the Mac SSH command with a POSIX shell")
+	}
+	home := filepath.Join(t.TempDir(), "Mac User's Home")
+	bundled := filepath.Join(home, "Applications/Cage.app/Contents/Resources/cage")
+	custom := filepath.Join(home, "Other 'Cage'")
+	if err := os.MkdirAll(filepath.Dir(bundled), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := HostProfile{Name: "Mac", Host: "localhost", User: "user", Platform: "darwin", Auth: AuthConfig{Kind: "agent"}, ConfigPath: filepath.Join(home, "a'$(echo injected).json")}
+	for _, exe := range []string{bundled, custom} {
+		if err := os.WriteFile(exe, []byte("#!/bin/sh\nprintf '%s\\n' \"$0\" \"$CLAUDE_CAGE_CONFIG\" \"$@\"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if exe == custom {
+			p.Executable = custom
+		}
+		command, err := ServerEntryCommand(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", command)
+		cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+		out, err := cmd.CombinedOutput()
+		if err != nil || string(out) != exe+"\n"+p.ConfigPath+"\nserver-entry\n--json\n" {
+			t.Fatalf("Mac entry: %q, %v", out, err)
+		}
 	}
 }

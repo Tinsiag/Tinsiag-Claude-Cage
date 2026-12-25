@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -122,6 +123,7 @@ func (p claudeScheduling) valid() bool {
 }
 
 type claudeAccountManager struct {
+	migrating       atomic.Bool
 	usageProbe      func(context.Context, string, string) (claudeGuestSnapshot, error)
 	usageActive     map[string]*claudeUsageCall
 	panelRunning    bool
@@ -248,7 +250,7 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 	}
 	// Older registries could discover the first identity before opening its browser.
 	list.claimFirstBrowser()
-	// Assign legacy records in their saved order before a caller can reorder them.
+	// Resolve command names and display numbers without rewriting the registry.
 	if err = list.prepareCLIAccounts(); err != nil {
 		return list, err
 	}
@@ -291,6 +293,9 @@ func (list *claudeAccountList) assignNumbers() error {
 }
 
 func (s *Server) saveClaudeAccounts(list claudeAccountList) error {
+	if s.claudeAccounts.migrating.Load() {
+		return errors.New("正在迁移设备，请完成后再修改账号")
+	}
 	if err := list.prepareCLIAccounts(); err != nil {
 		return err
 	}

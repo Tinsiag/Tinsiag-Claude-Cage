@@ -96,9 +96,10 @@ func (g *Gateway) Context() ClientContext {
 }
 
 type clientConnectRequest struct {
-	HostID     string `json:"host_id"`
-	Deploy     bool   `json:"deploy,omitempty"`
-	Passphrase string `json:"passphrase"`
+	MacConfirmation string `json:"mac_confirmation,omitempty"`
+	HostID          string `json:"host_id"`
+	Deploy          bool   `json:"deploy,omitempty"`
+	Passphrase      string `json:"passphrase"`
 }
 
 type clientDisconnectRequest struct {
@@ -193,7 +194,7 @@ func (s *Endpoint) ClientRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		secret := []byte(input.Passphrase)
 		input.Passphrase = ""
-		state, err := g.Manager.Connect(input.HostID, remotehost.ConnectSecrets{Passphrase: secret, Deploy: input.Deploy})
+		state, err := g.Manager.Connect(input.HostID, remotehost.ConnectSecrets{Passphrase: secret, Deploy: input.Deploy, MacConfirmation: input.MacConfirmation})
 		clear(secret)
 		if err != nil {
 			clear(secret)
@@ -298,6 +299,10 @@ func (s *Endpoint) RouteRemote(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "请在本机 Cage 窗口管理远程插件", http.StatusForbidden)
 		return true
 	}
+	if r.URL.Path == "/api/app-clones" && (remote || !s.approvalFromWindow(r)) {
+		http.Error(w, "请在本机 Cage 窗口管理应用分身", http.StatusForbidden)
+		return true
+	}
 	if r.URL.Path == "/api/agent-awake" && (remote || r.Method == http.MethodPost && !s.HasTrustedView(r)) {
 		http.Error(w, "请切换到本机 Mac 环境管理 Agent 防休眠", http.StatusForbidden)
 		return true
@@ -314,6 +319,19 @@ func (s *Endpoint) RouteRemote(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "连接不可用或已切换，请重新选择工作环境", 409)
 		return true
 	}
+	// Only the trusted desktop window can manage the selected SSH host's
+	// own enrollments. Never forward a phone's requests or an agent command.
+	if remote && strings.HasPrefix(r.URL.Path, "/api/mobile/") {
+		http.Error(w, "手机只连接当前电脑的 Cage 环境", http.StatusForbidden)
+		return true
+	}
+	if remote && (r.URL.Path == "/api/mobile-pair" || strings.HasPrefix(r.URL.Path, "/api/mobile-pair/")) {
+		manage := r.Method == http.MethodGet || r.Method == http.MethodPost || r.Method == http.MethodDelete
+		if r.URL.Path != "/api/mobile-pair" || !manage || r.Header.Get(ConnectionHeader) == "" || r.URL.RawQuery != "" || !s.HasTrustedView(r) || RequestInitiator(r) != JobInitiatorDesktop {
+			http.Error(w, "请在当前云端主机的桌面窗口管理手机配对", http.StatusForbidden)
+			return true
+		}
+	}
 	if remote && session != nil {
 		s.Remote.ensureRemotePluginServices(session, s.Remote.Context().Name, s.HostViewProfile())
 	}
@@ -323,14 +341,6 @@ func (s *Endpoint) RouteRemote(w http.ResponseWriter, r *http.Request) bool {
 			return true
 		}
 		defer s.DiagnosticMu.Unlock()
-	}
-	if remote && strings.HasPrefix(r.URL.Path, "/api/mobile/") {
-		http.Error(w, "手机只连接当前电脑的 Cage 环境", http.StatusForbidden)
-		return true
-	}
-	if remote && (r.URL.Path == "/api/mobile-pair" || strings.HasPrefix(r.URL.Path, "/api/mobile-pair/")) {
-		http.Error(w, "请切换到这台电脑的本机环境，再管理手机配对", http.StatusForbidden)
-		return true
 	}
 	if remote && r.Method == "GET" && r.URL.Path == "/api/browser/files/saved" {
 		profile, err := ClientDownloadProfile(s.Profile, ClientContext{Mode: "remote", InstanceID: session.Ref.InstanceID})

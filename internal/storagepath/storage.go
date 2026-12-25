@@ -83,9 +83,66 @@ func Overlap(a, b string) bool {
 	return Contains(a, b) || Contains(b, a)
 }
 
+// Transfers keeps each profile's downloads outside its private files and
+// outside the transfer directories mounted by other members of the family.
+func Transfers(profile string) string {
+	root := CloneRoot(profile)
+	base := filepath.Clean(root)
+	relative := ""
+	if home, err := os.UserHomeDir(); err == nil {
+		standard := filepath.Join(home, ".claude-cage")
+		if !paths.Equal(root, standard) && Contains(standard, root) {
+			if rel, err := filepath.Rel(standard, root); err == nil {
+				base, relative = standard, rel
+			}
+		}
+	}
+	path := filepath.Join(base+"-downloads", relative)
+	if root != profile {
+		path = filepath.Join(base+"-clone-downloads", relative, filepath.Base(profile))
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return path
+}
+
 // Private reports every externally located copy, including old
 // disks retained for recovery. The main profile itself is already private.
 func Private(profile string) ([]string, error) {
+	private, err := privateStorage(profile)
+	if err != nil {
+		return nil, err
+	}
+	root := CloneRoot(profile)
+	clones, err := ListClones(root)
+	if err != nil {
+		return nil, err
+	}
+	// Protect the other profiles even when their disks have moved outside
+	// the original profile. No VM may mount another profile's private data.
+	others := []string{root}
+	for _, item := range clones {
+		others = append(others, filepath.Join(root, "clones", item.ID))
+	}
+	for _, other := range others {
+		if paths.Equal(other, profile) {
+			continue
+		}
+		dirs, err := privateStorage(other)
+		if err != nil {
+			return nil, err
+		}
+		if other == root {
+			private = append(private, root)
+		}
+		private = append(private, Transfers(other))
+		private = append(private, dirs...)
+	}
+	return private, nil
+}
+
+func privateStorage(profile string) ([]string, error) {
 	r, err := ReadRecord(profile)
 	if err != nil {
 		return nil, err

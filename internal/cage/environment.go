@@ -36,19 +36,7 @@ func LoadEnvironmentRecord(profile string) (EnvironmentRecord, error) {
 // DefaultEnvironmentDir keeps download transfers outside the default profile,
 // including independent profiles stored below that profile's directory.
 func DefaultEnvironmentDir(profile string) string {
-	path := filepath.Clean(profile) + "-downloads"
-	if home, err := os.UserHomeDir(); err == nil {
-		defaultProfile := filepath.Join(home, ".claude-cage")
-		if !paths.Equal(profile, defaultProfile) && storagepath.Contains(defaultProfile, profile) {
-			if relative, err := filepath.Rel(defaultProfile, profile); err == nil {
-				path = filepath.Join(defaultProfile+"-downloads", relative)
-			}
-		}
-	}
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		return real
-	}
-	return path
+	return storagepath.Transfers(profile)
 }
 
 // EnvironmentDir is the internal transfer directory, independent of the selected

@@ -1,4 +1,5 @@
 import { isMac, terminalModifier, shortcutKey } from "./platform.mjs";
+import { installTerminalIme } from "./terminal-ime.mjs";
 import { macTerminalEditingInput, terminalZoomAction } from "./workbench-shortcuts.mjs";
 import React, {
   useEffect,
@@ -25,6 +26,7 @@ import { installRemoteInput } from "./remote-input";
 import { desktopInputChannel } from "./desktop-input-channel.mjs";
 import { desktopTextInput } from "./desktop-text-input.mjs";
 import { useWindowVisibility } from "./window-visibility";
+import { DisplaySizeWarning } from "./display-size-warning";
 import { followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
 import { guestKeys } from "./guest-keys.mjs";
 import { RefreshCw, Clipboard, ArrowUpRight } from "lucide-react";
@@ -276,10 +278,7 @@ export const RemoteView = forwardRef(function RemoteView(
     <div className={`remote-view ${visible ? "" : "concealed"}`}>
       <div className="remote-canvas" ref={box} />
       {sizeError && connection === "connected" && (
-        <div className="remote-size-warning connection-banner" role="alert">
-          {translate("画面尺寸未能同步，显示比例可能不准确。")}
-          <button onClick={() => displayResize.current?.retry()}>{translate("重试调整")}</button>
-        </div>
+        <DisplaySizeWarning className="remote-size-warning connection-banner" onRetry={() => displayResize.current?.retry()} />
       )}
       {connection !== "connected" && (
         // Once an attempt has failed, retries (automatic or from the button)
@@ -392,6 +391,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
     terminal.loadAddon(fitter);
     terminal.loadAddon(new WebLinksAddon(activateLogin, { urlRegex: claudeLoginLink }));
     terminal.open(box.current);
+    const disposeIme = installTerminalIme(terminal);
     instance.current = terminal;
     let startupPending = Boolean(session.cli_session_id && !session.closed);
     let startupVisible = !startupPending;
@@ -556,6 +556,8 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       onStatus("正在传递剪贴板内容…");
       void enqueue(async () => {
         const { value, error } = await ready;
+        if (error?.name === "NotAllowedError")
+          throw new Error(translate("浏览器未允许读取剪贴板。图片可直接拖入画面；文本可在这里粘贴。"));
         if (error) throw error;
         if (!pasteAllowed()) throw new Error("终端已切换或断开，请重新粘贴");
         let text = value.text || "";
@@ -666,7 +668,10 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       const key = shortcutKey(event);
       const claudeImagePaste = ((session.terminalKind || session.kind) === "claude" || session.cli_session_id) &&
         event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && key === "v";
-      if (claudeImagePaste && nativeAvailable()) {
+      if (claudeImagePaste) {
+        // In a browser Ctrl+V must not reach Claude as a literal ^V. Without
+        // clipboard access, leave the native paste event for onPaste.
+        if (!nativeAvailable() && !navigator.clipboard?.read) return false;
         event.preventDefault();
         receive(readClipboardContent());
         return false;
@@ -720,6 +725,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       ws.close();
       socket.current = null;
       resizeTerminal.current = null;
+      disposeIme?.();
       terminal.dispose();
       instance.current = null;
     };

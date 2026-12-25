@@ -1,12 +1,15 @@
 package workbench
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
@@ -32,6 +35,9 @@ func TestPluginViewFilesAreServedConfined(t *testing.T) {
 	write("view/index.html", "<p>page</p>")
 	write("view/app.js", "1")
 	write("secret.txt", "outside the page's folder")
+	if err := s.setHostPluginAlways("notes", "", true); err == nil {
+		t.Fatal("a static page received a Claude tool grant")
+	}
 	linkErr := os.Symlink(filepath.Join(dir, "secret.txt"), filepath.Join(dir, "view", "link.js"))
 	get := func(path string) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()
@@ -109,21 +115,92 @@ func TestPluginViewFilesAreServedConfined(t *testing.T) {
 		}
 	}
 	s.preferences.HostPluginsOff = ""
-	// A plugin on this computer has nothing behind its page while the tools
-	// are turned off.
-	for _, plugin := range s.hostToolsView().Plugins {
-		if plugin.Name == "notes" && plugin.Contributes.Views[0].URL != "" {
-			t.Errorf("address given with the tools turned off: %q", plugin.Contributes.Views[0].URL)
+	for _, enabled := range []bool{false, true} {
+		s.preferences.HostTools = enabled
+		found := false
+		for _, plugin := range s.hostToolsView().Plugins {
+			if plugin.Name == "notes" {
+				found = plugin.Contributes.Views[0].URL == base
+			}
 		}
-	}
-	s.preferences.HostTools = true
-	for _, plugin := range s.hostToolsView().Plugins {
-		if plugin.Name == "notes" && plugin.Contributes.Views[0].URL != base {
-			t.Errorf("address %q, want %q", plugin.Contributes.Views[0].URL, base)
+		if !found {
+			t.Errorf("static page missing with Claude tools enabled=%t", enabled)
 		}
 	}
 	if linkErr != nil {
 		t.Skip("symlink unavailable, the link out of the folder was not checked: " + linkErr.Error())
+	}
+}
+
+func TestHostPageCanCallItsServerWithoutServingClaude(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is unavailable")
+	}
+	s := &Server{profile: t.TempDir(), token: randomToken(), ready: true, hostToolsRemoved: true}
+	defer s.closeHostTools()
+	if err := hostbridge.InstallFromCatalog("clock", s.hostPluginDir()); err != nil {
+		t.Fatal(err)
+	}
+	// The original clock is only for Claude. Adding a bound view gives
+	// the workbench a reason to start that same server.
+	if err := s.ensureHostTools(); err != nil {
+		t.Fatal(err)
+	}
+	if s.hostToolsView().Plugins[1].Loaded {
+		t.Fatal("started a Claude-only plugin with Claude tools off")
+	}
+	path := filepath.Join(s.hostPluginDir(), "clock", hostbridge.ManifestFile)
+	manifest := `{"name":"clock","version":"1","description":"Clock.","permissions":[],"engines":{"cage":">=0.1.0"},"kind":"host",
+		"contributes":{"mcpServers":[{"id":"main","command":["python3","server.py"]}],
+		"views":[{"id":"time","title":"Time","entry":"view/index.html","server":"main"}]}}`
+	if err := os.WriteFile(path, []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reload := httptest.NewRecorder()
+	s.setHostTools(reload, trustedPluginRequest(s, http.MethodPost, "/api/host-tools", `{"reload":true}`))
+	if reload.Code != http.StatusOK {
+		t.Fatalf("reload: %d %s", reload.Code, reload.Body)
+	}
+	view := s.hostToolsView()
+	if view.Enabled || view.Running || s.hostTools.bridge != nil {
+		t.Fatal("starting the page exposed tools to Claude")
+	}
+	if len(view.Plugins) != 2 || !view.Plugins[1].Loaded || view.Plugins[1].Always || view.Plugins[1].Contributes.Views[0].URL == "" {
+		t.Fatalf("clock page unavailable: %+v", view.Plugins)
+	}
+	call := func(trusted bool) *httptest.ResponseRecorder {
+		const body = `{"plugin":"clock","view":"time","method":"tools/call","name":"current_time","arguments":{}}`
+		req := trustedPluginRequest(s, http.MethodPost, "/api/host-tools/call", body)
+		if !trusted {
+			req.Header.Del("Cookie")
+		}
+		rec := httptest.NewRecorder()
+		s.callHostTool(rec, req)
+		return rec
+	}
+	if rec := call(false); rec.Code != http.StatusForbidden {
+		t.Fatalf("untrusted call: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call(true); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"text"`) {
+		t.Fatalf("trusted call: %d %s", rec.Code, rec.Body)
+	}
+	if s.hostToolsView().Plugins[1].Always {
+		t.Fatal("using the page granted Claude access")
+	}
+	if err := os.WriteFile(path, []byte(strings.ReplaceAll(manifest, `"main"`, `"replacement"`)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rec := call(true); rec.Code != http.StatusForbidden {
+		t.Fatalf("changed binding reached the old server: %d %s", rec.Code, rec.Body)
+	}
+	if err := os.WriteFile(path, []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.setHostPluginOn("clock", false); err != nil {
+		t.Fatal(err)
+	}
+	if rec := call(true); rec.Code != http.StatusForbidden {
+		t.Fatalf("disabled plugin: %d %s", rec.Code, rec.Body)
 	}
 }
 
@@ -196,4 +273,79 @@ func TestFloatingPluginViewMetadataExposed(t *testing.T) {
 		return
 	}
 	t.Fatal("hud plugin not found in hostToolsView")
+}
+
+// A migration preview or disk backup belongs to the desktop, including
+// while the environment is stopped or reconnecting.
+func TestHostPageSurvivesEnvironmentStop(t *testing.T) {
+	t.Setenv("TEST_PLUGIN_SERVE", "portable")
+	s := &Server{profile: t.TempDir(), token: randomToken(), preferences: Preferences{HostTools: true}, hostToolsRemoved: true}
+	defer s.closeHostTools()
+	dir := filepath.Join(s.hostPluginDir(), "portable")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, _ := json.Marshal([]string{exe, "portable"})
+	manifest := `{"name":"portable","version":"1","description":"Portable.","permissions":[],"engines":{"cage":">=0.1.0"},"kind":"host",
+		"contributes":{"mcpServers":[{"id":"main","command":` + string(command) + `}],
+		"views":[{"id":"main","title":"Portable","entry":"view/index.html","server":"main"}]}}`
+	if err := os.WriteFile(filepath.Join(dir, hostbridge.ManifestFile), []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	call := func(trusted bool, want int) string {
+		t.Helper()
+		req := trustedPluginRequest(s, "POST", "/api/host-tools/call", `{"plugin":"portable","view":"main","method":"tools/call","name":"portable_where","arguments":{"slow":false}}`)
+		if !trusted {
+			req.Header.Del("Cookie")
+		}
+		rec := httptest.NewRecorder()
+		s.callHostTool(rec, req)
+		if rec.Code != want || want == http.StatusOK && !strings.Contains(rec.Body.String(), "portable|") {
+			t.Fatalf("page call: %d %s", rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	call(false, http.StatusForbidden)
+	if s.hostToolsView().Plugins[1].Loaded {
+		t.Fatal("untrusted page started a process")
+	}
+	// First use must finish while the installer still holds the VM lock.
+	s.op.Lock()
+	release := time.AfterFunc(5*time.Second, s.op.Unlock)
+	before := call(true, http.StatusOK)
+	if !release.Stop() {
+		t.Fatal("first page call waited for environment setup")
+	}
+	s.op.Unlock()
+	if view := s.hostToolsView(); view.Running || !view.Plugins[1].Loaded || view.Plugins[1].Always {
+		t.Fatalf("offline plugin state: %+v", view)
+	}
+	// Attach in page-only mode so this test needs no SSH connection.
+	s.ready, s.preferences.HostTools = true, false
+	if err := s.ensureHostTools(); err != nil {
+		t.Fatal(err)
+	}
+	if call(true, http.StatusOK) != before {
+		t.Fatal("attaching restarted the page")
+	}
+	if err := s.stopEnvironment(); err != nil {
+		t.Fatal(err)
+	}
+	if call(true, http.StatusOK) != before {
+		t.Fatal("stopping restarted the page")
+	}
+	active := s.loadedPlugin("portable")
+	disable := httptest.NewRecorder()
+	s.setHostTools(disable, trustedPluginRequest(s, "POST", "/api/host-tools", `{"plugin":"portable","on":false}`))
+	if disable.Code != http.StatusOK {
+		t.Fatal(disable.Body.String())
+	}
+	call(true, http.StatusForbidden)
+	if active.Running() {
+		t.Fatal("disabling the plugin left its service running")
+	}
 }

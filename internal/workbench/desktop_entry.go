@@ -9,6 +9,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 // DesktopFiles routes native calls that captured a selected connection.
@@ -49,7 +50,7 @@ func DesktopEntry(fullConfig string, opts DesktopOptions) (DesktopResult, error)
 		opts.CompleteUpdate = false
 	}
 	profile := filepath.Dir(desktopclient.DesktopConfigPath(fullConfig))
-	return workloadLauncher.DesktopLaunch(profile, true, opts, func() error {
+	entry, err := workloadLauncher.DesktopLaunch(profile, true, opts, func() error {
 		if err := host.EnsurePrivateDir(profile); err != nil {
 			return err
 		}
@@ -64,7 +65,10 @@ func DesktopEntry(fullConfig string, opts DesktopOptions) (DesktopResult, error)
 			return cmd
 		})
 	})
-
+	if clone, ok := storagepath.ReadClone(filepath.Dir(fullConfig)); ok {
+		entry.CloneName = clone.Name
+	}
+	return entry, err
 }
 
 // Inspect/stop the actual local workload before replacing the installed
