@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/docker/go-units"
@@ -293,7 +294,9 @@ func (in importedConfig) config() (*limatype.LimaYAML, error) {
 	if !importedHome.MatchString(user.Home) || path.Clean(user.Home) != user.Home {
 		return invalid("user.home")
 	}
-	if user.UID == 0 || user.UID >= 65534 {
+	// The number comes from the account of the exporting computer: six digits
+	// on Windows with the tools of Git, more with a directory service.
+	if slices.Contains([]uint32{0, math.MaxUint16 - 1, math.MaxUint16, math.MaxUint32 - 1, math.MaxUint32}, user.UID) {
 		return invalid("user.uid")
 	}
 	if len(user.Comment) > 256 || strings.ContainsAny(user.Comment, ":\r\n\x00") {

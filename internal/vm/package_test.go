@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -154,6 +155,19 @@ func TestPrepareImportedKeepsTheEnvironment(t *testing.T) {
 	}
 }
 
+// Lima takes the number of the account from the computer that made the VM.
+func TestPrepareImportedKeepsLargeAccountNumbers(t *testing.T) {
+	for _, uid := range []uint32{501, 65533, 197609, 1846230110} {
+		dir := unpackedInstance(t, strings.Replace(packagedConfig, "uid: 1000", fmt.Sprintf("uid: %d", uid), 1))
+		if _, err := (&Lima{}).PrepareImported(t.Context(), dir); err != nil {
+			t.Fatalf("%d: %v", uid, err)
+		}
+		if cfg, _ := loadConfig(t, dir); *cfg.User.UID != uid {
+			t.Fatalf("%d became %d", uid, *cfg.User.UID)
+		}
+	}
+}
+
 // Earlier versions could install from an image file of the computer.
 func TestPrepareImportedFromLocalImage(t *testing.T) {
 	const digest = "sha512:7ae53e9dbee282bfc16f289dec483dde3a8598769c38a267948310f7a2a52c662620198603bc52c142627efba379863d16079698a10b34102d55bcedd40e8d32"
@@ -272,6 +286,8 @@ func TestPrepareImportedRefusesOtherConfigs(t *testing.T) {
 		"home outside":         {"home: /home/alex", "home: /home/../etc"},
 		"no account":           {"name: alex", "shell: /bin/sh"},
 		"uid 0":                {"uid: 1000", "uid: 0"},
+		"uid of nobody":        {"uid: 1000", "uid: 65534"},
+		"no uid":               {"uid: 1000", "uid: 4294967295"},
 		"identity":             {"macAddress: 02:11:22:33:44:55", "macAddress: evil"},
 		"time zone":            {"America/Los_Angeles", "../../etc/passwd$(evil)"},
 		"disk size":            {"disk: 24GiB", "disk: lots"},
