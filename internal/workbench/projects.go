@@ -398,12 +398,14 @@ type projectShareError struct {
 	Path     string `json:"path"`
 	Message  string `json:"message"`
 	Recovery string `json:"recovery,omitempty"`
+	// Missing lets the workbench offer to clear a folder that no longer exists.
+	Missing bool `json:"missing,omitempty"`
 }
 
 func (e *projectShareError) Error() string { return e.Message }
 
 func projectShareFailure(path string, err error) projectShareError {
-	value := projectShareError{Path: path, Message: err.Error()}
+	value := projectShareError{Path: path, Message: err.Error(), Missing: errors.Is(err, desktopclient.ErrWorkspaceMissing)}
 	var failure *projectShareError
 	if errors.As(err, &failure) {
 		value.Recovery = failure.Recovery

@@ -224,6 +224,17 @@ export async function createWorkbench({
       if (state.settings.workspace === body.workspace) state.settings.workspace = state.status.projects[0] || "";
       result = { workspace: state.settings.workspace };
     }
+    else if (path === "/projects/remove-missing") {
+      if (state.failRemove) return route.fulfill({ status: 409, contentType: "text/plain; charset=utf-8", body: "请先关闭此项目的终端，再移除项目。会话历史会保留。" });
+      const listed = state.status.projects.filter(path => body.paths.includes(path));
+      const kept = listed.filter(path => state.restoredProjects?.includes(path));
+      const removed = listed.filter(path => !kept.includes(path));
+      state.status.projects = state.status.projects.filter(path => !removed.includes(path));
+      state.status.project_errors = state.status.project_errors.filter(item => !removed.includes(item.path));
+      if (!state.status.project_errors.length) state.status.project_error = "";
+      if (removed.includes(state.settings.workspace)) state.settings.workspace = state.status.projects[0] || "";
+      result = { workspace: state.settings.workspace, removed, kept };
+    }
     else if (path === "/projects/save") {
       if (state.failJob) return route.fulfill({ status: 400, contentType: "text/plain; charset=utf-8", body: "项目文件夹连接失败，原项目保持不变" });
       if (!body.name?.trim() || !body.folders?.length) return route.fulfill({status:400, body:"请填写项目名称并添加文件夹"});

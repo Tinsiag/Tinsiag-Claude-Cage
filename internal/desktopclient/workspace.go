@@ -12,6 +12,9 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
+// ErrWorkspaceMissing reports a project folder that is no longer on this computer.
+var ErrWorkspaceMissing = errors.New("项目目录不存在或无法访问")
+
 func ValidateWorkspace(path, profile string) (string, error) {
 	home, _ := os.UserHomeDir()
 	if strings.HasPrefix(path, "~/") {
@@ -24,7 +27,7 @@ func ValidateWorkspace(path, profile string) (string, error) {
 	abs, err = paths.Resolve(abs)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", errors.New("项目目录不存在或无法访问")
+			return "", ErrWorkspaceMissing
 		}
 		reason := err
 		if pe := (*os.PathError)(nil); errors.As(err, &pe) {

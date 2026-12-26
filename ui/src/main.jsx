@@ -656,6 +656,39 @@ function App() {
       setProjectRefreshing(false);
     }
   };
+  const forgetProjects = async (members, workspace) => {
+    const currentPins = savedProjectPins[tabLayoutKey] || [];
+    if (currentPins.some(path => members.includes(path))) {
+      persist("cage-sidebar-project-pins",
+        { ...savedProjectPins, [tabLayoutKey]: currentPins.filter(path => !members.includes(path)) },
+        setSavedProjectPins);
+    }
+    const currentOrder = savedProjectOrder[tabLayoutKey] || [];
+    if (currentOrder.some(path => members.includes(path))) {
+      persist("cage-sidebar-project-order",
+        { ...savedProjectOrder, [tabLayoutKey]: currentOrder.filter(path => !members.includes(path)) },
+        setSavedProjectOrder);
+    }
+    updateProjectAppearance(members, { color: "", icon: "" });
+    await refreshSettings();
+    await refreshStatus.current?.();
+    if (members.includes(selectedProject)) setSelectedProject(workspace);
+  };
+  const missingProjects = (status?.project_errors || []).filter(item => item.missing).map(item => item.path);
+  const clearMissingProjects = async () => {
+    const paths = missingProjects;
+    let result = null;
+    await confirm({
+      title: "清除失效项目？",
+      body: tr("将从项目列表清除 {0} 个已不存在的文件夹：{1}。会话历史会保留，重新添加相同目录后可继续使用。如果文件夹在移动硬盘或网络盘上，请先接好再重新连接。",
+        paths.length, paths.map(path => tr(projectName(path, groups))).join(tr("、"))),
+      confirm: "清除失效项目", pendingLabel: "正在清除…", danger: true,
+      submit: async () => { result = await api("/projects/remove-missing", { paths }); },
+    });
+    if (!result) return;
+    await forgetProjects(result.removed, result.workspace);
+    notify(result.kept.length ? tr("{0} 个文件夹已恢复，未清除。请重新连接项目。", result.kept.length) : tr("已清除失效项目"));
+  };
   const clipboardConnection = getClientContext().connection_id;
   const clipboardYielded = workbenchYieldsClipboard({ accountDesktopShown: viewingAccountDesktop, managementPage, page: openPage, pluginDesktopRunning });
   const clipboardRef = useRef(null);
@@ -2898,6 +2931,9 @@ function App() {
                     <div className="start-error" role="alert">
                       <strong>{tr("部分项目文件夹尚未连接")}</strong>
                       <p>{tr("环境和浏览器可继续使用。")}</p>
+                      {missingProjects.length > 0 && (
+                        <button type="button" disabled={busy} onClick={clearMissingProjects}>{tr("清除失效项目")}</button>
+                      )}
                       {status.project_errors?.length ? (
                         <ul className="project-connection-errors">
                           {status.project_errors.map(({ path, message, recovery }) => (
@@ -3087,25 +3123,8 @@ function App() {
           onSettings={() => { setProjectDialog(null); openSettings("project"); }}
           onOpened={openedProject}
           onSaved={savedProject}
-          onRemoved={async (removed, workspace) => {
-            const members = groups.find(group => group.workspace === removed)?.folders || [removed];
-            const currentPins = savedProjectPins[tabLayoutKey] || [];
-            if (currentPins.some(path => members.includes(path))) {
-              persist("cage-sidebar-project-pins",
-                { ...savedProjectPins, [tabLayoutKey]: currentPins.filter(path => !members.includes(path)) },
-                setSavedProjectPins);
-            }
-            const currentOrder = savedProjectOrder[tabLayoutKey] || [];
-            if (currentOrder.some(path => members.includes(path))) {
-              persist("cage-sidebar-project-order",
-                { ...savedProjectOrder, [tabLayoutKey]: currentOrder.filter(path => !members.includes(path)) },
-                setSavedProjectOrder);
-            }
-            updateProjectAppearance(members, { color: "", icon: "" });
-            await refreshSettings();
-            await refreshStatus.current?.();
-            if (members.includes(selectedProject)) setSelectedProject(workspace);
-          }}
+          onRemoved={(removed, workspace) =>
+            forgetProjects(groups.find(group => group.workspace === removed)?.folders || [removed], workspace)}
         />
       )}
       {rename && (

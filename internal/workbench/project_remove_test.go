@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -247,4 +248,111 @@ func TestAgentProjectRemovalUsesSharedOwner(t *testing.T) {
 	if err != nil || slices.Contains(paths, path) {
 		t.Fatal("agent removal did not revoke grant", err)
 	}
+}
+
+func clearMissingRequest(t *testing.T, s *Server, want int, paths ...string) (removed, kept []string) {
+	t.Helper()
+	body, _ := json.Marshal(map[string][]string{"paths": paths})
+	response := desktopRequestForTest(s, "POST", "/api/projects/remove-missing", body)
+	if response.Code != want {
+		t.Fatalf("clear status=%d want=%d body=%s", response.Code, want, response.Body.String())
+	}
+	var result struct{ Removed, Kept []string }
+	if want == 200 && json.Unmarshal(response.Body.Bytes(), &result) != nil {
+		t.Fatal("unreadable reply", response.Body.String())
+	}
+	return result.Removed, result.Kept
+}
+
+func TestClearMissingProjectsKeepsEveryExistingFolder(t *testing.T) {
+	s := testServer(t)
+	parent, _ := filepath.EvalSymlinks(t.TempDir())
+	folder := func(name string, exists bool) string {
+		path := filepath.Join(parent, name)
+		if exists {
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return path
+	}
+	gone, current, back := folder("gone", false), folder("current", false), folder("back", false)
+	unlisted, healthy := folder("unlisted", false), folder("healthy", true)
+	main, extraGone := folder("main", true), folder("extra-gone", false)
+	mainGone, extra := folder("main-gone", false), folder("extra", true)
+	all := []string{gone, current, back, unlisted, healthy, main, extraGone, mainGone, extra}
+	if err := writePrivate(filepath.Join(s.profile, "projects.json"), sharedProjects{Paths: all, Groups: []projectGroup{
+		{Workspace: main, Name: "keeps its name", Folders: []string{main, extraGone}},
+		{Workspace: mainGone, Name: "ends", Folders: []string{mainGone, extra}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	s.preferences.Workspace = current
+	for _, path := range []string{gone, current, back, unlisted, extraGone, mainGone} {
+		_, err := desktopclient.ValidateWorkspace(path, s.profile)
+		s.setProjectError(path, err)
+	}
+	s.setProjectError(healthy, errors.New("other failure"))
+	for _, failure := range s.projectErrors {
+		if failure.Missing != (failure.Path != healthy) {
+			t.Fatalf("wrong missing mark: %+v", failure)
+		}
+	}
+	folder("back", true)
+
+	removed, kept := clearMissingRequest(t, s, 200, gone, current, back, healthy, extraGone, mainGone, filepath.Join(parent, "unknown"))
+	if !slices.Equal(removed, []string{gone, current, extraGone, mainGone}) || !slices.Equal(kept, []string{back, healthy}) {
+		t.Fatalf("removed=%q kept=%q", removed, kept)
+	}
+	paths, groups, err := s.projectList()
+	if err != nil || !slices.Equal(paths, []string{back, unlisted, healthy, main, extra}) {
+		t.Fatal(paths, err)
+	}
+	named := slices.IndexFunc(groups, func(g projectGroup) bool { return g.Workspace == main })
+	if named < 0 || groups[named].Name != "keeps its name" || !slices.Equal(groups[named].Folders, []string{main}) {
+		t.Fatalf("project with an existing default folder changed: %+v", groups)
+	}
+	if s.workspace() != back {
+		t.Fatal("cleared project is still selected", s.workspace())
+	}
+	left := []string{}
+	for _, failure := range s.projectErrors {
+		left = append(left, failure.Path)
+	}
+	if !slices.Equal(left, []string{back, unlisted, healthy}) {
+		t.Fatal("wrong warnings left", left)
+	}
+	if removed, kept := clearMissingRequest(t, s, 200, gone); len(removed) != 0 || len(kept) != 0 {
+		t.Fatal("a repeated request changed something", removed, kept)
+	}
+}
+
+func TestClearMissingProjectsRejectsActiveUse(t *testing.T) {
+	for _, kind := range []string{"terminal", "operation", "job", "vm"} {
+		t.Run(kind, func(t *testing.T) {
+			s := testServer(t)
+			gone := filepath.Join(t.TempDir(), "gone")
+			if err := s.rememberSharedProject(gone); err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "terminal":
+				s.terminals.sessions = map[string]*terminalSession{"live": {workspace: gone}}
+			case "operation":
+				s.op.Lock()
+				defer s.op.Unlock()
+			case "job":
+				s.setJobForTest(Job{Running: true})
+			case "vm":
+				if err := writePrivate(filepath.Join(s.profile, "state", "lima", "guest", "cage-running.json"), map[string]int{"pid": os.Getpid()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			clearMissingRequest(t, s, 409, gone)
+			if paths, err := s.projectPaths(); err != nil || !slices.Contains(paths, gone) {
+				t.Fatal("rejected request cleared the project", err)
+			}
+		})
+	}
+	clearMissingRequest(t, testServer(t), 400)
 }

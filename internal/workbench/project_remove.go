@@ -5,10 +5,41 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
+
+// beginProjectRemoval takes the operation lock, or answers the request and
+// returns false. The caller releases the lock.
+func (s *Server) beginProjectRemoval(w http.ResponseWriter) (ready, ok bool) {
+	if !s.op.TryLock() {
+		http.Error(w, "另一个操作仍在进行，请稍候", http.StatusConflict)
+		return false, false
+	}
+	s.mu.Lock()
+	closing, ready := s.closing, s.ready
+	s.mu.Unlock()
+	if closing || s.busy() {
+		s.op.Unlock()
+		http.Error(w, "环境正在处理其他操作，请稍后重试", http.StatusConflict)
+		return false, false
+	}
+	return ready, true
+}
+
+// checkRemovalVMState refuses a removal while the environment may still use
+// the folders but cannot be asked about it.
+func (s *Server) checkRemovalVMState(ready bool) error {
+	if ready {
+		return nil
+	}
+	if running, err := controllerVMState(s.profile); err != nil || running {
+		return errors.New("环境仍在运行或运行状态无法确认。请恢复连接，或保存工作并停止环境后再移除项目。")
+	}
+	return nil
+}
 
 func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 	var input struct {
@@ -17,18 +48,11 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input) {
 		return
 	}
-	if !s.op.TryLock() {
-		http.Error(w, "另一个操作仍在进行，请稍候", http.StatusConflict)
+	ready, ok := s.beginProjectRemoval(w)
+	if !ok {
 		return
 	}
 	defer s.op.Unlock()
-	s.mu.Lock()
-	closing, ready, preferences := s.closing, s.ready, s.preferences
-	s.mu.Unlock()
-	if closing || s.busy() {
-		http.Error(w, "环境正在处理其他操作，请稍后重试", http.StatusConflict)
-		return
-	}
 	path := input.Workspace
 	if path == "" || isClientMountPath(path) {
 		http.Error(w, "请选择已添加的项目；客户端共享请使用停止共享。", http.StatusBadRequest)
@@ -43,12 +67,9 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, map[string]string{"workspace": s.workspace()})
 		return
 	}
-	if !ready {
-		running, err := controllerVMState(s.profile)
-		if err != nil || running {
-			http.Error(w, "环境仍在运行或运行状态无法确认。请恢复连接，或保存工作并停止环境后再移除项目。", http.StatusConflict)
-			return
-		}
+	if err := s.checkRemovalVMState(ready); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
 	}
 	folders, err := s.projectFolders(path)
 	if err != nil {
@@ -59,24 +80,88 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	var saved sharedProjects
-	filename := filepath.Join(s.profile, "projects.json")
-	data, err := os.ReadFile(filename)
-	if err == nil {
-		err = json.Unmarshal(data, &saved)
-	}
-	if err != nil && !os.IsNotExist(err) {
+	if err := s.revokeProjectFolders(projects, folders); err != nil {
 		requestError(w, err)
 		return
 	}
+	jsonReply(w, map[string]string{"workspace": s.workspace()})
+}
+
+// removeMissingProjects clears the listed folders that no longer exist. A
+// folder that is back stays, and so do the other folders of its project.
+func (s *Server) removeMissingProjects(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Paths []string `json:"paths"`
+	}
+	if !readJSON(w, r, &input) {
+		return
+	}
+	if len(input.Paths) == 0 {
+		http.Error(w, "请选择要清除的项目文件夹", http.StatusBadRequest)
+		return
+	}
+	ready, ok := s.beginProjectRemoval(w)
+	if !ok {
+		return
+	}
+	defer s.op.Unlock()
+	projects, err := s.projectPaths()
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	missing, kept, affected := []string{}, []string{}, []string{}
+	for _, path := range projects {
+		if isClientMountPath(path) || !slices.Contains(input.Paths, path) {
+			continue
+		}
+		if _, err := desktopclient.ValidateWorkspace(path, s.profile); !errors.Is(err, desktopclient.ErrWorkspaceMissing) {
+			kept = append(kept, path)
+			continue
+		}
+		folders, err := s.projectFolders(path)
+		if err != nil {
+			requestError(w, err)
+			return
+		}
+		missing = append(missing, path)
+		affected = append(affected, folders...)
+	}
+	if len(missing) > 0 {
+		if err := s.checkRemovalVMState(ready); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if err := s.checkProjectFoldersIdle(r.Context(), affected, ready); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if err := s.revokeProjectFolders(projects, missing); err != nil {
+			requestError(w, err)
+			return
+		}
+	}
+	jsonReply(w, map[string]any{"workspace": s.workspace(), "removed": missing, "kept": kept})
+}
+
+// revokeProjectFolders forgets the grants of folders and closes their shares.
+// A project that loses its default folder ends; its other folders stay granted.
+func (s *Server) revokeProjectFolders(projects, folders []string) error {
+	saved, err := s.readSharedProjects()
+	if err != nil {
+		return err
+	}
+	filename := filepath.Join(s.profile, "projects.json")
+	s.mu.Lock()
+	preferences := s.preferences
+	s.mu.Unlock()
 	if slices.Contains(folders, preferences.Workspace) {
 		// Preserve a legacy current grant before changing the selection. If a
 		// later write fails, a retry can still find and remove this project.
 		if !slices.Contains(saved.Paths, preferences.Workspace) {
 			saved.Paths = append(saved.Paths, preferences.Workspace)
 			if err = writePrivate(filename, saved); err != nil {
-				requestError(w, err)
-				return
+				return err
 			}
 		}
 		preferences.Workspace = ""
@@ -87,8 +172,7 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err = writePrivate(filepath.Join(s.profile, "workbench.json"), preferences); err != nil {
-			requestError(w, err)
-			return
+			return err
 		}
 		s.mu.Lock()
 		s.preferences.Workspace = preferences.Workspace
@@ -97,12 +181,14 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 	deleteProject := func(value string) bool { return slices.Contains(folders, value) }
 	saved.Paths = slices.DeleteFunc(saved.Paths, deleteProject)
 	saved.Groups = slices.DeleteFunc(saved.Groups, func(g projectGroup) bool { return slices.Contains(folders, g.Workspace) })
+	for i := range saved.Groups {
+		saved.Groups[i].Folders = slices.DeleteFunc(saved.Groups[i].Folders, deleteProject)
+	}
 	if err = writePrivate(filename, saved); err != nil {
-		requestError(w, err)
-		return
+		return err
 	}
 	s.detachProjectFolders(folders)
-	jsonReply(w, map[string]string{"workspace": s.workspace()})
+	return nil
 }
 
 func (s *Server) checkProjectFoldersIdle(ctx context.Context, folders []string, ready bool) error {
