@@ -21,6 +21,13 @@ func rawCLIConsole(in, out *os.File) (func(), error) {
 	return func() { restoreCLIDisplay(out); _ = term.Restore(fd, state) }, nil
 }
 
+func cliProgressConsole(*os.File) (func(), error) {
+	if name := os.Getenv("TERM"); name == "" || name == "dumb" {
+		return nil, errors.New("terminal cannot redraw a line")
+	}
+	return func() {}, nil
+}
+
 func pumpCLIInput(ctx context.Context, r io.Reader, send func([]byte) error) error {
 	f, ok := r.(*os.File)
 	if !ok {

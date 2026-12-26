@@ -36,6 +36,20 @@ func rawCLIConsole(in, out *os.File) (func(), error) {
 	return func() { restoreCLIDisplay(out); _ = windows.SetConsoleMode(handle, mode); _ = term.Restore(fd, state) }, nil
 }
 
+// cliProgressConsole lets a terminal redraw one line. A console started by
+// cmd.exe prints escape sequences as text until a program turns them on.
+func cliProgressConsole(out *os.File) (func(), error) {
+	handle := windows.Handle(out.Fd())
+	var mode uint32
+	if err := windows.GetConsoleMode(handle, &mode); err != nil {
+		return nil, err
+	}
+	if err := windows.SetConsoleMode(handle, mode|windows.ENABLE_PROCESSED_OUTPUT|windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING); err != nil {
+		return nil, err
+	}
+	return func() { _ = windows.SetConsoleMode(handle, mode) }, nil
+}
+
 var cancelConsoleRead = windows.NewLazySystemDLL("kernel32.dll").NewProc("CancelSynchronousIo")
 
 func pumpCLIInput(ctx context.Context, r io.Reader, send func([]byte) error) error {

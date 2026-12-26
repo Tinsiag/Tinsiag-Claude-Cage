@@ -61,11 +61,15 @@ func cliCall(ctx context.Context, c *desktopclient.Controller, method, path stri
 	return &AgentError{HTTPStatus: code, Message: reason}
 }
 
-func (messages cliMessages) waitCLIJob(ctx context.Context, c *desktopclient.Controller, job Job, allowOffline bool) error {
+// console shows a progress bar if it is a terminal; nil shows none.
+func (messages cliMessages) waitCLIJob(ctx context.Context, c *desktopclient.Controller, job Job, allowOffline bool, console *os.File) error {
 	if job.ID == "" {
 		return errors.New("后台没有返回环境任务编号")
 	}
+	progress := newCLIProgress(console, messages)
+	defer progress.close()
 	for job.Running {
+		progress.show(job)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -92,7 +96,7 @@ func (messages cliMessages) waitCLIJob(ctx context.Context, c *desktopclient.Con
 	return nil
 }
 
-func (messages cliMessages) runCLILifecycle(ctx context.Context, c *desktopclient.Controller, action string, allowOffline bool) error {
+func (messages cliMessages) runCLILifecycle(ctx context.Context, c *desktopclient.Controller, action string, allowOffline bool, console *os.File) error {
 	var job Job
 	path := "/api/" + action
 	var input any = struct{}{}
@@ -111,7 +115,7 @@ func (messages cliMessages) runCLILifecycle(ctx context.Context, c *desktopclien
 		}
 		job = status.Job
 	}
-	return messages.waitCLIJob(ctx, c, job, allowOffline)
+	return messages.waitCLIJob(ctx, c, job, allowOffline, console)
 }
 
 func launchHostCLIDesktop(config string, windowOnly bool) error {
@@ -393,7 +397,7 @@ func (messages cliMessages) stopHostCage(ctx context.Context, config string, int
 		if _, err = messages.cliWaitAccess(ctx, c, config, interactive, false, stderr); err != nil {
 			return err
 		}
-		if err = messages.runCLILifecycle(ctx, c, "stop", false); err != nil {
+		if err = messages.runCLILifecycle(ctx, c, "stop", false, nil); err != nil {
 			return err
 		}
 		view, err = localControl(c, ctx, "status", desktopLocalRequest{})
@@ -589,7 +593,7 @@ func (messages cliMessages) run(ctx context.Context, config, action string, args
 		if status.Job.Kind == "rebuild" {
 			rebuild = false // This invocation is joining the rebuild already underway.
 		}
-		if err := messages.waitCLIJob(ctx, c, status.Job, action == "start"); err != nil {
+		if err := messages.waitCLIJob(ctx, c, status.Job, action == "start", errOut); err != nil {
 			return 1, err
 		}
 		if err := cliCall(ctx, c, "GET", cliStatusPath, nil, &status); err != nil {
@@ -602,7 +606,7 @@ func (messages cliMessages) run(ctx context.Context, config, action string, args
 		if rebuild {
 			operation = "rebuild"
 		}
-		if err = messages.runCLILifecycle(ctx, c, operation, action == "start"); err != nil {
+		if err = messages.runCLILifecycle(ctx, c, operation, action == "start", errOut); err != nil {
 			return 1, err
 		}
 		if err = cliCall(ctx, c, "GET", cliStatusPath, nil, &status); err != nil {
