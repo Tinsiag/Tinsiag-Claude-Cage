@@ -81,6 +81,47 @@
   padding: 12px 18px;
   background: var(--selected);
 }
+.desktop-job {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px 16px;
+  width: min(100%, 420px);
+  padding: 8px 0;
+}
+.desktop-job-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.desktop-job-percent {
+  color: var(--strong);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.desktop-job > .setup-meter {
+  grid-column: 1 / -1;
+  margin-top: 0;
+}
+.desktop-job > button {
+  grid-column: 1 / -1;
+  justify-self: center;
+}
+/* Above a display the same parts share one row. */
+.desktop-progress > .desktop-job {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 0;
+}
+.desktop-progress .setup-meter {
+  flex: 1;
+  min-width: 60px;
+  order: 1;
+}
+.desktop-progress .desktop-job-percent,
+.desktop-progress .desktop-job > button {
+  order: 2;
+}
 .claude-shortcuts {
   padding: 2px 0 6px;
 }

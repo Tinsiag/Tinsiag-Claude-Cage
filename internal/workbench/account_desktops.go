@@ -324,6 +324,9 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 	}
 	starting := action == "start" || action == "browser"
 	var key []byte
+	if action == "start" {
+		s.jobs.execution().step("components")
+	}
 	if starting {
 		scope = "shared"
 		key, err = s.account.desktopKey()
@@ -370,6 +373,7 @@ mv -f "$dir/browser.json.new" "$dir/browser.json"
 	timeout := 100 * time.Second
 	if action == "start" {
 		timeout = cage.ClaudeDesktopOpenTimeout
+		s.jobs.execution().step("window")
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()

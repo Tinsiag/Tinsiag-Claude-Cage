@@ -217,6 +217,69 @@ func TestClaudeDesktopInstallerRejectsUntrustedKey(t *testing.T) {
 	}
 }
 
+// APT writes its status lines between its ordinary output. The workbench gets
+// each whole percent once and the job log keeps everything else.
+func TestClaudeDesktopInstallerReportsProgress(t *testing.T) {
+	skipGuestScriptOnWindows(t)
+	dir := t.TempDir()
+	commands := map[string]string{
+		"sudo": "#!/bin/sh\nif [ \"$1\" = env ]; then exec \"$@\"; fi\necho blocked-privileged-operation >&2; exit 97\n",
+		"apt-get": `#!/bin/sh
+case " $* " in *" install "*) ;; *) echo 'Hit:1 index'; exit 0 ;; esac
+case " $* " in *" APT::Status-Fd=1 "*) ;; *) exit 98 ;; esac
+cat <<'APT'
+Need to get 205 MB of archives.
+dlstatus:1:0.0000:Retrieving file 1 of 2
+dlstatus:1:41.2000:Retrieving file 1 of 2 (3min 12s remaining)
+dlstatus:1:41.9000:Retrieving file 1 of 2 (3min 11s remaining)
+Get:1 https://example.test stable/main amd64 openbox
+pmstatus:libc6:amd64:50.0000:Unpacking libc6:amd64 (amd64)
+Setting up openbox ...
+pmstatus:openbox:100.0000:Installed openbox (amd64)
+APT
+printf 'last line'
+exit "${APT_STATUS:-0}"
+`,
+		"systemctl": "#!/bin/sh\nexit 3\n",
+		"flock":     "#!/bin/sh\nexit 0\n",
+		"dpkg":      "#!/bin/sh\necho amd64\n",
+		"curl":      "#!/bin/sh\nexit 0\n",
+		"gpg":       "#!/bin/sh\necho 'fpr:::::::::UNTRUSTEDKEY:'\n",
+	}
+	for name, body := range commands {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(status string) string {
+		cmd := exec.Command("bash", "-s")
+		cmd.Stdin = strings.NewReader(ClaudeDesktopInstallScript())
+		cmd.Env = append(os.Environ(), "HOME="+dir, "PATH="+dir+":"+os.Getenv("PATH"), "APT_STATUS="+status)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("installer finished without its packages: %s", out)
+		}
+		return string(out)
+	}
+	const want = `Need to get 205 MB of archives.
+CAGE_STEP dependencies-download 0
+CAGE_STEP dependencies-download 41
+Get:1 https://example.test stable/main amd64 openbox
+CAGE_STEP dependencies-install 50
+Setting up openbox ...
+CAGE_STEP dependencies-install 100
+last line
+CAGE_STEP source 0
+`
+	if out := run("0"); !strings.Contains(out, want) || !strings.Contains(out, "signing key did not match") {
+		t.Fatalf("progress lines: %s", out)
+	}
+	// The filter must not hide a failed installation.
+	if out := run("100"); !strings.Contains(out, "APT_FAILED exit=100 command=apt-get install ") || strings.Contains(out, "CAGE_STEP source") {
+		t.Fatalf("a failed installation continued: %s", out)
+	}
+}
+
 func TestClaudeDesktopScriptsParse(t *testing.T) {
 	skipGuestScriptOnWindows(t)
 	for name, script := range map[string]string{"install": ClaudeDesktopInstallScript(), "provision": ClaudeDesktopProvisionScript(), "session": claudeDesktopSession, "finish": desktopFinish, "start": claudeDesktopStart, "open": claudeDesktopOpen, "browser-open": guestOpen} {

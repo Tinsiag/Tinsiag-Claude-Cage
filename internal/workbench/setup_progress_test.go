@@ -38,6 +38,48 @@ func TestSetupProgressParsesComponentNamesBeforeLogRedaction(t *testing.T) {
 	}
 }
 
+func TestJobStepFromGuestOutput(t *testing.T) {
+	var m jobManager
+	var op sync.Mutex
+	_, err := m.submit(&op, "claude-desktop-install", 0, nil, nil, func() error {
+		e := m.execution()
+		if m.snapshot().Step != nil {
+			t.Error("a new job has a step")
+		}
+		for _, tc := range []struct {
+			output, name string
+			percent      int
+		}{
+			{"CAGE_STEP down", "", 0},
+			{"load 41\nGet:1 claude-desktop\n", "download", 41},
+			{"CAGE_STEP download 101\nCAGE_STEP download -1\nCAGE_STEP download\nCAGE_STEP download x\nSTEP install 5\n", "download", 41},
+			{"CAGE_STEP install 100\n", "install", 100},
+		} {
+			_, _ = e.Write([]byte(tc.output))
+			step := m.snapshot().Step
+			if tc.name == "" && step != nil || tc.name != "" && (step == nil || step.Name != tc.name || step.Percent != tc.percent) {
+				t.Errorf("after %q: %+v", tc.output, step)
+			}
+		}
+		e.step("window")
+		if step := m.snapshot().Step; step.Name != "window" || step.Percent != 0 {
+			t.Errorf("named step: %+v", step)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitJobIdle(t, &m)
+	job := m.snapshot()
+	if strings.Contains(job.Log, "download 41") || !strings.Contains(job.Log, "Get:1 claude-desktop") {
+		t.Fatalf("job log: %q", job.Log)
+	}
+	if data, err := json.Marshal(lockedJob(job)); err != nil || strings.Contains(string(data), "window") {
+		t.Fatalf("a locked workbench shows the step: %s %v", data, err)
+	}
+}
+
 func TestRemovedGuestInstallationProgressIsIgnored(t *testing.T) {
 	for _, line := range []string{
 		"CAGE_GUEST_STAGE windows-11 oobe", "CAGE_GUEST_STAGE macos restore", "CAGE_GUEST_STAGE debian-13 tools",

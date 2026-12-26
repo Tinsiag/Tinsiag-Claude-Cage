@@ -2,13 +2,12 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Download,
   Monitor,
-  RefreshCw,
 } from "lucide-react";
 import { BrowserUploads } from "./browser-uploads";
 import { ProjectDialog } from "./project-dialog";
 import { api, nativeAvailable } from "./api";
-import { localizeBackendMessage } from "./backend-message.mjs";
-import { adoptRunningJob, resolveTrackedJob } from "./claude-desktop-job.mjs";
+import { adoptRunningJob, progressJob, resolveTrackedJob } from "./claude-desktop-job.mjs";
+import { DesktopProgress } from "./claude-desktop-progress";
 import { SafetyMessage } from "./safety-message";
 import { RemoteView } from "./views";
 import { useWindowVisibility } from "./window-visibility";
@@ -31,6 +30,7 @@ export function ClaudeDesktop({
   autoStart = true,
   startAccount,
   onRunningChange,
+  onJob,
 }) {
   const tr = useTranslation();
   const [closedChooser, setClosedChooser] = useState("");
@@ -43,6 +43,7 @@ export function ClaudeDesktop({
   const [statusError, setStatusError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [jobID, setJobID] = useState("");
+  const [finishing, setFinishing] = useState(false);
   const opened = useRef(false);
   const seenJob = useRef(false);
   const statusRequest = useRef(null);
@@ -51,6 +52,7 @@ export function ClaudeDesktop({
   const ownJob = status.job?.kind?.startsWith("claude-desktop-");
   const updating = Boolean(status.job?.running && status.job?.kind === "claude-desktop-update");
   const busy = submitting || Boolean(status.job?.running) || Boolean(jobID);
+  const shownJob = progressJob({ job: status.job, jobID, submitting, finishing, forAccount: Boolean(startAccount) });
   const pollBlocked = isVMLifecycleJobRunning(status.job) || Boolean(status.job?.running && ownJob);
   const refresh = async (valid = () => true) => {
     const revision = statusRevision.current;
@@ -85,6 +87,7 @@ export function ClaudeDesktop({
     try {
       const job = await api(`/claude-desktop/${action}`, {});
       setJobID(job.id);
+      onJob?.(job);
     } catch (e) {
       seenJob.current = false;
       setError(e.message);
@@ -141,8 +144,12 @@ export function ClaudeDesktop({
     if (next.error) setError(next.error);
     setJobID(next.jobID);
     if (next.action === "start") run("start");
-    else if (next.action === "refresh") void refresh();
+    else if (next.action === "refresh") {
+      setFinishing(true);
+      void refresh().finally(() => setFinishing(false));
+    }
   }, [status.job, jobID]);
+  const showsDisplay = Boolean(!startAccount && desktop?.running && status.vm_running);
   return (
     <section className="claude-desktop-view" aria-label="Claude Desktop">
       {!nativeAvailable() && <BrowserUploads requests={defaultUploads} onStatus={onStatus} />}
@@ -170,17 +177,13 @@ export function ClaudeDesktop({
         </div>
       )}
       {!startAccount && desktop?.running && desktop.managed === false && !desktop.native_user_session && <div className="connection-banner" role="status">{tr("当前应用尚未接入 Cage 账户解锁。请先保存并关闭应用，再重新打开。")}</div>}
-      {busy && ownJob && (
-        <div className="desktop-progress" role="status">
-          <RefreshCw size={16} className="spin" />
-          {localizeBackendMessage(status.job.message, tr)}
-          <button className="text-button" onClick={onDetails}>
-            {tr("查看进度")}
-          </button>
+      {showsDisplay && busy && shownJob && (
+        <div className="desktop-progress">
+          <DesktopProgress job={shownJob} onDetails={onDetails} />
         </div>
       )}
       <div className="desktop-screen">
-        {!startAccount && desktop?.running && status.vm_running ? (
+        {showsDisplay ? (
           <RemoteView
             ref={remoteRef}
             desktop
@@ -207,7 +210,7 @@ export function ClaudeDesktop({
                 {tr("首次使用时从 Anthropic 官方源下载，不增加 Cage 默认安装包体积。")}
               </p>
             )}
-            <div className="desktop-actions">
+            {shownJob ? <DesktopProgress job={shownJob} onDetails={onDetails} /> : <div className="desktop-actions">
               {desktop && (
                 <button
                   className="primary"
@@ -240,7 +243,7 @@ export function ClaudeDesktop({
                   {tr("重新读取状态")}
                 </button>
               )}
-            </div>
+            </div>}
             {desktop?.installed && <p>{tr("Linux 版通过系统软件源更新。可在“设置 → 环境与恢复”中更新，或在 Cage 终端运行 sudo apt update && sudo apt install --only-upgrade claude-desktop。")}</p>}
             <p className="desktop-note">
               {tr("关闭应用后释放图形会话资源，登录状态保留在 Cage 环境中。需要额外虚拟机的 Cowork 功能暂未适配。")}

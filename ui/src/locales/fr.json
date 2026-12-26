@@ -4033,5 +4033,9 @@
   "临时文件，关闭浏览器前请另存为。": "Fichier temporaire. Utilisez « Enregistrer sous » avant de fermer le navigateur.",
   "请先关闭部分标签页。": "Fermez d’abord quelques onglets.",
   "无法打开本机浏览器资料，请检查原目录和访问权限。": "Impossible d’ouvrir le profil du navigateur local. Vérifiez le dossier d’origine et les droits d’accès.",
-  "内容过长，请分段输入。": "Le contenu est trop long. Saisissez-le en plusieurs parties."
+  "内容过长，请分段输入。": "Le contenu est trop long. Saisissez-le en plusieurs parties.",
+  "正在准备安装依赖…": "Préparation des paquets nécessaires…",
+  "正在验证安装源…": "Vérification de la source d’installation…",
+  "正在下载 {0}…": "Téléchargement de {0}…",
+  "正在安装 {0}…": "Installation de {0}…"
 }

@@ -4033,5 +4033,9 @@
   "临时文件，关闭浏览器前请另存为。": "Archivo temporal. Usa «Guardar como» antes de cerrar el navegador.",
   "请先关闭部分标签页。": "Cierra primero algunas pestañas.",
   "无法打开本机浏览器资料，请检查原目录和访问权限。": "No se pudo abrir el perfil del navegador local. Comprueba la carpeta original y los permisos de acceso.",
-  "内容过长，请分段输入。": "El contenido es demasiado largo. Introdúcelo por partes."
+  "内容过长，请分段输入。": "El contenido es demasiado largo. Introdúcelo por partes.",
+  "正在准备安装依赖…": "Preparando los paquetes necesarios…",
+  "正在验证安装源…": "Verificando la fuente de instalación…",
+  "正在下载 {0}…": "Descargando {0}…",
+  "正在安装 {0}…": "Instalando {0}…"
 }

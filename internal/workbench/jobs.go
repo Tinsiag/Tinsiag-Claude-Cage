@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -108,6 +109,10 @@ func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, targ
 		}
 	}, func(line string) bool {
 		if m.state.ID == execution.id {
+			if step := parseJobStep(line); step != nil {
+				m.state.Step = step
+				return true
+			}
 			if m.state.SetupProgress != nil {
 				if p := parseSetupProgress(line); p != nil {
 					previous := m.state.SetupProgress
@@ -420,6 +425,28 @@ func (e *jobExecution) message(message string) {
 		}
 		e.owner.state.Message = message
 	}
+}
+
+// step names the part of the operation that starts now.
+func (e *jobExecution) step(name string) {
+	e.owner.mu.Lock()
+	defer e.owner.mu.Unlock()
+	if e.id != "" && e.owner.state.ID == e.id && e.owner.state.Running {
+		e.owner.state.Step = &controlapi.JobStep{Name: name}
+	}
+}
+
+// parseJobStep reads the `CAGE_STEP name percent` line of a guest script.
+func parseJobStep(line string) *controlapi.JobStep {
+	fields := strings.Fields(line)
+	if len(fields) != 3 || fields[0] != "CAGE_STEP" || len(fields[1]) > 40 {
+		return nil
+	}
+	percent, err := strconv.Atoi(fields[2])
+	if err != nil || percent < 0 || percent > 100 {
+		return nil
+	}
+	return &controlapi.JobStep{Name: fields[1], Percent: percent}
 }
 
 func (e *jobExecution) settingsSaved() {

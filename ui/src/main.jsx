@@ -2662,6 +2662,7 @@ function App() {
               onStatus={notify}
               onFallback={(text, message) => setTransfer({ text, message })}
               onDetails={() => setDetails(true)}
+              onJob={followJob}
               renderDefault={(focused, hidden) => <ClaudeDesktop
                 uploads={hidden ? [] : desktopFiles.uploads}
                 onProjectOpened={async () => { await refreshSettings(); await refreshStatus.current?.(); }}
@@ -2672,6 +2673,7 @@ function App() {
                 refreshSignal={defaultDesktopSignal}
                 autoStart={!defaultDesktopStopped}
                 onRunningChange={handleDefaultDesktopRunning}
+                onJob={followJob}
               />}
             />}
             {status.environment_update_required && !busy && (

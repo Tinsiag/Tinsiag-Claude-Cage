@@ -20,6 +20,13 @@ type SetupProgress struct {
 	BytesPerSecond float64 `json:"bytes_per_second,omitempty"`
 }
 
+// JobStep is the current step of a job and how far that step has come. Percent
+// stays 0 for a step that cannot measure itself.
+type JobStep struct {
+	Name    string `json:"name"`
+	Percent int    `json:"percent"`
+}
+
 type Job struct {
 	ProxyImport        *ProxyImportResult `json:"proxy_import,omitempty"`
 	ProxyCheckPending  bool               `json:"proxy_check_pending,omitempty"`
@@ -27,6 +34,7 @@ type Job struct {
 	NetworkCheckFailed bool               `json:"network_check_failed,omitempty"`
 	SettingsSaved      bool               `json:"settings_saved,omitempty"`
 	SetupProgress      *SetupProgress     `json:"setup_progress,omitempty"`
+	Step               *JobStep           `json:"step,omitempty"`
 	ID                 string             `json:"id"`
 	Kind               string             `json:"kind"`
 	Target             string             `json:"target,omitempty"`

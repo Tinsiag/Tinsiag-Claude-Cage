@@ -335,6 +335,7 @@ func (s *Server) startClaudeDesktop() error {
 	s.desktopStatus.invalidate()
 	defer s.desktopStatus.invalidate()
 	s.setMessage("正在打开 Claude Desktop…")
+	s.jobs.execution().step("components")
 	key, err := s.account.desktopKey()
 	if err != nil {
 		return err
@@ -358,6 +359,7 @@ func (s *Server) startClaudeDesktop() error {
 	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", "/usr/local/libexec/claude-desktop-start")
 	cmd.Stdin = bytes.NewReader(key)
 	cmd.Stdout, cmd.Stderr = s.jobs.execution(), s.jobs.execution()
+	s.jobs.execution().step("window")
 	if err = cmd.Run(); err != nil {
 		return executionFailure("打开 Claude Desktop", errors.Join(ctx.Err(), err), s.jobs.snapshot().Log)
 	}

@@ -15,6 +15,7 @@ import RFB from "../.generated/novnc/core/rfb.js";
 import { api, native, nativeAvailable } from "./api";
 import { AccountIconNumber } from "./agent-icon";
 import { ClaudeDesktop } from "./claude-desktop";
+import { DesktopProgress } from "./claude-desktop-progress";
 import { BrowserUploads } from "./browser-uploads";
 import { ProjectDialog } from "./project-dialog";
 import { sendFiles } from "./file-transfer";
@@ -946,6 +947,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
     onStatus,
     onFallback,
     onDetails,
+    onJob,
     retainedDisplays = [],
     retainDefault = false,
     paused = false,
@@ -1014,14 +1016,8 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
   return (
     <div className="account-desktop-shell" hidden={background}>
       {desktopUpdating && !hasDefaultPane && (
-        <div className="desktop-progress" role="status">
-          <RefreshCw size={16} className="spin" />
-          {localizeBackendMessage(status.job.message, tr)}
-          {onDetails && (
-            <button className="text-button" onClick={onDetails}>
-              {tr("查看进度")}
-            </button>
-          )}
+        <div className="desktop-progress">
+          <DesktopProgress job={status.job} onDetails={onDetails} />
         </div>
       )}
       <div className="account-desktop-panes">
@@ -1110,7 +1106,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
           const hidden = background || retainedDisplays.includes(a);
           if (a.id === model.installID && !hidden) {
             return <ClaudeDesktop key={a.id} status={status} visible={visible} autoStart={false}
-              onDetails={onDetails} onStatus={onStatus} startAccount={() => model.act(a, "start")} />;
+              onDetails={onDetails} onStatus={onStatus} onJob={onJob} startAccount={() => model.act(a, "start")} />;
           }
           return <DesktopPane
             key={a.browser_profile ? accountDisplayKey(a) : a.id}
