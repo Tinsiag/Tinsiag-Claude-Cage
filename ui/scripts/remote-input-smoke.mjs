@@ -550,6 +550,22 @@ try {
     await clear();
   }
   assert.equal(await page.evaluate(() => probe.syncs), 1);
+  // Claude Desktop opens its menu after a lone Alt, also when the host's input
+  // language is switched with Shift and Alt. Alt with a letter still works.
+  await page.keyboard.press("Alt");
+  assert.deepEqual(await keys(), [], "a lone Alt must stay on the host");
+  await page.keyboard.down("Shift");
+  await page.keyboard.down("Alt");
+  await page.keyboard.up("Shift");
+  await page.keyboard.up("Alt");
+  assert.deepEqual(await keys(), [{ sym: 0xffe1, down: 1 }, { sym: 0xffe1, down: 0 }],
+    "Shift+Alt must not leave a lone Alt");
+  await clear();
+  await page.keyboard.press("Alt+KeyF");
+  assert.deepEqual(await keys(), [
+    { sym: 0xffe9, down: 1 }, { sym: 0x66, down: 1 }, { sym: 0x66, down: 0 }, { sym: 0xffe9, down: 0 },
+  ], "Alt with a letter reaches the guest whole");
+  await clear();
   // The layout picker can consume Space and the Windows key release without
   // blurring the page. The next key carries the actual modifier state (#1830).
   for (const side of ["MetaLeft", "MetaRight"]) {

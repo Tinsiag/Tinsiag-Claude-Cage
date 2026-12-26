@@ -129,6 +129,7 @@ function fixture(native = false, browserComposition = false, options = {}) {
     {
       mode: () => mode,
       claudeDesktop: options.claudeDesktop,
+      loneAlt: options.loneAlt,
       systemClipboard: () => systemClipboard,
       clipboardActive: options.clipboardActive,
       syncClipboard: options.syncClipboard,
@@ -1289,6 +1290,74 @@ test("outside Mac mode a lone Alt still reaches the guest as a full press", () =
     assert.deepEqual(f.keys, [[0xffe9, "AltLeft", true], [0xffe9, "AltLeft", false]]);
   } finally {
     f.controller.dispose();
+  }
+});
+
+test("a lone Alt never reaches Claude Desktop, whose menu it would open", () => {
+  const f = fixture(false, false, { claudeDesktop: true });
+  const transport = [];
+  f.doc.addEventListener("keydown", (event) => transport.push(event.key));
+  try {
+    f.setMode("native");
+    f.key("keydown", "Alt", "AltLeft", { altKey: true });
+    f.key("keydown", "Alt", "AltLeft", { altKey: true, repeat: true });
+    assert.equal(f.key("keyup", "Alt", "AltLeft").cancelBubble, true);
+    assert.deepEqual(f.keys, []);
+    f.key("keydown", "Alt", "AltLeft", { altKey: true });
+    f.key("keydown", "f", "KeyF", { altKey: true });
+    f.key("keyup", "f", "KeyF", { altKey: true });
+    f.key("keyup", "Alt", "AltLeft");
+    assert.deepEqual(f.keys, [[0xffe9, "AltLeft", true], [0xffe9, "AltLeft", false]]);
+    assert.deepEqual(transport, ["f"], "Alt with a letter still opens that menu");
+  } finally {
+    f.controller.dispose();
+  }
+  const plugin = fixture(false, false, { claudeDesktop: true, loneAlt: true });
+  try {
+    plugin.setMode("native");
+    plugin.key("keydown", "Alt", "AltLeft", { altKey: true });
+    plugin.key("keyup", "Alt", "AltLeft");
+    assert.deepEqual(plugin.keys, [[0xffe9, "AltLeft", true], [0xffe9, "AltLeft", false]]);
+  } finally {
+    plugin.controller.dispose();
+  }
+});
+
+test("switching the host input language with Alt and Shift is no lone Alt for any guest", () => {
+  for (const options of [{}, { claudeDesktop: true }]) {
+    const f = fixture(false, false, options);
+    try {
+      f.setMode("native");
+      // Shift first and released first: Alt would follow it on its own.
+      f.key("keydown", "Shift", "ShiftLeft", { shiftKey: true });
+      f.key("keydown", "Alt", "AltLeft", { altKey: true, shiftKey: true });
+      f.key("keyup", "Shift", "ShiftLeft", { altKey: true });
+      f.key("keyup", "Alt", "AltLeft");
+      assert.deepEqual(f.keys.splice(0), [[0xffe1, "ShiftLeft", true], [0xffe1, "ShiftLeft", false]]);
+
+      // The input method keeps the Shift, so the guest sees neither key.
+      f.key("keydown", "Alt", "AltLeft", { altKey: true });
+      f.key("keydown", "Process", "ShiftLeft", { altKey: true, shiftKey: true, keyCode: 229 });
+      f.key("keyup", "Shift", "ShiftLeft", { altKey: true });
+      f.key("keyup", "Alt", "AltLeft");
+      assert.deepEqual(f.keys, []);
+      f.key("keydown", "Alt", "AltLeft", { altKey: true });
+      f.key("keydown", "Process", "ShiftLeft", { altKey: true, shiftKey: true, keyCode: 229 });
+      f.key("keyup", "Shift", "ShiftLeft", { altKey: true });
+      f.key("keydown", "f", "KeyF", { altKey: true });
+      f.key("keyup", "Alt", "AltLeft");
+      assert.deepEqual(f.keys.splice(0), [[0xffe9, "AltLeft", true], [0xffe9, "AltLeft", false]],
+        "a key pressed while Alt is still held gets it back");
+
+      // Focus returns while Alt is still down.
+      f.key("keydown", "Alt", "AltLeft", { altKey: true });
+      f.win.dispatchEvent(new Event("blur"));
+      f.key("keydown", "Alt", "AltLeft", { altKey: true, repeat: true });
+      f.key("keyup", "Alt", "AltLeft");
+      assert.deepEqual(f.keys, []);
+    } finally {
+      f.controller.dispose();
+    }
   }
 });
 

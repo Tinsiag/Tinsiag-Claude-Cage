@@ -15,7 +15,7 @@ import {
 export function installRemoteInput(
   transport,
   container,
-  { mode, claudeDesktop = false, systemClipboard = () => true, clipboardActive = () => window.cageSharedClipboardActive,
+  { mode, claudeDesktop = false, loneAlt = !claudeDesktop, systemClipboard = () => true, clipboardActive = () => window.cageSharedClipboardActive,
     syncClipboard = () => window.cageSyncClipboard(), onStatus, onFallback, isActive,
     insertText, insertComposition, caretRect, surface, inputLabel = "Cage 网页输入", tabId: getTargetId = () => "", pasteContent, preparePaste, setCopyContext, copyText },
 ) {
@@ -680,7 +680,9 @@ export function installRemoteInput(
   });
   // Electron opens its menu bar after a lone Alt press and release. Alt+Tab
   // would produce exactly that once blur releases held keys, so outside Mac
-  // mode Alt waits for the next key, click or its own release.
+  // mode Alt waits for the next key, click or its own release. Claude Desktop
+  // pops its whole menu over the page, which has a button of its own, so a
+  // lone Alt never goes there (loneAlt).
   const sendPendingAlt = () => {
     if (!pendingAlt) return;
     const [sym, code] = pendingAlt;
@@ -757,12 +759,16 @@ export function installRemoteInput(
       if (event.key === "Alt" && mode() !== "mac") {
         const code = getKeycode(event);
         physical.add(code);
-        if (!remote.has(code)) pendingAlt = [getKeysym(event), code];
+        // Shift+Alt switches the host's input language, and a repeat without
+        // its first press comes from before a focus change: not a lone Alt.
+        if (!remote.has(code) && !(event.repeat && pendingAlt?.[1] === code)) {
+          pendingAlt = [getKeysym(event), code,
+            loneAlt && !event.repeat && !event.shiftKey && !event.ctrlKey && !event.metaKey];
+        }
         event.preventDefault();
         event.stopImmediatePropagation();
         return;
       }
-      sendPendingAlt();
       if (
         composing ||
         event.isComposing ||
@@ -771,9 +777,16 @@ export function installRemoteInput(
       ) {
         // Leave composition keys to the host IME. The guest receives the
         // composition text through the authenticated browser IME endpoint.
+        // An Alt sent without the key it was held for would be a lone Alt
+        // there; keep it back until a key or click that does reach the guest.
+        if (pendingAlt) {
+          suspendedOption.set(pendingAlt[1], pendingAlt[0]);
+          pendingAlt = null;
+        }
         event.stopImmediatePropagation();
         return;
       }
+      sendPendingAlt();
       // Shift is sent directly, outside noVNC. A native input handoff can
       // consume its release while the next key still reports the real state.
       if (event.key !== "Shift" && event.shiftKey === false) {
@@ -925,9 +938,9 @@ export function installRemoteInput(
       physical.delete(code);
       suspendedOption.delete(code);
       if (pendingAlt?.[1] === code) {
-        const [sym] = pendingAlt;
+        const [sym, , lone] = pendingAlt;
         pendingAlt = null;
-        if (focused() && !event.cageInterrupted) {
+        if (lone && focused() && !event.cageInterrupted) {
           transport.sendKey(sym, code, true);
           transport.sendKey(sym, code, false);
         }

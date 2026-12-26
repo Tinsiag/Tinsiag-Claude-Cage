@@ -209,6 +209,7 @@ export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refre
             <DesktopPane
               account={{ id: state.id, label: app.title }}
               claudeDesktop
+              loneAlt
               path={path}
               heading={app.title}
               showHeader={false}

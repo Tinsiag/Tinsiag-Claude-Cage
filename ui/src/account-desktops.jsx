@@ -492,6 +492,7 @@ export function DesktopList({ model, disabled, showDisabled = disabled, selected
 export function DesktopPane({
   account, isBrowser,
   claudeDesktop = false,
+  loneAlt = !claudeDesktop,
   path: instancePath = entry(account.id),
   heading,
   showHeader = true,
@@ -723,6 +724,7 @@ export function DesktopPane({
             container,
             {
               claudeDesktop,
+              loneAlt,
               systemClipboard: () => current.current.systemClipboard,
               clipboardActive: () => clipboardReady.current,
               syncClipboard: async () => {
@@ -813,7 +815,7 @@ export function DesktopPane({
       rfb.current?.disconnect();
       rfb.current = null;
     };
-  }, [account.id, account.generation, account.browser_profile, account.browser_only, streamWanted, attempt, instancePath, claudeDesktop]);
+  }, [account.id, account.generation, account.browser_profile, account.browser_only, streamWanted, attempt, instancePath, claudeDesktop, loneAlt]);
   return (
     <section
       className={`account-desktop-pane ${collapsed ? "desktop-toolbar-collapsed" : ""}`.trim()}
