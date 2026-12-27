@@ -11,7 +11,8 @@
 .step > button:active:not(:disabled) { opacity: .65; }
 .step button > svg { flex: none; opacity: .6; }
 .step-text { display: flex; flex: 1; align-items: baseline; gap: 7px; min-width: 0; }
-.step-text > span { flex: none; }
+.step-text > span { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-text > span:only-child { flex: 0 1 auto; min-width: 0; }
 .step-text em { margin-inline-start: 5px; }
 .step-text strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-weight: 500; }
 .step.failed > svg { color: var(--error); }
@@ -77,4 +78,5 @@
 .session-options > .action { width: 100%; min-height: 46px; justify-content: center; }
 .session-options > .action:disabled { opacity: .45; }
 .attach-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.attach-choices.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .attach-choices button { display: grid; place-items: center; align-content: center; gap: 8px; min-height: 96px; border: 1px solid var(--line); border-radius: 16px; background: var(--soft); color: var(--ink); font-size: 15px; }

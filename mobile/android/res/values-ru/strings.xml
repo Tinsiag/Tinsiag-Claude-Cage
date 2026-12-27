@@ -125,6 +125,7 @@
     <string name="update_package_mismatch">Приложение или версия в пакете не совпадает с ожидаемыми.</string>
     <string name="update_signature_mismatch">Подпись пакета не совпадает с подписью установленного приложения.</string>
     <string name="pick_image">Выбрать изображение</string>
+    <string name="pick_file">Выбрать файл</string>
     <string name="task_notifications">Уведомления о задачах</string>
     <string name="task_notifications_row">Уведомления о задачах   ·   %1$s</string>
     <string name="state_on">Вкл.</string>

@@ -757,7 +757,7 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 			s.terminals.remove(session.id)
 			return nil, err
 		}
-		s.prepareCLIConnection(session, conversation.ID)
+		s.prepareCLIConnection(session, conversation.ID, false)
 		s.monitorClaudeAccount(session)
 		s.notifications.wake()
 	}

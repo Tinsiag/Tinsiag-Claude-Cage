@@ -19,13 +19,13 @@ try {
     [one]: {title: "周末计划", turns: [turn(one + ".5", "第三个问题", long(3)), turn(one + ".7", "第四个问题", long(4))], older: [turn(one + ".1", "第一个问题", long(1)), turn(one + ".3", "第二个问题", long(2))]},
     [two]: {title: "很长很长很长很长很长很长很长很长很长很长很长很长的标题", turns: [turn(two + ".1", "另一段", [{type: "thinking", text: "想了一下"}, {type: "text", text: "| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |"}])], older: []},
   };
-  const host = {features: ["live", "chat"], problem: null, open: one, busy: false, draft: false, choice: false, page: "chat", seq: 1};
+  const host = {listed: true, features: ["live", "chat"], problem: null, open: one, busy: false, draft: false, choice: false, page: "chat", seq: 1};
   const commands = [], waiting = new Set();
   const list = () => Object.entries(chats).map(([id, chat]) => ({id, title: chat.title}));
   const snapshot = () => {
     const chat = chats[host.open], shown = host.page === "chat" ? chat.turns : [];
     return {page: host.page, chat: host.page === "chat" ? host.open : "", title: host.page === "chat" ? chat.title : "", busy: host.busy, can_send: host.page !== "other", draft: host.draft, choice: host.choice,
-      model: "Opus", earlier: host.page === "chat" && chat.older.length > 0, live: {epoch, seq: host.seq}, order: shown.map(t => t.id), turns: shown, chats: list()};
+      model: "Opus", earlier: host.page === "chat" && chat.older.length > 0, live: {epoch, seq: host.seq}, order: shown.map(t => t.id), turns: shown, chats: host.listed ? list() : []};
   };
   const changed = () => { host.seq++; for (const wake of waiting) wake(); waiting.clear(); };
   await page.route("**/api/**", async route => {
@@ -40,12 +40,14 @@ try {
     }
     const command = req.postDataJSON();
     commands.push(command);
+    if (command.op === "attach") return route.fulfill({json: {start: {upload_id: "u", chunk_size: 45056}, chunk: {received: 4}, finish: {ok: true, path: "/stored/a.txt"}}[command.upload.op]});
     if (host.refuse) return route.fulfill({status: 409, contentType: "text/plain; charset=utf-8", body: host.refuse});
     if (command.op === "open") Object.assign(host, {open: command.chat, page: "chat"});
     if (command.op === "new") host.page = "new";
+    if (command.op === "list") Object.assign(host, {page: "new", listed: true});
     if (command.op === "earlier") { const chat = chats[host.open]; chat.turns = [...chat.older, ...chat.turns]; chat.older = []; }
     if (command.op === "stop") { host.busy = false; chats[host.open].turns.at(-1).status = "completed"; }
-    if (command.op === "send") { host.busy = true; chats[host.open].turns.push(turn(host.open + ".9", command.text, [], "running")); }
+    if (command.op === "send") { host.busy = true; chats[host.open].turns.push(turn(host.open + "." + (9 + commands.length), command.text || "", [], "running")); }
     changed();
     return route.fulfill({json: {ok: true}});
   });
@@ -97,6 +99,24 @@ try {
   await page.getByRole("button", {name: "停止回复"}).click();
   await send.waitFor();
 
+  // Files go up first; while Claude answers, a message can take its place.
+  host.features = ["live", "chat", "files", "now"];
+  await page.reload();
+  await page.getByText("你好！").waitFor();
+  await page.locator('input[data-kind="file"]').setInputFiles([{name: "计划.txt", mimeType: "text/plain", buffer: Buffer.from("text")}]);
+  await page.locator(".file-tile").getByText("计划.txt").waitFor();
+  await send.click();
+  await page.locator(".photo-tray").waitFor({state: "detached"});
+  const pieces = commands.filter(c => c.op === "attach").map(c => c.upload);
+  assert.deepEqual(pieces.map(piece => [piece.op, piece.name, piece.data]), [["start", "计划.txt", undefined], ["chunk", undefined, "dGV4dA=="], ["finish", undefined, undefined]]);
+  assert.deepEqual([commands.at(-1).op, commands.at(-1).text, commands.at(-1).attached, commands.at(-1).now], ["send", undefined, ["/stored/a.txt"], undefined]);
+  await field.fill("换个说法");
+  await page.getByRole("button", {name: "停止回复并立即发送"}).click();
+  await page.waitForFunction(() => !document.querySelector("textarea").value);
+  assert.deepEqual([commands.at(-1).text, commands.at(-1).now], ["换个说法", true]);
+  await page.getByRole("button", {name: "停止回复", exact: true}).click();
+  await send.waitFor();
+
   // What only the computer can settle blocks sending.
   await field.fill("稍后再发");
   Object.assign(host, {draft: true}); changed();
@@ -126,6 +146,17 @@ try {
   await page.getByText("开始新聊天").waitFor();
   assert.equal(await heading.innerText(), "新聊天");
 
+  // With another page on the computer the list is read on request.
+  Object.assign(host, {page: "other", listed: false}); changed();
+  await drawer();
+  await page.getByText("电脑正在显示其他页面").waitFor();
+  assert.notEqual(commands.at(-1).op, "list", "the window must not switch by itself");
+  await page.getByRole("button", {name: "刷新聊天列表"}).click();
+  await page.locator(".chat-link").nth(1).waitFor();
+  assert.equal(commands.at(-1).op, "list");
+  await page.locator(".workspace-drawer").getByRole("button", {name: "新聊天", exact: true}).click();
+  await page.locator(".workspace-drawer[open]").waitFor({state: "detached"});
+
   // A closed or outdated Claude Desktop says what to do.
   host.problem = [412, "电脑上的 Claude Desktop 没有打开。"]; changed();
   await box.getByText("Claude Desktop 没有打开").waitFor();
@@ -133,7 +164,8 @@ try {
   await box.getByText("正在打开电脑上的 Claude Desktop…").waitFor();
   assert.equal(commands.at(-1).op, "start");
   host.problem = [409, "请先在电脑的 Cage 中更新环境组件。"];
-  await box.getByText("请先在电脑的 Cage 中更新环境组件。").waitFor();
+  // A closed window is looked at again after five seconds.
+  await box.getByText("请先在电脑的 Cage 中更新环境组件。").waitFor({timeout: 12000});
   host.problem = null;
   await box.getByRole("button", {name: "重新读取"}).click();
   await box.getByText("开始新聊天").waitFor();
@@ -145,7 +177,7 @@ try {
   await drawer();
   assert.equal(await bar.getByRole("button", {name: "聊天"}).count(), 0);
   assert.deepEqual(errors, []);
-  console.log("Verified chat list, earlier messages, refused and delivered messages, stop, blocks, picture round trip, switching, closed Desktop and an older computer");
+  console.log("Verified chat list, earlier messages, refused and delivered messages, files, stop and send, stop, blocks, picture round trip, switching, closed Desktop and an older computer");
 } finally {
   await browser.close();
 }

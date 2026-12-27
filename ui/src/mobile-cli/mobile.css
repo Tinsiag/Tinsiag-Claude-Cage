@@ -96,7 +96,7 @@ h2 { font-size: 17px; line-height: 1.45; font-weight: 620; }
 .status-light.warn { background: #d49b38; opacity: 1; }
 .status-light.bad { background: var(--error); opacity: 1; }
 .note { line-height: 1.65; overflow-wrap: anywhere; }
-.notice { padding: 12px 16px; background: var(--soft); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.notice { padding: 12px 16px; background: var(--soft); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; }
 .notice .action { margin-top: 8px; }
 .mobile-app > .notice, .workspace-pane > .notice { flex: none; max-height: 27vh; overflow-y: auto; }
 .center-message { flex-direction: column; justify-content: center; align-items: center; text-align: center; gap: 12px; padding: 48px 16px; }
@@ -142,6 +142,9 @@ h2 { font-size: 17px; line-height: 1.45; font-weight: 620; }
 .send-choice { display: flex; gap: 6px; margin: 0 4px 8px; }
 .send-choice button { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 13px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); font-size: 14px; }
 .send-choice button[aria-pressed="true"] { border-color: transparent; background: var(--selected); color: var(--ink); }
+.send-choice button.send-now { margin-inline-start: auto; border-color: transparent; background: var(--ink); color: var(--button-ink); }
+.send-choice button:disabled { opacity: .45; }
+@media (max-width: 359px) { .send-choice button { padding: 0 9px; font-size: 13px; } }
 .chat-heading { display: grid; flex: 1; min-width: 0; gap: 1px; }
 .chat-status { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: 12.5px; line-height: 1.35; }
 .chat-status i { width: 7px; height: 7px; flex: none; border-radius: 50%; background: currentColor; opacity: .6; }
@@ -160,7 +163,11 @@ h2 { font-size: 17px; line-height: 1.45; font-weight: 620; }
 .thinking-line i:nth-child(2) { animation-delay: .2s; } .thinking-line i:nth-child(3) { animation-delay: .4s; }
 .thinking-line span { margin-inline-start: 6px; }
 .steered { margin-block: 14px; }
-.steered > small { display: block; margin: 0 4px 4px; color: var(--muted); font-size: 12px; text-align: end; }
+.steered > small { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 0 4px 4px; color: var(--muted); font-size: 12px; }
+.message-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
+.message-files li { display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 11px; border: 1px solid var(--line); border-radius: 11px; background: var(--paper); font-size: 13px; }
+.message-files svg { flex: none; color: var(--muted); }
+.message-files span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-note { padding-bottom: 14px; text-align: center; }
 .session-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px 18px; margin: 0; font-size: 15px; }
 .session-facts dt { color: var(--muted); } .session-facts dd { margin: 0; overflow-wrap: anywhere; text-align: end; }
@@ -173,16 +180,20 @@ h2 { font-size: 17px; line-height: 1.45; font-weight: 620; }
 .composer-action.plain:disabled { opacity: .4; }
 .photo-tray { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 2px 4px 4px; overflow-x: auto; list-style: none; }
 .photo-tray li { position: relative; flex: none; }
+.photo-tray .file-tile { display: grid; align-content: center; justify-items: start; gap: 1px; width: 128px; height: 64px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); }
+.photo-tray .file-tile svg { color: var(--muted); }
+.photo-tray .file-tile strong { width: 100%; overflow: hidden; font-size: 12.5px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.photo-tray .file-tile small { color: var(--muted); font-size: 11px; }
 .photo-tray img { display: block; width: 64px; height: 64px; border: 1px solid var(--line); border-radius: 12px; object-fit: cover; }
 .photo-tray li > button { position: absolute; top: -2px; inset-inline-end: -2px; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 2px solid var(--paper); border-radius: 50%; background: var(--ink); color: var(--button-ink); }
-.photo-tray .photo-progress { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; }
+.photo-tray .photo-progress { position: sticky; inset-inline-start: 0; z-index: 1; display: flex; align-items: center; gap: 7px; padding: 8px 10px 8px 4px; background: var(--paper); color: var(--muted); font-size: 13px; }
 .photo-tray .photo-progress > button { position: static; width: auto; height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--ink); font-size: 13px; }
 .photo-note { display: flex; align-items: center; justify-content: flex-end; gap: 5px; margin-top: 4px; font-size: 12.5px; }
 .composer-action.secondary { background: var(--soft); color: var(--ink); }
 .message.user.queued .message-body { border: 1px dashed var(--line); background: transparent; opacity: .88; }
 .queued-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 12px; color: var(--muted); }
 .queued-actions { display: flex; align-items: center; gap: 6px; }
-.queued-resume { padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--ink); font-size: 12px; line-height: 1.4; }
+.queued-resume { display: inline-flex; align-items: center; gap: 4px; min-height: 30px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--ink); font-size: 12px; line-height: 1.4; }
 .queued-cancel { display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: var(--soft); color: var(--muted); }
 .compose > .note { margin-bottom: 8px; }
 .compose .notice { margin: 0 0 8px; border-radius: 7px; max-height: 18vh; overflow-y: auto; }

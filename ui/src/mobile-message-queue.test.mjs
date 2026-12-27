@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   activeTurnIdForQueue,
   canDrainQueue,
+  inDesktop,
   canEditDraft,
   canSendImmediately,
   dequeueMessage,
@@ -333,4 +334,39 @@ test("reconcileQueueWithSnapshot resumes cleanly after completed turn and tracks
     pendingRequestId: null,
   });
   assert.deepEqual(discoveredRunningAfterConflict, { paused: false, waitingTurnId: "t2" });
+});
+
+test("a session of Claude Desktop takes messages through its window", () => {
+  assert.equal(inDesktop({ claude_desktop: true, can_send: false }), true);
+  assert.equal(inDesktop({ origin: "desktop", running: false, can_send: false }), true);
+  assert.equal(inDesktop({ origin: "desktop", running: true, can_send: false }), false, "a terminal runs it now");
+  assert.equal(inDesktop({ origin: "desktop", running: true, can_send: true }), false);
+  assert.equal(inDesktop({ origin: "", can_send: false }), false);
+  assert.equal(inDesktop(null), false);
+  const state = { visible: true, ready: true, session: { can_send: false }, running: false, busy: false, confirming: false, uncertain: false, readProgress: "", readError: "", waitingSync: false, queueLength: 1, queuePaused: false };
+  assert.equal(canDrainQueue(state), false);
+  assert.equal(canDrainQueue({ ...state, desktop: true }), true);
+  assert.equal(canDrainQueue({ ...state, desktop: true, running: true }), false);
+});
+
+test("a message Claude Desktop refused stays first, gets a new number and waits for the user", () => {
+  const item = { request_id: "old", text: "hello", desktop: true, note: true, now: true }, other = { request_id: "next", text: "later" };
+  const refused = reconcileDispatchError({ error: { status: 422, message: "有未发送的内容" }, item, draft: "typing", queue: [other], id: () => "new" });
+  assert.deepEqual(refused.queue, [{ request_id: "new", text: "hello" }, other]);
+  assert.deepEqual([refused.paused, refused.waitingSync, refused.uncertain, refused.keepPending, refused.refused, refused.actionError, refused.draft], [true, false, false, false, true, "有未发送的内容", "typing"]);
+  // The session left Desktop meanwhile: read it again and go on.
+  const gone = reconcileDispatchError({ error: { status: 409, message: "x" }, item, draft: "", queue: [], id: () => "new" });
+  assert.deepEqual([gone.queue[0].request_id, gone.paused, gone.waitingSync, gone.refused, gone.actionError], ["new", false, true, false, ""]);
+  const again = reconcileDispatchError({ error: { status: 409, message: "x" }, item, draft: "", queue: [], desktopLost: true, id: () => "new" });
+  assert.deepEqual([again.paused, again.waitingSync, again.refused, again.actionError], [true, false, true, "x"]);
+  // Without an answer it may have gone out: the same number asks once more.
+  const lost = reconcileDispatchError({ error: { status: 503 }, item, draft: "", queue: [] });
+  assert.deepEqual([lost.keepPending, lost.uncertain, lost.queue], [true, true, []]);
+});
+
+test("a turn interrupted by a message sent at once does not hold up the queue", () => {
+  const prevTurn = { id: "a", status: "running" }, snapshot = { turns: [{ id: "a", status: "stopped" }] };
+  assert.equal(reconcileQueueWithSnapshot({ prevTurn, snapshot, queueLength: 1, paused: false, waitingTurnId: "a" }).paused, true);
+  assert.equal(reconcileQueueWithSnapshot({ prevTurn, snapshot, queueLength: 1, paused: false, waitingTurnId: "a", hurried: "a" }).paused, false);
+  assert.equal(reconcileQueueWithSnapshot({ prevTurn, snapshot, queueLength: 1, paused: false, waitingTurnId: null, hurried: "a" }).paused, false);
 });

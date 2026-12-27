@@ -14,7 +14,7 @@ import (
 // Use a PDF object parser, never regex over compressed/encrypted page streams.
 // Signed/encrypted PDFs use the explicit-original path: any rewrite can change
 // signature validity or access semantics. Catalog /Lang and font CMaps stay.
-func sanitizePDF(src io.ReadSeeker, dst io.Writer) (changed bool, err error) {
+func sanitizePDF(src io.ReadSeeker, dst io.Writer, strict bool) (changed bool, err error) {
 	defer func() {
 		if recover() != nil {
 			changed = false
@@ -59,14 +59,21 @@ func sanitizePDF(src io.ReadSeeker, dst io.Writer) (changed bool, err error) {
 		if er != nil {
 			return false, ErrUnsupported
 		}
+		if strict {
+			modified, er := cleanPDFObject(e, o)
+			if er != nil {
+				return false, er
+			}
+			changed = changed || modified
+		}
 		switch v := o.(type) {
 		case types.Dict:
 			if v.NameEntry("Type") != nil && *v.NameEntry("Type") == "Sig" || v["ByteRange"] != nil {
 				return false, ErrUnsupported
 			}
 		case types.StreamDict:
-			if v.Type() == nil || *v.Type() != "Metadata" {
-				continue
+			if strict || v.Type() == nil || *v.Type() != "Metadata" {
+				continue // Without a reference to it, metadata is not written.
 			}
 			if er := ctx.DecodeStream(&v); er != nil {
 				return false, ErrUnsupported
@@ -85,7 +92,20 @@ func sanitizePDF(src io.ReadSeeker, dst io.Writer) (changed bool, err error) {
 			}
 		}
 	}
-	if ctx.Info != nil {
+	if strict {
+		if ctx.Info != nil {
+			d, er := ctx.DereferenceDict(*ctx.Info)
+			if er != nil {
+				return false, ErrUnsupported
+			}
+			changed = changed || len(d) > 0
+		}
+		if changed {
+			if ctx.Info, err = ctx.IndRefForNewObject(types.NewDict()); err != nil {
+				return false, err
+			}
+		}
+	} else if ctx.Info != nil {
 		d, er := ctx.DereferenceDict(*ctx.Info)
 		if er != nil {
 			return false, ErrUnsupported

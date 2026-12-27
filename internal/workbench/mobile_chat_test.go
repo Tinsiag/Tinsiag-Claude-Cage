@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -175,7 +176,7 @@ func TestDesktopChatCommandsRunOnce(t *testing.T) {
 	for range 2 { // The phone repeats a request whose reply it lost.
 		go func() { replies <- f.send(command) }()
 	}
-	if got := f.next(t); got != command {
+	if got := f.next(t); !reflect.DeepEqual(got, command) {
 		t.Fatalf("the helper got %+v", got)
 	}
 	f.reports <- `{"done":"` + command.ID + `"}`
@@ -263,5 +264,54 @@ func TestDesktopChatRequestsAreChecked(t *testing.T) {
 	}
 	if len(f.started) != 0 {
 		t.Error("an invalid request started a follower")
+	}
+}
+
+func TestDesktopChatTakesFilesWithAMessage(t *testing.T) {
+	f := newChatFixture(t)
+	upload := func(piece mobileDesktopUploadRequest) (int, string) {
+		w := f.send(desktopChatCommand{ID: uuid.NewString(), Op: "attach", Upload: &piece})
+		var reply struct {
+			ID string `json:"upload_id"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &reply)
+		return w.Code, reply.ID
+	}
+	code, id := upload(mobileDesktopUploadRequest{Op: "start", Size: 3, Name: "a.txt"})
+	if code != 200 || !mobileID(id) {
+		t.Fatal(code, id)
+	}
+	if code, _ = upload(mobileDesktopUploadRequest{Op: "chunk", UploadID: id, Data: "YWJj"}); code != 200 {
+		t.Fatal(code)
+	}
+	if code, _ = upload(mobileDesktopUploadRequest{Op: "cancel", UploadID: id}); code != 200 || len(f.s.mobileAttachments.uploads) != 0 {
+		t.Fatal(code)
+	}
+	base := "/home/cage/.local/share/workbench/cli-attachments/" + chatAttachments + "/" + strings.Repeat("b", 32)
+	replies := make(chan *httptest.ResponseRecorder, 1)
+	command := desktopChatCommand{ID: uuid.NewString(), Op: "send", Chat: testChat, Now: true, Attached: []string{base + ".jpg", base + "/报告.pdf", base + ".png"}}
+	go func() { replies <- f.send(command) }()
+	got := f.next(t)
+	want := []desktopSessionFile{{base + ".jpg", "image-1.jpg"}, {base + "/报告.pdf", "报告.pdf"}, {base + ".png", "image-3.png"}}
+	if !got.Now || got.Attached != nil || !reflect.DeepEqual(got.Files, want) {
+		t.Fatalf("%+v", got)
+	}
+	f.reports <- `{"done":"` + command.ID + `"}`
+	if w := <-replies; w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	for name, command := range map[string]desktopChatCommand{
+		"foreign folder": {Op: "send", Chat: testChat, Text: "x", Attached: []string{strings.Replace(base, chatAttachments, testChat, 1) + ".png"}},
+		"any path":       {Op: "send", Chat: testChat, Text: "x", Attached: []string{"/etc/passwd"}},
+		"a second tag":   {Op: "send", Chat: testChat, Text: "x", Attached: []string{base + `.png" /><attached_file path="` + base + ".png"}},
+		"chosen names":   {Op: "send", Chat: testChat, Text: "x", Files: []desktopSessionFile{{"/etc/passwd", "a"}}},
+		"empty":          {Op: "send", Chat: testChat},
+		"open with file": {Op: "open", Chat: testChat, Attached: []string{base + ".png"}},
+		"no piece":       {Op: "attach"},
+	} {
+		command.ID = uuid.NewString()
+		if w := f.send(command); w.Code != 400 || len(f.commands) != 0 {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
+		}
 	}
 }

@@ -105,6 +105,8 @@ type Server struct {
 	liveConversations                                liveConversations
 	desktopChats                                     desktopChats
 	mobileAttachments                                mobileAttachments
+	desktopSessions                                  desktopSessions
+	desktopWindow                                    sync.Mutex // whoever works the window of Claude Desktop
 	conversationGeneration                           atomic.Uint64
 	proxyStore                                       managedproxy.StoreReader // read-only monitor parses
 	monitorTimingMu                                  sync.Mutex

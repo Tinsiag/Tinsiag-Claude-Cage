@@ -1,13 +1,16 @@
 import { mobileText } from "./language.mjs";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowUp, ChevronsUp, LoaderCircle, MessageCircle, Monitor, Plus, RefreshCw, Square } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronsUp, LoaderCircle, MessageCircle, Monitor, Plus, RefreshCw, Square, Zap } from "lucide-react";
 import { chatRequest, accessDenied } from "./transport.mjs";
 import { sessionFailureMessage } from "./session-recovery.mjs";
 import { chatProblem, chatQuery, chatTextLimit, mergeChat, pendingShown, runChatCommand } from "./desktop-chat-state.mjs";
 import { OutgoingMessage, Turn } from "./turn.jsx";
 import { TranscriptContext } from "./transcript";
 import { useTranscriptScroll } from "./transcript-scroll.mjs";
+import { withAttachments } from "./attachments.mjs";
+import { AttachmentButton, AttachmentTray, useAttachments } from "./attachment-bar.jsx";
+import { uploadToChat } from "./session-photos.mjs";
 
 const draftKey = "desktop-chat";
 
@@ -72,7 +75,7 @@ export function useDesktopChat({ enabled, refresh, onDenied }) {
     if (op === "open" && shown?.page === "chat" && shown.chat === values.chat || op === "new" && shown?.page === "new") return true;
     return run(op, values);
   }, [run]);
-  return { state, problem, working, failure, setFailure, retry, run, show };
+  return { state, problem, working, failure, setFailure, retry, run, show, onDenied };
 }
 
 function Unavailable({ chat, ready, onPicture }) {
@@ -107,16 +110,19 @@ export function DesktopChats({ chat, ready, onShow, onPicture }) {
       disabled={Boolean(working)} onClick={() => run("list")}>{working?.op === "list" ? <LoaderCircle size={17} className="spin" /> : <RefreshCw size={17} />}</button></div>
     {chats?.length ? <ul className="home-sessions">{chats.map(entry => <li key={entry.id}><button type="button" className="chat-link" aria-current={state.page === "chat" && state.chat === entry.id ? "page" : undefined}
       onClick={() => onShow("open", { chat: entry.id })}>{entry.title || mobileText("未命名的聊天")}</button></li>)}</ul>
-      : <p className="nav-note" role="status">{working?.op === "list" ? mobileText("正在读取聊天…") : mobileText("没有读到最近的聊天。")}</p>}
+      : <p className="nav-note" role="status">{working?.op === "list" ? mobileText("正在读取聊天…") : state.page === "other" ? mobileText("电脑正在显示其他页面。点上面的刷新读取聊天，电脑窗口会切到聊天。") : mobileText("没有读到最近的聊天。")}</p>}
     <p className="nav-note">{mobileText("和电脑上的 Claude Desktop 是同一个窗口：在这里切换，电脑也会跟着切换。")}</p>
   </section>;
 }
 
-export function DesktopChat({ chat, drafts, ready, headerSlot, onOpenWeb, onPicture }) {
+export function DesktopChat({ chat, drafts, ready, features = [], sheet, onSheet, headerSlot, onOpenWeb, onPicture }) {
   const { state, problem, working, failure, setFailure, run } = chat;
   const [draft, setDraft] = useState(() => drafts.get(draftKey)?.text || "");
   const [pending, setPending] = useState(null);
-  const input = useRef(null), alive = useRef(true), first = useRef({ id: "", height: 0 });
+  const input = useRef(null), alive = useRef(true), first = useRef({ id: "", height: 0 }), denied = useRef(chat.onDenied);
+  denied.current = chat.onDenied;
+  const canAttach = features.includes("files"), canHurry = features.includes("now");
+  const attachments = useAttachments({ files: true, upload: uploadToChat });
   const context = useMemo(() => ({ sessionID: "", openWeb: onOpenWeb }), [onOpenWeb]);
   const turns = state?.turns || [], last = turns.at(-1);
   const showPending = pendingShown(pending, last);
@@ -143,15 +149,26 @@ export function DesktopChat({ chat, drafts, ready, headerSlot, onOpenWeb, onPict
   const busy = Boolean(state?.busy), here = state && state.page !== "other";
   const blocked = !here ? "" : state.draft && working?.op !== "send" ? mobileText("电脑的输入框里有未发送的内容，请先在电脑上发送或清空。")
     : state.choice ? mobileText("电脑上的 Claude Desktop 有一个窗口等你处理。") : "";
-  const sendable = here && ready && !busy && !working && !blocked && Boolean(draft.trim());
+  const written = Boolean(draft.trim() || attachments.items.length);
+  const writable = here && ready && !working && !blocked && attachments.uploading === null && written;
+  const sendable = writable && !busy;
+  // While Claude answers, a message can take the place of the rest.
+  const hurry = writable && busy && canHurry;
   const send = async event => {
     event?.preventDefault();
-    const text = draft.trim();
-    if (!sendable) return;
+    const text = draft.trim(), now = hurry;
+    if (!sendable && !hurry) return;
     if (new TextEncoder().encode(text).length > chatTextLimit) { setFailure(mobileText("这条消息太长，请分成几条发送。")); return; }
-    write(""); setPending({ text, after: last?.id }); scroll.follow.current = true;
-    const sent = await run("send", { chat: state.chat, text });
-    if (sent) setPending(old => old && { ...old, sent: true });
+    let stored = [];
+    if (attachments.items.length) {
+      setFailure("");
+      try { stored = await attachments.send(); }
+      catch (error) { if (accessDenied(error)) denied.current?.(error); else setFailure(mobileText("附件未发送：{0}", sessionFailureMessage(error))); return; }
+      if (!stored) return;
+    }
+    write(""); setPending({ text, shown: withAttachments(text, stored), after: last?.id }); scroll.follow.current = true;
+    const sent = await run("send", { chat: state.chat, ...(text ? { text } : {}), ...(now ? { now } : {}), ...(stored.length ? { attached: stored.map(item => item.path) } : {}) });
+    if (sent) { attachments.clear(); setPending(old => old && { ...old, sent: true }); }
     else {
       setPending(null);
       const typed = drafts.get(draftKey)?.text;
@@ -183,20 +200,23 @@ export function DesktopChat({ chat, drafts, ready, headerSlot, onOpenWeb, onPict
           {!turns.length && !showPending && <div className="center-message"><MessageCircle size={25} strokeWidth={1.6} /><strong>{mobileText("开始新聊天")}</strong></div>}
           {turns.map(turn => <Turn key={turn.id} turn={turn} sessionID="" latest={turn === last} answering />)}
           {showPending && <article className="message user queued" aria-label={mobileText("正在发送的消息")}>
-            <div className="queued-meta"><span>{mobileText("发送中…")}</span></div><OutgoingMessage text={pending.text} /></article>}
+            <div className="queued-meta"><span>{mobileText("发送中…")}</span></div><OutgoingMessage text={pending.shown} /></article>}
         </TranscriptContext.Provider>}
     </section>
     <form className="compose" onSubmit={send}>
       {scroll.behind && here && <button type="button" className="jump-latest" onClick={scroll.jump}><ArrowDown size={16} />{mobileText("回到最新")}</button>}
       {state && failure && <div className="notice" role="alert">{failure}</div>}
       {blocked && <div className="notice" role="status">{blocked}<button type="button" className="action secondary" onClick={onPicture}><Monitor size={15} />{mobileText("打开画面")}</button></div>}
-      <div className="composer-field">
+      <AttachmentTray attachments={attachments} />
+      <div className={canAttach ? "composer-field with-attach" : "composer-field"}>
+        {canAttach && <AttachmentButton attachments={attachments} disabled={!here || !ready || Boolean(working)} open={sheet?.kind === "attach"} onOpen={() => onSheet({ kind: "attach" })} onClose={() => history.back()} />}
         <textarea ref={input} aria-label={mobileText("消息")} rows="1" value={draft} disabled={!here || !ready}
-          placeholder={busy ? mobileText("可以先写好，回复结束后发送") : mobileText("给 Claude 发消息")}
+          placeholder={busy ? (canHurry ? mobileText("可以直接发送，会停下当前回复") : mobileText("可以先写好，回复结束后发送")) : mobileText("给 Claude 发消息")}
           onChange={event => write(event.target.value)} onKeyDown={event => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void send(); }
           }} />
-        {busy ? <button type="button" className="composer-action" aria-label={mobileText("停止回复")} title={mobileText("停止回复")} disabled={Boolean(working)} onClick={() => run("stop")}><Square size={15} fill="currentColor" /></button>
+        {busy && <button type="button" className={written && canHurry ? "composer-action secondary" : "composer-action"} aria-label={mobileText("停止回复")} title={mobileText("停止回复")} disabled={Boolean(working)} onClick={() => run("stop")}><Square size={15} fill="currentColor" /></button>}
+        {busy ? written && canHurry && <button type="submit" className="composer-action" aria-label={mobileText("停止回复并立即发送")} title={mobileText("停止回复并立即发送")} disabled={!hurry}>{working?.op === "send" ? <LoaderCircle size={19} className="spin" /> : <Zap size={19} />}</button>
           : <button type="submit" className="composer-action" aria-label={mobileText("发送")} title={mobileText("发送")} disabled={!sendable}>{working?.op === "send" ? <LoaderCircle size={19} className="spin" /> : <ArrowUp size={21} />}</button>}
       </div>
     </form>

@@ -62,6 +62,7 @@ type mobileTurn struct {
 	Approval    *mobileApproval                `json:"approval,omitempty"`
 
 	PromptImages []string `json:"prompt_images,omitempty"`
+	PromptFiles  []string `json:"prompt_files,omitempty"`
 	Images       []string `json:"images,omitempty"`
 
 	StartedAt int64 `json:"started_at,omitempty"`

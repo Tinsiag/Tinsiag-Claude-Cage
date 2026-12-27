@@ -242,6 +242,13 @@ def session_activity(state, status):
     return {"active": waiting or (status == "running" and bool(state.get("busy"))), "awaiting_approval": waiting}
 
 
+def external_activity(rows):
+    """The same for a session that no terminal of Cage runs, from the state
+    Claude Code itself keeps of its processes."""
+    states = {row.get("status") for row in rows if process_status(row.get("pid")) == "running"}
+    return {"active": bool(states & {"busy", "waiting"}), "awaiting_approval": "waiting" in states}
+
+
 def any_paused(rows):
     return any(process_status(row.get("pid")) == "paused" for row in rows)
 
@@ -483,10 +490,14 @@ def frozen_transcript(state):
     return None
 
 
-# A picture sent from a phone is a file of its session, outside the project.
-# The message names it for Claude; the phone shows the picture instead.
+# What a phone sends is a file of its session, outside the project. The
+# message names it for Claude; the phone shows the picture or the file's name.
+# Claude Desktop puts the files added there in front of the text.
 ATTACHMENT_NAME = re.compile(r"[0-9a-f]{32}\.(?:png|jpg)")
+ATTACHMENT_FILE = re.compile(r"([0-9a-f]{32})/([^/\\\"<>\x00-\x1f\x7f]{1,120})")
 ATTACHMENT_TAG = re.compile(r'\s*<attached_image path="[^"\n]*/cli-attachments/([0-9a-f-]{36})/([0-9a-f]{32}\.(?:png|jpg))" />')
+FILE_TAG = re.compile(r'\s*<attached_file path="[^"\n]*/cli-attachments/[0-9a-f-]{36}/[0-9a-f]{32}/([^/"\n]+)" />')
+LEADING_FILE = re.compile(r'\s*@(?:"/[^"\n]*/uploads/(?:[0-9a-f-]{36}/){2}([^"/\n]+)"|/\S*/uploads/(?:[0-9a-f-]{36}/){2}([^\s"/]+))(?=\s|$)')
 
 
 def attachment_folder(session_id):
@@ -495,19 +506,33 @@ def attachment_folder(session_id):
 
 def store_attachment(request):
     name = request["name"]
-    if not ATTACHMENT_NAME.fullmatch(name):
+    file = ATTACHMENT_FILE.fullmatch(name)
+    if not ATTACHMENT_NAME.fullmatch(name) and not (file and file[2].strip(". ") == file[2]):
         raise ValueError("unsupported attachment")
     folder = attachment_folder(request["cli_id"])
-    folder.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
+    if request.get("temporary") and folder.is_dir() and not folder.is_symlink():
+        # What was added to a chat and never sent.
+        for old in folder.iterdir():
+            if time.time() - old.lstat().st_mtime > 24 * 3600:
+                shutil.rmtree(old) if old.is_dir() and not old.is_symlink() else old.unlink()
+    target = folder / name
+    target.parent.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
         stream.write(base64.b64decode(request["data"], validate=True))
-    os.replace(stream.name, folder / name)
-    return {"path": (folder / name).as_posix()}
+    os.replace(stream.name, target)
+    return {"path": target.as_posix()}
 
 
 def take_attachments(text):
+    """The text without its attachments, their pictures and their file names."""
     images = ["a." + session + "." + name for session, name in ATTACHMENT_TAG.findall(text)]
-    return (ATTACHMENT_TAG.sub("", text).strip(), images) if images else (text, [])
+    files, rest = FILE_TAG.findall(text), text
+    while found := LEADING_FILE.match(rest):
+        files.append(found[1] or found[2])
+        rest = rest[found.end():]
+    if not images and not files:
+        return text, [], []
+    return FILE_TAG.sub("", ATTACHMENT_TAG.sub("", rest)).strip(), images, files
 
 
 def read_attachment(reference, offset, length):
@@ -537,9 +562,10 @@ def read_message_image(config, session_id, reference, offset, length):
         with path.open("rb") as stream:
             stream.seek(position)
             row = history_row(read_history_line(stream, display=True))
-        if not row or not conversation_turn(row):
+        if not row or not conversation_turn(row) and row.get("type") != "attachment":
             return {}
-        data = message_image(row["message"]["content"][index])
+        # A message sent while Claude worked is recorded as an attachment.
+        data = message_image((row["message"]["content"] if conversation_turn(row) else row["attachment"]["prompt"])[index])
         if not data or image_reference(origin, position, index, data) != reference:
             return {}
         # Decode just the requested base64 groups. The payload is never
@@ -595,12 +621,12 @@ def row_time(row):
 
 
 def supplements(attachment):
-    """Messages the user sent while Claude was working, as (id, text)."""
+    """Messages the user sent while Claude was working, as (id, content)."""
     if not isinstance(attachment, dict):
         return []
     if attachment.get("type") == "queued_command":
-        text = attachment.get("prompt")
-        return [("", text)] if attachment.get("commandMode") == "prompt" and isinstance(text, str) and text.strip() else []
+        content = attachment.get("prompt")
+        return [("", content)] if attachment.get("commandMode") == "prompt" and isinstance(content, (str, list)) else []
     found = []
     if attachment.get("type") == "hook_additional_context":
         for content in attachment.get("content") or () if isinstance(attachment.get("content"), list) else ():
@@ -617,6 +643,7 @@ class Transcript:
     def __init__(self, path, origin="t"):
         self.path, self.origin = path, origin
         self.turns, self.seen = [], set()
+        self.waiting = []  # Claude Code's own queue, oldest first
         self.workspace = self.custom_title = self.auto_title = self.entrypoint = ""
         self.model = self.effort = self.permission_mode = ""
         self.turn, self.shortened, self.size = None, False, 0
@@ -710,7 +737,27 @@ class Transcript:
                     item["detail"] = shown_path(detail, self.workspace)
                 self.add(item)
 
+    def queue(self, row):
+        """A message sent while Claude works waits until Claude reads it
+        between two steps or, after the turn, begins the next one with it."""
+        operation, text = row.get("operation"), row.get("content") if isinstance(row.get("content"), str) else ""
+        if operation == "enqueue":
+            self.waiting.append({"text": text, "at": row_time(row)})
+        elif operation == "dequeue":
+            del self.waiting[:1]
+        elif operation == "remove":
+            # One with a picture was recorded without its text.
+            for wanted in (text, ""):
+                position = next((n for n, item in enumerate(self.waiting) if item["text"] == wanted), None)
+                if position is not None:
+                    del self.waiting[position]
+                    break
+        else:
+            self.waiting.clear()
+
     def read(self, row, line, stream):
+        if row.get("type") == "queue-operation":
+            return self.queue(row)
         self.workspace = row.get("cwd") or self.workspace
         if isinstance(row.get("entrypoint"), str):
             self.entrypoint = row["entrypoint"]
@@ -724,13 +771,6 @@ class Transcript:
         if not key or key in self.seen:
             return
         self.seen.add(key)
-        if row.get("type") == "attachment" and self.turn is not None:
-            for note, text in supplements(row.get("attachment")):
-                self.add({"type": "user", "text": clip_text(text, PROMPT_LIMIT), **({"id": note} if note else {})})
-        if not conversation_turn(row):
-            return
-        message = row.get("message") or {}
-        content = message.get("content")
         position = None
 
         def start():
@@ -741,6 +781,16 @@ class Transcript:
                 position = stream.tell() - len(line.encode("utf-8"))
             return position
 
+        if row.get("type") == "attachment" and self.turn is not None:
+            for note, content in supplements(row.get("attachment")):
+                text, images = message_content({"content": content})
+                images = [image_reference(self.origin, start(), i, data) for i, data in images]
+                if text.strip() or images:
+                    self.add({"type": "user", "text": clip_text(text, PROMPT_LIMIT), **({"id": note} if note else {}), **({"images": images} if images else {})})
+        if not conversation_turn(row):
+            return
+        message = row.get("message") or {}
+        content = message.get("content")
         digest = ""
 
         def reference(index):
@@ -894,15 +944,25 @@ def observed_status(config, session_id, status):
 
 
 def registered_session(config, session_id):
-    """The live process Claude Code itself registered for a session."""
+    """The live process Claude Code itself registered for a session; that of
+    Claude Desktop if there are two."""
+    found = {}
     for path in (config / "sessions").glob("*.json"):
         try:
             row = read_json(path, {})
         except (OSError, ValueError):
             continue  # Replaced or removed while being read.
         if isinstance(row, dict) and row.get("sessionId") == session_id and live(row.get("pid")):
-            return row
-    return {}
+            if row.get("entrypoint") in DESKTOP_ENTRYPOINTS:
+                return row
+            found = found or row
+    return found
+
+
+def left_to_desktop(state, status, desktop):
+    """A terminal of Cage that never got its channel, for instance because it
+    waits at a question, while Desktop has gone on with the same session."""
+    return status == "running" and desktop and not live(state.get("channel_pid"))
 
 
 def shortened(shown, full):
@@ -977,6 +1037,8 @@ def view(config, session_id, path=None, reader=None):
         except BlockingIOError:
             pass
     managed_status = terminal_status(state)
+    if left_to_desktop(state, managed_status, registered.get("entrypoint") in DESKTOP_ENTRYPOINTS):
+        managed_status = "exited"
     if not followed:
         status = observed_status(config, session_id, managed_status)
     else:
@@ -987,18 +1049,31 @@ def view(config, session_id, path=None, reader=None):
     channel = managed and live(state.get("channel_pid")) and not state.get("blocked") and not state.get("policy_unavailable") and not state.get("native_ccs_unverified")
     known = {turn["id"] for turn in turns}
     queued_title = ""
-    for sent in state.get("sent", []):
+    # What an ended terminal could not deliver matters until the conversation
+    # goes on somewhere else.
+    moved = external and turns and turns[-1].get("started_at", 0) > float(state.get("updated_at", 0)) * 1000
+    for sent in () if moved else state.get("sent", []):
         if sent["id"] not in known:
             turns.append({"id": sent["id"], "prompt": sent["text"], "text": "", "status": "interrupted" if sent.get("interrupted") else "queued"})
             if not queued_title and isinstance(sent.get("text"), str) and sent["text"].strip():
                 queued_title = take_attachments(sent["text"])[0][:40]
     display = state.get("display")
-    if turns and display and state.get("busy") and display.get("text"):
+    if turns and display and not external and state.get("busy") and display.get("text"):
         text = display["text"]
         if not turns[-1]["text"].endswith(text):
             turns[-1]["text"] = clip_text((turns[-1]["text"] + "\n\n" + text).strip(), REPLY_LIMIT)
             turns[-1]["items"] = [*turns[-1].get("items", []), {"type": "text", "text": text}]
-    if turns:
+    if turns and external:
+        # Claude Desktop or a CLI the user started runs it, not the terminal
+        # that the saved state still describes.
+        if status == "running" and registered.get("status") in ("busy", "waiting"):
+            turns[-1]["status"] = "running"
+            since = registered.get("startedAt") if isinstance(registered.get("startedAt"), (int, float)) else 0
+            waiting = [item for item in reader.waiting if item["at"] >= since and not item["text"].startswith("<")]
+            if waiting:
+                turns[-1]["items"] = [*turns[-1].get("items", []), *({"type": "user", "id": "q%d.%d" % (item["at"], index), "text": item["text"], "waiting": True}
+                                                                     for index, item in enumerate(waiting))]
+    elif turns:
         if state.get("account_failure"):
             turns[-1]["status"] = "failed"
         elif state.get("stopped"):
@@ -1017,12 +1092,18 @@ def view(config, session_id, path=None, reader=None):
         if waiting := [item for item in waiting if item.get("id") not in shown and isinstance(item.get("text"), str)]:
             turns[-1]["items"] = [*turns[-1].get("items", []), *({"type": "user", "id": item["id"], "text": item["text"], "waiting": True} for item in waiting)]
     for turn in turns:
-        turn["prompt"], images = take_attachments(turn["prompt"])
+        turn["prompt"], images, files = take_attachments(turn["prompt"])
         if images:
             turn["prompt_images"] = [*turn.get("prompt_images", []), *images]
+        if files:
+            turn["prompt_files"] = files
         for index, item in enumerate(turn.get("items", [])):
-            if item["type"] == "user" and (taken := take_attachments(item["text"]))[1]:
-                turn["items"][index] = {**item, "text": taken[0], "images": taken[1]}
+            if item["type"] != "user":
+                continue
+            text, images, files = take_attachments(item["text"])
+            if images or files:
+                images = [*item.get("images", []), *images]
+                turn["items"][index] = {**item, "text": text, **({"images": images} if images else {}), **({"files": files} if files else {})}
     shortened = shortened or any(turn.get("prompt_truncated") for turn in turns)
     # Steps have a budget of their own, so that they never cost a phone
     # without the live view any of its history.
@@ -1053,11 +1134,12 @@ def view(config, session_id, path=None, reader=None):
         notice = "Cage 默认环境的通道配置未能更新，请在电脑更新环境组件。"
     return {"cli_id": session_id, "config": str(config), "connection": "" if external else connection, "external_running": external, "native_ccs_unverified": bool(state.get("native_ccs_unverified")),
             "workspace": workspace or state.get("workspace", ""), "title": title or queued_title or "Claude Code",
-            "updated_at": modified, "turns": turns, "running": running, "paused": status == "paused", **session_activity(state, managed_status), "channel_ready": bool(channel), "can_send": bool(channel and not state.get("resume_task")), "has_history": has_history, "history_truncated": shortened,
+            "updated_at": modified, "turns": turns, "running": running, "paused": status == "paused", **(external_activity([registered]) if external else session_activity(state, managed_status)), "channel_ready": bool(channel), "can_send": bool(channel and not state.get("resume_task")), "has_history": has_history, "history_truncated": shortened,
             "connection_notice": "" if channel else notice, "account_failure": state.get("account_failure", ""),
             "resume_pending": bool(state.get("resume_task")), "native_history": native_history,
             "claude_desktop": external and registered.get("entrypoint") in DESKTOP_ENTRYPOINTS,
             "external_busy": external and registered.get("status") == "busy",
+            "external_waiting": external and registered.get("status") == "waiting",
             "model": reader.model, "effort": reader.effort, "permission_mode": reader.permission_mode,
             "origin": "desktop" if reader.entrypoint in DESKTOP_ENTRYPOINTS else ""}
 
@@ -1158,7 +1240,9 @@ def view_token(config, session_id):
             return [str(t or "")]
     frozen = state.get("resume_transcript")
     status = observed_status(config, session_id, terminal_status(state))
+    registered = registered_session(config, session_id)
     parts = [str(config), session_id, status, conn, st(path), st(Path(frozen)) if isinstance(frozen, str) and frozen else None,
+             [registered.get(key) for key in ("pid", "entrypoint", "status")],
              [[n, v, terminal_status(v), live(v.get("channel_pid"))] for n, v in states]]
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest(), status != "exited"
 
@@ -1307,11 +1391,14 @@ def discover(request):
             connection, state = connection_for(session_id, config, states)
             process = process_state(session_id)
             status = terminal_status(state)
+            if os.name != "nt" and left_to_desktop(state, status, process["claude_desktop"]):
+                status = "exited"
             external = os.name != "nt" and status == "exited" and process["running"]
+            activity = external_activity(row for row in observed_running() if row.get("sessionId") == session_id) if external else session_activity(state, status)
             sessions.append({"cli_id": session_id, "config": config_name, "connection": "" if external else connection, "external_running": external,
                              "workspace": workspace, "title": title or "Claude Code", "updated_at": info.st_mtime,
                              "running": process["running"] or status != "exited", "paused": status == "paused" or (external and process["paused"]), "claude_desktop": process["claude_desktop"], "origin": origin,
-                             **session_activity(state, status)})
+                             **activity})
             found.add(session_id)
         stale = set(summaries) - current
         for key in stale:
@@ -2347,7 +2434,7 @@ def serve(connection):
                             if previous != digest:
                                 raise ValueError("同一发送编号已用于另一条消息")
                             if any(item["id"] == request_id for item in note_records(state, "notes") + note_records(state, "handed")):
-                                extra["held"] = True
+                                extra.update(held=True, working=bool(state.get("busy")))
                         else:
                             settle(state)
                             if state.get("busy") or state.get("pending_send"):
@@ -2358,10 +2445,15 @@ def serve(connection):
                                 requests[request_id] = digest
                                 state["notes"] = note_records(state, "notes") + [{"id": request_id, "text": text}]
                                 state["activity_seq"] = state.get("activity_seq", 0) + 1
-                                extra["held"] = True
+                                extra.update(held=True, working=bool(state.get("busy")))
                             else:
                                 requests[request_id] = digest
                                 submit(state, [{"id": request_id, "text": text}])
+                    elif action == "waiting":
+                        # Whether a message still waits for the step under way.
+                        settle(state)
+                        if any(item["id"] == request["request_id"] for item in note_records(state, "notes")):
+                            extra.update(held=True, working=bool(state.get("busy")))
                     elif action == "approve":
                         pending = state.get("approvals", [])
                         if not pending or pending[0]["id"] != request["approval_id"] or type(request["allow"]) is not bool:

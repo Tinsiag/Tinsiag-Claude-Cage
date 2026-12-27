@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -37,6 +38,7 @@ class FakeDesktop:
         self.chats = {ONE: ["First", [("user", "hello"), ("claude", [Node("p", "hi")])]], TWO: ["Second", [("user", "other"), ("claude", [Node("p", "there")])]]}
         self.open, self.draft, self.focused, self.writing, self.wide = ONE, "", False, None, True
         self.overlay, self.shown, self.pressed, self.page, self.running, self.accessible = False, 4, [], "chat", True, True
+        self.chips, self.sent_files = [], []
 
     def go(self, ident):
         self.open, self.page, self.overlay = ident, "chat" if ident else "new", False
@@ -49,7 +51,8 @@ class FakeDesktop:
             self.open = TWO[:-1] + "3"
             self.chats[self.open] = ["Third", []]
         self.chats[self.open][1].append(("user", self.draft))
-        self.draft, self.page, self.writing = "", "chat", [Node("p", "wri")]
+        self.sent_files.append(self.chips)
+        self.draft, self.page, self.writing, self.chips = "", "chat", [Node("p", "wri")], []
 
     def more(self):
         self.shown += 4
@@ -65,7 +68,9 @@ class FakeDesktop:
         name = "Message %d of %d" % (number, total) if total else ""
         head = Node("h3", role="heading", name=("You said: " if who == "user" else "Claude responded: "), **{"class": "sr-only"})
         if who == "user":
-            body = Node("div", *[Node("p", part) for part in content.split("\n\n")], **{"class": "cds-message-bubble x"})
+            names = self.sent_files[-1] if self.sent_files and number == total else []
+            files = [Node("div", Node("img", name="preview") if name.endswith(".pdf") else Node("p", "TXT"), name=name, **{"class": "cds-attachment group/tile"}) for name in names]
+            body = Node("div", *files, Node("div", *[Node("p", part) for part in content.split("\n\n")], **{"class": "cds-message-bubble x"}))
         else:
             body = Node("div", *content, **{"class": "prose"})
         return Node("article", head, body, Node("div", Node("button", name="Copy"), xml_roles="toolbar"), name=name, xml_roles="article")
@@ -87,8 +92,9 @@ class FakeDesktop:
         entry = Node("div", live=lambda: [Node("p", line) for line in self.draft.split("\n")], role="entry",
                      name="Write your prompt", states=("SHOWING", "EDITABLE"))
         button = lambda: Node("button", name="Stop response", press=self.halt) if self.writing is not None else \
-            Node("button", name="Send message", press=self.submit) if self.draft else Node("button", name="Dictate")
-        form = Node("form", live=lambda: [entry, button(), Node("button", name="Model: Opus 5.6 Medium")])
+            Node("button", name="Send message", press=self.submit) if self.draft or self.chips else Node("button", name="Dictate")
+        chips = lambda: [Node("button", name="Remove " + name, press=lambda name=name: self.chips.remove(name)) for name in self.chips]
+        form = Node("form", live=lambda: [*chips(), entry, button(), Node("button", name="Model: Opus 5.6 Medium")])
         if self.page == "new":
             return Node("", Node("", top, *sidebar, Node("main", Node("h2", name="New session"), form), role="document web"), role="application")
         title, messages = self.chats[self.open]
@@ -107,7 +113,10 @@ class FakeDesktop:
     def text(self, node): return "".join(kid if isinstance(kid, str) else chat.OBJECT for kid in node.now())
     def embedded(self, node, offset): return [kid for part in node.now() for kid in (part if isinstance(part, str) else [part])][offset]
     def link(self, node): return node.link
-    def state(self, node, name): return name in node.states or name == "FOCUSED" and node.role == "entry" and self.focused
+    def state(self, node, name): return name in node.states or name == "ENABLED" or name == "FOCUSED" and node.role == "entry" and self.focused
+    def place(self, node): return (100, 900, 200, 40)
+    def screen(self): return (1000, 1000)
+    def erase(self): self.draft = ""
 
     def press(self, node):
         self.pressed.append(node.name)
@@ -241,6 +250,42 @@ class DesktopChatTests(unittest.TestCase):
             self.assertEqual(self.run_op("send", chat=TWO, text="x"), "text")
         self.assertEqual((len(self.ui.chats[ONE][1]), len(self.ui.chats[TWO][1])), (count, 2))
 
+    def test_files_go_with_the_message_or_not_at_all(self):
+        places = []
+
+        def drop(x, y, files):
+            places.append((x, y))
+            self.ui.chips.extend(file["name"] for file in files[:self.taken])
+            return True
+        self.chat.files = types.SimpleNamespace(drop=drop)
+        self.taken = 2
+        files = [{"name": "a.pdf", "path": "/x/a.pdf"}, {"name": "b.png", "path": "/x/b.png"}]
+        self.assertIsNone(self.run_op("send", chat=ONE, text="see these", files=files))
+        self.assertEqual((places, self.ui.sent_files), ([(0.2, 0.92)], [["a.pdf", "b.png"]]))
+        self.ui.writing = None
+        self.look()
+        turn = self.chat.turns(False)[-1]
+        self.assertEqual((turn["prompt"], turn["prompt_files"]), ("see these", ["a.pdf", "b.png"]))
+        self.ui.writing = [Node("p", "wri")]
+        self.ui.finish()
+        self.assertIsNone(self.run_op("send", chat=ONE, files=files[:1]))
+        self.ui.finish()
+        self.taken = 1
+        self.assertEqual(self.run_op("send", chat=ONE, text="see these", files=files), "files")
+        self.assertEqual((self.ui.draft, self.ui.chips, len(self.ui.sent_files)), ("", [], 2))
+        # What was attached on the computer is a draft too.
+        self.ui.chips = ["mine.txt"]
+        self.assertTrue(self.look()["draft"])
+        self.assertEqual(self.run_op("send", chat=ONE, text="hello"), "draft")
+        self.assertEqual(self.ui.chips, ["mine.txt"])
+
+    def test_a_message_can_stop_the_reply_first(self):
+        self.assertIsNone(self.run_op("send", chat=ONE, text="one"))
+        self.assertEqual(self.run_op("send", chat=ONE, text="two"), "busy")
+        self.assertIsNone(self.run_op("send", chat=ONE, text="two", now=True))
+        self.assertEqual([content for who, content in self.ui.chats[ONE][1] if who == "user"], ["hello", "one", "two"])
+        self.assertIn("Stop response", self.ui.pressed)
+
     def test_a_repeated_request_is_not_sent_twice(self):
         self.look()
         command = {"id": "same", "op": "send", "chat": ONE, "text": "once"}
@@ -273,6 +318,12 @@ class DesktopChatTests(unittest.TestCase):
         self.assertEqual(self.run_op("send", chat="", text="x"), "changed")
         self.assertIsNone(self.run_op("open", chat=TWO))
         self.assertEqual(self.ui.open, TWO)
+
+    def test_the_list_is_read_from_the_code_page_too(self):
+        self.ui.page = "other"
+        self.assertEqual(self.look()["page"], "other")
+        self.assertIsNone(self.run_op("list"))
+        self.assertEqual((self.ui.page, [chat["title"] for chat in self.chat.chats]), ("chat", ["First", "Second"]))
 
     def test_a_closed_window_and_one_without_accessibility(self):
         for change, reason, limit in (("running", "closed", 3), ("accessible", "component", 12)):

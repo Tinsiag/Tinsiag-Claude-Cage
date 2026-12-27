@@ -145,6 +145,19 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // A field of the page that names no type takes any file.
+    private static boolean onlyPictures(WebChromeClient.FileChooserParams params) {
+        String[] types = params == null ? null : params.getAcceptTypes();
+        if (types == null) return true;
+        boolean named = false;
+        for (String type : types) {
+            if (type == null || type.isEmpty()) continue;
+            if (!type.startsWith("image/")) return false;
+            named = true;
+        }
+        return named;
+    }
+
     private void clearWebFileChooser() {
         if (webFileChooser != null) {
             webFileChooser.onReceiveValue(null);
@@ -1247,12 +1260,13 @@ public final class MainActivity extends Activity {
                 if (params != null && params.isCaptureEnabled()) return takeWebPhoto();
                 Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("image/*");
+                boolean pictures = onlyPictures(params);
+                intent.setType(pictures ? "image/*" : "*/*");
                 if (params != null && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
                     intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 }
                 try {
-                    startActivityForResult(Intent.createChooser(intent, getString(R.string.pick_image)), RequestCodes.PICK_WEB_MEDIA);
+                    startActivityForResult(Intent.createChooser(intent, getString(pictures ? R.string.pick_image : R.string.pick_file)), RequestCodes.PICK_WEB_MEDIA);
                     return true;
                 } catch (Exception e) {
                     clearWebFileChooser();

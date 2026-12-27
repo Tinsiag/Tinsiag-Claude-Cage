@@ -1774,6 +1774,65 @@ print(json.dumps(dict(workspace=%q,connection=q.get("connection",""),
 	}
 }
 
+// A session that stopped at a question nobody answered says so on the phone.
+// Asking again looks at the terminal once more instead of starting another.
+func TestPhoneLearnsWhereASessionIsStuck(t *testing.T) {
+	s, id, project := metadataFixture(t)
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	if err := writePrivate(filepath.Join(s.profile, "environment.json"), map[string]string{"directory": project}); err != nil {
+		t.Fatal(err)
+	}
+	mobileTestSSH(t, s, home, []string{"HOME=" + home, "PATH=/usr/bin:/bin:/usr/local/bin"})
+	helper := filepath.Join(home, ".local/share/workbench/cli-channel-code", cliChannelDigest()+".py")
+	if err := os.MkdirAll(filepath.Dir(helper), 0700); err != nil {
+		t.Fatal(err)
+	}
+	code := fmt.Sprintf(`import json,sys
+q=json.load(sys.stdin)
+print(json.dumps(dict(workspace=%q,connection=q.get("connection",""),cli_id=q["cli_id"],running=True,channel_ready=False,can_send=False)))
+`, guestPath(project))
+	if err := os.WriteFile(helper, []byte(code), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.ready = true
+	record, err := s.mobileCLI.record(s.profile, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Connection = uuid.NewString()
+	if err := writePrivate(mobileRecordPath(s.profile, id), record); err != nil {
+		t.Fatal(err)
+	}
+	tab := s.terminals.get(record.TerminalID)
+	tab.mu.Lock()
+	tab.closed, tab.connectionID, tab.done, tab.inputs = false, record.Connection, make(chan struct{}), make(chan string, 8)
+	tab.history = []byte("\x1b[1mSomething new in Claude Code\x1b[m\r\nDo you accept it?\r\n \x1b[38;5;63m❯ \x1b[4GNo\r\n   Yes\r\n")
+	tab.cliStartupNotice = cliStartupNotice(tab.history)
+	tab.mu.Unlock()
+	t.Cleanup(func() { close(tab.done) })
+	open := func() *httptest.ResponseRecorder {
+		return request(s, "POST", "/api/mobile/cli/sessions/"+id+"/open", s.origin, `{"automatic":true}`, true)
+	}
+	if w := open(); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "Something new in Claude Code\nDo you accept it?") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	for range 3 {
+		if w := open(); w.Code != http.StatusOK {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	tab.mu.Lock()
+	looking := tab.cliStartupPendingLocked()
+	tab.mu.Unlock()
+	if !looking || len(s.terminals.snapshot()) != 1 {
+		t.Fatal("asking again did not look at the same terminal", looking, len(s.terminals.snapshot()))
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if len(tab.inputs) != 0 {
+		t.Fatalf("typed %q into a question it does not know", <-tab.inputs)
+	}
+}
+
 func TestPhoneResumeRequiresLinkedCodeAccount(t *testing.T) {
 	s, id, project := metadataFixture(t)
 	home, _ := filepath.EvalSymlinks(t.TempDir())

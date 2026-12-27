@@ -17,6 +17,7 @@ type bmffCleaner struct {
 	patches   []filePatch
 	count     int
 	dataSpans []fileSpan
+	strict    bool
 }
 
 func (b *bmffCleaner) read(off, n int64) ([]byte, error) {
@@ -83,12 +84,12 @@ func (b *bmffCleaner) free(box mediaBox) error {
 	return nil
 }
 
-func sanitizeBMFF(src io.ReadSeeker, dst io.Writer, size int64) (bool, error) {
+func sanitizeBMFF(src io.ReadSeeker, dst io.Writer, size int64, strict bool) (bool, error) {
 	r, ok := src.(io.ReaderAt)
 	if !ok {
 		return false, ErrUnsupported
 	}
-	b := bmffCleaner{r: r, size: size}
+	b := bmffCleaner{r: r, size: size, strict: strict}
 	top, err := b.boxes(0, size)
 	if err != nil {
 		return false, err
@@ -98,13 +99,13 @@ func sanitizeBMFF(src io.ReadSeeker, dst io.Writer, size int64) (bool, error) {
 			b.dataSpans = append(b.dataSpans, fileSpan{box.payload, box.end})
 		}
 	}
-	if err := b.walk(0, size, 0); err != nil {
+	if err := b.walk(0, size, 0, ""); err != nil {
 		return false, err
 	}
 	return writePatched(src, dst, b.patches)
 }
 
-func (b *bmffCleaner) walk(start, end int64, depth int) error {
+func (b *bmffCleaner) walk(start, end int64, depth int, parent string) error {
 	if depth > 24 {
 		return ErrUnsupported
 	}
@@ -113,9 +114,18 @@ func (b *bmffCleaner) walk(start, end int64, depth int) error {
 		return err
 	}
 	for _, box := range boxes {
+		if b.strict {
+			done, err := b.strictBox(box, parent)
+			if err != nil {
+				return err
+			}
+			if done {
+				continue
+			}
+		}
 		switch box.kind {
 		case "moov", "trak", "mdia", "minf", "stbl", "edts", "udta", "moof", "traf", "mfra":
-			if err := b.walk(box.payload, box.end, depth+1); err != nil {
+			if err := b.walk(box.payload, box.end, depth+1, box.kind); err != nil {
 				return err
 			}
 		case "meta":
@@ -219,6 +229,9 @@ func (b *bmffCleaner) meta(box mediaBox, depth int) error {
 				return ErrUnsupported
 			}
 		}
+	}
+	if b.strict && info == nil && loc == nil {
+		return b.free(box) // Tags only, no picture is described here.
 	}
 	if info != nil || loc != nil {
 		if info == nil || loc == nil {
@@ -344,7 +357,12 @@ func (b *bmffCleaner) heif(children []mediaBox, info, loc mediaBox) error {
 					return ErrUnsupported
 				}
 				kinds[id] = "xmp"
+			} else if b.strict && !strings.HasPrefix(mime, "image/") {
+				kinds[id] = "other"
 			}
+		}
+		if b.strict && typ == "uri " { // a maker's own data
+			kinds[id] = "other"
 		}
 	}
 	data, err := b.read(loc.payload, loc.end-loc.payload)
@@ -486,7 +504,12 @@ func (b *bmffCleaner) heif(children []mediaBox, info, loc mediaBox) error {
 		}
 		var clean []byte
 		var changed bool
-		if kind == "exif" {
+		if b.strict {
+			if len(v) < 4 {
+				return ErrUnsupported
+			}
+			clean, changed = blankItem(kind, v), true
+		} else if kind == "exif" {
 			if len(v) < 4 {
 				return ErrUnsupported
 			}

@@ -36,7 +36,7 @@ const (
 
 // mobileFeatures tells a phone which newer operations this computer answers.
 // An older phone ignores them, an older computer sends none.
-var mobileFeatures = []string{"live", "steer", "attachments", "options", "chat"}
+var mobileFeatures = []string{"live", "steer", "attachments", "options", "chat", "now", "desktop-send", "files"}
 
 type liveCursor struct {
 	Epoch string `json:"epoch"`
@@ -48,6 +48,8 @@ type liveReply struct {
 	Live         liveCursor `json:"live"`
 	Order        []string   `json:"order"`
 	ExternalBusy bool       `json:"external_busy,omitempty"`
+	// ExternalWaiting: Claude Desktop asks something only it can take an answer to.
+	ExternalWaiting bool `json:"external_waiting,omitempty"`
 	// Current is what the conversation last ran with, Options what the user
 	// chose on a phone for the next start.
 	Current sessionOptions `json:"current,omitzero"`
@@ -519,7 +521,7 @@ func liveSession(view mobileSession, record *mobileRecord, current terminalConve
 	}
 	order, turns := liveTurns(adoptedMobileTurns(record.LegacyTurns, current.Turns), seq)
 	view.Turns = turns
-	return liveReply{mobileSession: view, Live: at, Order: order, ExternalBusy: current.ExternalBusy,
+	return liveReply{mobileSession: view, Live: at, Order: order, ExternalBusy: current.ExternalBusy, ExternalWaiting: current.ExternalWaiting,
 		Current: sessionOptions{Model: current.Model, Effort: current.Effort, PermissionMode: current.PermissionMode}, Options: record.Options}
 }
 

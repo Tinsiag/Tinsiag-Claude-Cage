@@ -2,7 +2,7 @@ import { mobileBackendText, mobileLocale, mobileText } from "./language.mjs";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { Archive, ArrowDown, ArrowLeft, ArrowUp, Camera, CornerDownRight, Images, ListEnd, LoaderCircle, Menu, MessageCircle, Monitor, MoreHorizontal, Plus, RefreshCw, Square, Terminal, X } from "lucide-react";
+import { Archive, ArrowDown, ArrowLeft, ArrowUp, CornerDownRight, ListEnd, LoaderCircle, Menu, MessageCircle, Monitor, MoreHorizontal, Plus, RefreshCw, Smartphone, Square, Terminal, X, Zap } from "lucide-react";
 import { RemoteDisplay } from "./remote-browser";
 import { CodeNavigation, ProjectTree, WorkspaceDrawer, WorkspaceSidebar, workspaceTools } from "./workspace-drawer";
 import { deviceCommand } from "./device-navigation.mjs";
@@ -10,7 +10,7 @@ import { notificationTarget } from "./notification-route.mjs";
 import cageLogo from "../logo.png";
 import { accessDenied, request, sessionPath } from "./transport.mjs";
 import { recoverPendingMessage, retryableSessionError, sessionFailureMessage, sessionRetryDelay, sessionRetryLimit } from "./session-recovery.mjs";
-import { activeTurn as active, activeTurnIdForQueue, canDrainQueue, canEditDraft, canSendImmediately, dequeueMessage, enqueueMessage, reconcileDispatchError, reconcileQueueWithSnapshot, removeQueuedMessage, shouldRetryOnQueueAction } from "./message-queue.mjs";
+import { activeTurn as active, activeTurnIdForQueue, canDrainQueue, canEditDraft, canSendImmediately, dequeueMessage, enqueueMessage, inDesktop, reconcileDispatchError, reconcileQueueWithSnapshot, refusedByDesktop, removeQueuedMessage, shouldRetryOnQueueAction } from "./message-queue.mjs";
 import { SessionActionDialog, relativeTime, sortSessions } from "./session-row";
 import { ArchivedSessions } from "../cli-sessions";
 import { SessionAccount } from "../session-account";
@@ -21,13 +21,14 @@ import { IconHints } from "../icon-hints.jsx";
 import { TranscriptContext } from "./transcript";
 import { DetailContext, DetailSheet, Sheet, stepLabel, stepTarget } from "./steps";
 import { currentStep, mergeLive, turnItems, withAcknowledged } from "./live-session.mjs";
-import { attachmentLimit, withAttachments } from "./attachments.mjs";
+import { withAttachments } from "./attachments.mjs";
+import { AttachmentButton, AttachmentTray, useAttachments } from "./attachment-bar.jsx";
 import { OutgoingMessage, Turn, labels } from "./turn.jsx";
 import { useTranscriptScroll } from "./transcript-scroll.mjs";
 import { DesktopChat, DesktopChats, useDesktopChat } from "./desktop-chat.jsx";
 import { preference, setPreference } from "./preferences.mjs";
 import { Approval } from "./approval.jsx";
-import { preparePhoto, uploadPhoto } from "./session-photos.mjs";
+import { uploadToSession } from "./session-photos.mjs";
 import { SessionOptions, currentOptions } from "./session-options";
 
 const nativePhone = navigator.userAgent.includes("CageMobile/1");
@@ -51,9 +52,9 @@ function saveRoute(next, push) {
   history[push ? "pushState" : "replaceState"]({ ...history.state, cageCLI: next }, "");
 }
 
-function Notice({ children, onRetry, label = mobileText("重新读取") }) {
+function Notice({ children, onRetry, label = mobileText("重新读取"), icon: Icon = RefreshCw }) {
   return <div className="notice" role="alert">{children}
-    {onRetry && <button type="button" className="action secondary" onClick={onRetry}><RefreshCw size={15} />{label}</button>}
+    {onRetry && <button type="button" className="action secondary" onClick={onRetry}><Icon size={15} />{label}</button>}
   </div>;
 }
 function Empty({ icon: Icon, title, children }) {
@@ -422,6 +423,7 @@ function App() {
           : current.displayID ? null
           : chatting
             ? canChat ? <DesktopChat chat={desktopChat} drafts={drafts.current} ready={catalog.ready} headerSlot={phoneWorkspace ? headerSlot : null}
+                features={catalog.features || []} sheet={current.sheet} onSheet={target => { saveRoute(current, true); setCurrent({...current, sheet:target}); }}
                 onOpenWeb={url => selectTool("browser", true, url)} onPicture={() => selectTool("desktop")} />
               : <Empty icon={MessageCircle} title={mobileText("暂时不能查看聊天")}>{mobileText("请先更新电脑上的 Cage。")}</Empty>
           : session
@@ -501,16 +503,26 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
   const [takeover, setTakeover] = useState(false);
   const [steerChoice, setSteerChoice] = useState(() => preference(steerPreference) !== "queue");
   const liveView = features.includes("live"), canSteer = features.includes("steer");
-  const canAttach = features.includes("attachments"), canChoose = features.includes("options");
-  const [photos, setPhotos] = useState([]);
-  const [uploading, setUploading] = useState(null);
-  const upload = useRef(null), submitLatest = useRef(null);
-  const album = useRef(null), camera = useRef(null);
+  const canAttach = features.includes("attachments"), canChoose = features.includes("options"), canHurry = features.includes("now");
+  const attachments = useAttachments({ files: features.includes("files"), upload: useCallback((prepared, options) => uploadToSession(id, prepared, options), [id]) });
+  const submitLatest = useRef(null);
+  // Claude Desktop does not have this session after all: Cage continues it.
+  const [desktopLost, setDesktopLost] = useState(false);
+  const [refused, setRefused] = useState(false);
+  const desktopMisses = useRef(0), hurried = useRef("");
   const openSheet = useRef(onSheet);
   openSheet.current = onSheet;
   const openDetail = useMemo(() => liveView ? target => openSheet.current({kind:"detail", ...target}) : null, [liveView]);
   const last = session?.turns?.at(-1);
   const running = active(last?.status);
+  const throughDesktop = features.includes("desktop-send") && takeover !== "accepted" && !desktopLost && inDesktop(session);
+  const throughDesktopRef = useRef(throughDesktop);
+  throughDesktopRef.current = throughDesktop;
+  const reachable = throughDesktop || session?.can_send !== false;
+  const desktopRuns = Boolean(session?.claude_desktop), connected = Boolean(session) && session.can_send !== false;
+  useEffect(() => { if (desktopRuns) setDesktopLost(false); }, [desktopRuns]);
+  // Taken over: from here on Desktop would have to be asked about again.
+  useEffect(() => { if (!desktopRuns && connected) setTakeover(old => old === "accepted" ? false : old); }, [desktopRuns, connected]);
   const persistDraftState = useCallback((nextText, nextPending, nextQueue, nextPaused, nextWaitingTurnId) => {
     const queueList = nextQueue || [];
     const paused = Boolean(nextPaused && queueList.length > 0);
@@ -523,7 +535,7 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
   }, [id, drafts]);
   useEffect(() => {
     live.current = true;
-    return () => { live.current = false; upload.current?.abort(); };
+    return () => { live.current = false; };
   }, []);
   const accept = useCallback((snapshot, expectedGeneration) => {
     if (!live.current || snapshot?.id !== id) return;
@@ -549,6 +561,8 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
         paused: queuePausedRef.current,
         waitingTurnId: waitingTurnIdRef.current,
         pendingRequestId: submission.current?.request_id || null,
+        // A turn that ended for a message sent at once did not fail.
+        hurried: hurried.current,
       });
       if (reconciled.paused !== queuePausedRef.current) {
         nextPaused = reconciled.paused;
@@ -647,14 +661,16 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
       if (!controller.signal.aborted && !confirmed) setActionError(mobileText("消息是否送达仍未确认。已自动重连5次，原消息已保留。再次连接后会继续确认，避免重复执行。"));
     }).catch(error => {
       if (controller.signal.aborted) return;
-      if (accessDenied(error)) onDenied(error); else if ([404,410].includes(error.status)) onMissing(); else setActionError(sessionFailureMessage(error));
+      if (accessDenied(error)) onDenied(error); else if ([404,410].includes(error.status)) onMissing();
+      else if (refusedByDesktop(error, submission.current)) settleFailure.current(error, submission.current);
+      else setActionError(sessionFailureMessage(error));
     }).finally(() => { if (!controller.signal.aborted) { setConfirming(false); setSendProgress(""); } });
     return () => { controller.abort(); setConfirming(false); setSendProgress(""); };
   }, [id, uncertain, visible, ready, session?.paused, accept, onDenied, onMissing, refresh, reload]);
   // Reading never starts or takes over a session. Writing in one of ours
   // prepares it; a Desktop session moves only once there is a message to send.
-  const wanted = !liveView || queue.length > 0 || Boolean(pendingMessage) || (composing && !session?.claude_desktop);
-  const needsConnection = wanted && ready && visible && session?.terminal_available && !session.paused && session.can_send === false;
+  const wanted = !liveView || queue.length > 0 || Boolean(pendingMessage) || (composing && !session?.claude_desktop) || (takeover === "accepted" && desktopRuns);
+  const needsConnection = wanted && !throughDesktop && ready && visible && session?.terminal_available && !session.paused && session.can_send === false;
   useEffect(() => {
     if (!needsConnection) { setConnectionError(""); setConnectionProgress(""); return; }
     setConnectionError("");
@@ -699,13 +715,65 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     input.style.height = "24px";
     input.style.height = Math.min(input.scrollHeight, 144) + "px";
   }, [draft]);
-  const dispatchMessage = useCallback(async (item) => {
+  // What becomes of a message that was not accepted.
+  const settleFailure = useRef(null);
+  settleFailure.current = (error, item) => {
+    if (refusedByDesktop(error, item) && error.status === 409) {
+      desktopMisses.current++;
+      if (!latest.current?.claude_desktop) setDesktopLost(true);
+    }
+    const next = reconcileDispatchError({
+      error,
+      item,
+      draft: draftRef.current,
+      queue: queueRef.current,
+      previousConflictId: conflictIdRef.current,
+      desktopLost: Boolean(latest.current?.claude_desktop) && desktopMisses.current > 1,
+    });
+    conflictIdRef.current = next.conflictId;
+    setRefused(Boolean(next.refused));
+    if (!next.keepPending) {
+      submission.current = null;
+      setPendingMessage(null);
+    }
+    if (next.draft !== draftRef.current) {
+      draftRef.current = next.draft;
+      setDraft(next.draft);
+    }
+    if (next.queue !== queueRef.current) {
+      queueRef.current = next.queue;
+      setQueue(next.queue);
+    }
+    const nextPaused = next.paused || queuePausedRef.current;
+    if (next.paused && !queuePausedRef.current) {
+      queuePausedRef.current = true;
+      setQueuePaused(true);
+    }
+    if (nextPaused || queueRef.current.length === 0) {
+      waitingTurnIdRef.current = null;
+    } else if (next.keepPending) {
+      waitingTurnIdRef.current = item.request_id;
+    } else {
+      waitingTurnIdRef.current = activeTurnIdForQueue(latest.current, submission.current);
+    }
+    setWaitingSync(next.waitingSync);
+    persistDraftState(draftRef.current, submission.current, queueRef.current, nextPaused, waitingTurnIdRef.current);
+    setUncertain(next.uncertain);
+    setActionError(next.actionError);
+    if (!next.uncertain) setSendProgress("");
+    if (next.reload) setReload((n) => n + 1);
+  };
+  const dispatchMessage = useCallback(async (message) => {
     if (actionBusy.current) return;
-    actionBusy.current = true; setBusy(true); setActionError("");
+    actionBusy.current = true; setBusy(true); setActionError(""); setRefused(false);
     setSendProgress(mobileText("正在发送消息…"));
+    // Where it goes is decided now; it may have waited here for a while.
+    const { desktop: _, ...rest } = message;
+    const item = throughDesktopRef.current ? { ...rest, desktop: true } : rest;
     try {
       follow.current = true;
       const generation = latest.current?.generation;
+      if (item.now) hurried.current = latest.current?.turns?.at(-1)?.id || "";
       submission.current = item;
       setPendingMessage(item);
       if (queueRef.current.length > 0 && !queuePausedRef.current) {
@@ -713,52 +781,32 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
       }
       persistDraftState(draftRef.current, item, queueRef.current, queuePausedRef.current, waitingTurnIdRef.current);
       const snapshot = await request(sessionPath(id) + "/messages", { body: item });
+      desktopMisses.current = 0;
       if (live.current) { conflictIdRef.current = null; accept(snapshot, generation); setReload(n => n + 1); }
     } catch (error) {
       if (!live.current) return;
       if (accessDenied(error)) onDenied(error);
-      else if (submission.current) {
-        const next = reconcileDispatchError({
-          error,
-          item,
-          draft: draftRef.current,
-          queue: queueRef.current,
-          previousConflictId: conflictIdRef.current,
-        });
-        conflictIdRef.current = next.conflictId;
-        if (!next.keepPending) {
-          submission.current = null;
-          setPendingMessage(null);
-        }
-        if (next.draft !== draftRef.current) {
-          draftRef.current = next.draft;
-          setDraft(next.draft);
-        }
-        if (next.queue !== queueRef.current) {
-          queueRef.current = next.queue;
-          setQueue(next.queue);
-        }
-        const nextPaused = next.paused || queuePausedRef.current;
-        if (next.paused && !queuePausedRef.current) {
-          queuePausedRef.current = true;
-          setQueuePaused(true);
-        }
-        if (nextPaused || queueRef.current.length === 0) {
-          waitingTurnIdRef.current = null;
-        } else if (next.keepPending) {
-          waitingTurnIdRef.current = item.request_id;
-        } else {
-          waitingTurnIdRef.current = activeTurnIdForQueue(latest.current, submission.current);
-        }
-        setWaitingSync(next.waitingSync);
-        persistDraftState(draftRef.current, submission.current, queueRef.current, nextPaused, waitingTurnIdRef.current);
-        setUncertain(next.uncertain);
-        setActionError(next.actionError);
-        if (!next.uncertain) setSendProgress("");
-        if (next.reload) setReload((n) => n + 1);
-      }
+      else if (submission.current) settleFailure.current(error, item);
     } finally { actionBusy.current = false; if (live.current) setBusy(false); }
   }, [id, accept, onDenied, persistDraftState]);
+  // The same as "send now" in the terminal and in Claude Desktop: Claude
+  // does not finish the step under way first.
+  const hurryQueued = useCallback(item => {
+    if (actionBusy.current) return;
+    removeQueuedRef.current(item.request_id);
+    void dispatchMessage({ ...item, note: true, now: true });
+  }, [dispatchMessage]);
+  const hurryWaiting = useCallback(async item => {
+    if (actionBusy.current) return;
+    actionBusy.current = true; setBusy(true); setActionError("");
+    hurried.current = latest.current?.turns?.at(-1)?.id || "";
+    try {
+      await request(sessionPath(id) + "/messages", { body: { request_id: crypto.randomUUID(), text: item.text, waiting: item.id, now: true, ...(throughDesktopRef.current ? { desktop: true } : {}) } });
+    } catch (error) {
+      if (!live.current) return;
+      if (accessDenied(error)) onDenied(error); else setActionError(sessionFailureMessage(error));
+    } finally { actionBusy.current = false; if (live.current) { setBusy(false); setReload(n => n + 1); } }
+  }, [id, onDenied]);
   const removeQueued = useCallback((requestId) => {
     const nextQueue = removeQueuedMessage(queueRef.current, requestId);
     queueRef.current = nextQueue;
@@ -774,6 +822,8 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     }
     persistDraftState(draftRef.current, submission.current, nextQueue, nextPaused, waitingTurnIdRef.current);
   }, [persistDraftState]);
+  const removeQueuedRef = useRef(removeQueued);
+  removeQueuedRef.current = removeQueued;
   const retry = useCallback((waitForSync = false) => {
     readFailures.current = 0;
     setReadError("");
@@ -787,7 +837,7 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     waitingTurnIdRef.current = queueRef.current.length > 0 ? activeTurnIdForQueue(latest.current, submission.current) : null;
     setQueuePaused(false);
     setWaitingSync(false);
-    setActionError("");
+    setActionError(""); setRefused(false);
     persistDraftState(draftRef.current, submission.current, queueRef.current, false, waitingTurnIdRef.current);
     if (shouldRetryOnQueueAction({ readError, connectionError, uncertain, confirming })) {
       retry(!uncertain);
@@ -798,6 +848,7 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
       visible,
       ready,
       session,
+      desktop: throughDesktop,
       running,
       busy: busy || actionBusy.current,
       confirming,
@@ -815,54 +866,34 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     waitingTurnIdRef.current = rest.length > 0 ? head.request_id : null;
     persistDraftState(draftRef.current, submission.current, rest, queuePausedRef.current, waitingTurnIdRef.current);
     void dispatchMessage(head);
-  }, [visible, ready, session, running, busy, confirming, uncertain, readProgress, readError, waitingSync, queue, queuePaused, dispatchMessage, persistDraftState]);
-  const addPhotos = event => {
-    const files = [...event.target.files || []].filter(file => file.type.startsWith("image/"));
-    event.target.value = "";
-    // One at a time: a decoded photo takes tens of megabytes.
-    let previous = Promise.resolve();
-    const chosen = files.slice(0, attachmentLimit).map(file => {
-      const bytes = previous.then(() => preparePhoto(file));
-      previous = bytes.catch(() => {}); // Reported when it is sent.
-      return { id: crypto.randomUUID(), bytes, url: URL.createObjectURL(file) };
-    });
-    setPhotos(old => [...old, ...chosen].slice(0, attachmentLimit));
-  };
-  const removePhoto = photo => { URL.revokeObjectURL(photo.url); setPhotos(old => old.filter(item => item !== photo)); };
-  const send = async (event) => {
+  }, [visible, ready, session, throughDesktop, running, busy, confirming, uncertain, readProgress, readError, waitingSync, queue, queuePaused, dispatchMessage, persistDraftState]);
+  const send = async (event, now = false) => {
     event?.preventDefault();
-    const text = draft.trim();
-    if ((!text && !photos.length) || uploading || !ready || !session || session.single_turn || session.paused || (session.can_send === false && !liveView)) return;
-    if (liveView && session.claude_desktop && takeover !== "accepted" && !preference(takeoverNoticed)) { setTakeover("ask"); return; }
-    if (!photos.length) return submit(text);
-    const controller = upload.current = new AbortController();
-    const paths = [];
+    const text = draft.trim(), chosen = attachments.items;
+    if ((!text && !chosen.length) || attachments.uploading !== null || !ready || !session || session.single_turn || session.paused || (!reachable && !liveView)) return;
+    if (liveView && session.claude_desktop && !throughDesktop && takeover !== "accepted" && !preference(takeoverNoticed)) { setTakeover("ask"); return; }
+    if (!chosen.length) return submit(text, now);
     setActionError("");
-    try {
-      for (const [index, photo] of photos.entries()) {
-        const show = ratio => setUploading(Math.round((index + ratio) / photos.length * 100));
-        show(0);
-        photo.path ||= await uploadPhoto(id, await photo.bytes, { signal: controller.signal, onProgress: show });
-        paths.push(photo.path);
-      }
-    } catch (error) {
-      if (!live.current || controller.signal.aborted) return;
-      if (accessDenied(error)) onDenied(error); else setActionError(mobileText("图片未发送：{0}", error.message));
+    let stored;
+    try { stored = await attachments.send(); }
+    catch (error) {
+      if (!live.current) return;
+      if (accessDenied(error)) onDenied(error); else setActionError(mobileText("附件未发送：{0}", error.message));
       return;
-    } finally { if (live.current) setUploading(null); }
-    if (!live.current) return;
-    photos.forEach(photo => URL.revokeObjectURL(photo.url));
-    setPhotos([]);
+    }
+    if (!stored || !live.current) return;
+    attachments.clear();
     // The session went on during the upload: send with what is known now.
-    submitLatest.current(withAttachments(draftRef.current.trim() || mobileText("请看这张图片。"), paths));
+    const words = stored.every(item => item.kind === "image") ? mobileText("请看这张图片。") : mobileText("请看这些附件。");
+    submitLatest.current(withAttachments(draftRef.current.trim() || words, stored), now);
   };
-  const submit = async (text) => {
-    const steering = steer && running && session.can_send !== false && !(actionBusy.current || busy || confirming || uncertain || readError);
-    const item = { request_id: crypto.randomUUID(), text, ...(steering ? { note: true } : {}) };
+  const submit = async (text, now) => {
+    const steering = (now || steer) && running && reachable && !(actionBusy.current || busy || confirming || uncertain || readError);
+    const item = { request_id: crypto.randomUUID(), text, ...(steering ? { note: true, ...(now ? { now: true } : {}) } : {}) };
     draftRef.current = "";
     setDraft("");
     follow.current = true;
-    if (steering || session.can_send !== false && canSendImmediately({
+    if (steering || reachable && canSendImmediately({
       running,
       busy: actionBusy.current || busy,
       confirming,
@@ -945,9 +976,10 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
   const approval = last?.status === "running" && last.approval?.id && last.approval.id !== decided ? last.approval : null;
   const step = running && !approval ? currentStep(turnItems(last)) : null;
   const statusText = !session ? "" : session.paused ? tr("已暂停") : approval ? mobileText("等你批准")
+    : session.external_waiting && session.claude_desktop ? mobileText("在 Desktop 中等你确认")
     : running ? (step ? [stepLabel(step, true), stepTarget(step)].filter(Boolean).join(" ") : labels[last.status])
     : session.claude_desktop ? (session.external_busy ? mobileText("Desktop 正在运行") : mobileText("在 Desktop 中打开")) : last ? labels[last.status] : mobileText("就绪");
-  const tone = session?.paused || approval ? "warn" : running || session?.external_busy ? "live" : ["failed", "interrupted", "stopped"].includes(last?.status) ? "bad" : "";
+  const tone = session?.paused || approval || session?.external_waiting ? "warn" : running || session?.external_busy ? "live" : ["failed", "interrupted", "stopped"].includes(last?.status) ? "bad" : "";
   const headerContent = <>
     <div className="chat-header chat-header--inline">
       {onBack && <button type="button" className="icon-button" aria-label={mobileText("返回会话列表")} onClick={onBack}><ArrowLeft size={18} /></button>}
@@ -959,23 +991,26 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     {session && <button type="button" className="icon-button" aria-label={mobileText("会话选项")} title={mobileText("会话选项")} onClick={() => onSheet({kind:"session"})}><MoreHorizontal size={21} /></button>}
   </>;
   const placeholder = session?.paused ? tr("Claude 已暂停") : running ? (steer ? mobileText("补充说明，Claude 会边做边看") : mobileText("输入后排队，本轮结束发送"))
-    : session?.claude_desktop ? mobileText("发消息，转到手机继续") : willQueue ? mobileText("可继续输入，将按顺序排队发送") : mobileText("给 Claude Code 发消息");
+    : session?.claude_desktop && !throughDesktop ? mobileText("发消息，转到手机继续") : willQueue ? mobileText("可继续输入，将按顺序排队发送") : mobileText("给 Claude Code 发消息");
   // The conversation reports a new model or mode only with its next turn.
   const chosen = switched && switched.turn === last?.id
     ? { ...session, options: switched.options, current: { ...session?.current, ...Object.fromEntries(Object.entries(switched.options).filter(([, value]) => value)) } }
     : session;
+  const hasMessage = Boolean(draft.trim() || attachments.items.length);
   const chooseSteer = value => { setSteerChoice(value); setPreference(steerPreference, value ? "steer" : "queue"); };
   return <>
     {headerSlot ? createPortal(headerContent, headerSlot) : <section className="chat-header chat-header--bar">{headerContent}</section>}
     {!uncertain && (readError || connectionError) && <Notice onRetry={() => retry(true)} label={mobileText("再次连接")}>{readError || connectionError}</Notice>}
     {(sendProgress || connectionProgress || readProgress) && <p className="progress-line" role="status"><LoaderCircle size={14} className="spin" />{sendProgress || tr(connectionProgress) || readProgress}</p>}
     {session?.connection_notice && session.connection_notice !== connectionProgress && <Notice>{mobileBackendText(session.connection_notice)}</Notice>}
+    {session?.external_waiting && desktopRuns && takeover !== "accepted" && <Notice onRetry={() => setTakeover("ask")} icon={Smartphone} label={mobileText("转到手机继续")}>
+      {mobileText("Claude Desktop 正在等你确认一项操作。可以在电脑上处理，也可以转到手机上确认。")}</Notice>}
     <section className="transcript" ref={transcript} aria-label={mobileText("会话消息")} onScroll={onScroll}>
       {session?.history_truncated && <p className="note history-note">{mobileText("手机显示的历史已截断，完整内容保存在电脑 Claude Code 中。")}</p>}
       {!session && !readError && <Empty icon={LoaderCircle} title={mobileText("正在读取会话…")} />}
       {session && !session.turns?.length && !showPending && !queue.length && <Empty icon={Terminal} title={mobileText("发送第一条消息")}>{mobileText("Claude Code 会在所选项目中处理你的请求。")}</Empty>}
       <TranscriptContext.Provider value={transcriptContext}><DetailContext.Provider value={openDetail}>
-      {session?.turns?.map((turn) => <Turn key={turn.id} turn={turn.approval?.id === decided && turn.approval ? {...turn, approval:null} : turn} sessionID={id} latest={turn.id === last.id} onDenied={onDenied} preview={preview} onPreview={onPreview} />)}
+      {session?.turns?.map((turn) => <Turn key={turn.id} turn={turn.approval?.id === decided && turn.approval ? {...turn, approval:null} : turn} sessionID={id} latest={turn.id === last.id} onDenied={onDenied} preview={preview} onPreview={onPreview} onHurry={canHurry && reachable && !busy && turn.id === last.id ? hurryWaiting : undefined} />)}
       {showPending && <article className="message user queued" aria-label={mobileText("正在发送的消息")}>
         <div className="queued-meta">
           <span>{uncertain ? (confirming ? mobileText("确认送达中…") : mobileText("送达未确认")) : mobileText("发送中…")}</span>
@@ -987,6 +1022,7 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
           <span>{queuePaused ? mobileText("已暂停排队 · 第 {0} 条", index + 1) : mobileText("排队中 · 第 {0} 条", index + 1)}</span>
           <div className="queued-actions">
             {queuePaused && index === 0 && <button type="button" className="queued-resume" onClick={resumeQueue}>{mobileText("继续发送")}</button>}
+            {canHurry && running && reachable && !approval && !uncertain && <button type="button" className="queued-resume" title={mobileText("不等当前步骤，让 Claude 马上处理")} disabled={busy} onClick={() => hurryQueued(item)}><Zap size={12} />{mobileText("立即发送")}</button>}
             <button type="button" className="queued-cancel" aria-label={mobileText("取消排队消息")} title={mobileText("取消发送")} onClick={() => removeQueued(item.request_id)}><X size={14} /></button>
           </div>
         </div>
@@ -995,31 +1031,24 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     </section>
     <form className="compose" onSubmit={send}>
       {behind && <button type="button" className="jump-latest" onClick={jump}><ArrowDown size={16} />{mobileText("回到最新")}</button>}
-      {actionError && <Notice onRetry={uncertain ? () => retry(false) : undefined} label={mobileText("再次连接")}>{tr(actionError)}</Notice>}
+      {actionError && <Notice onRetry={uncertain ? () => retry(false) : refused ? () => setTakeover("ask") : undefined} icon={refused && !uncertain ? Smartphone : undefined}
+        label={refused && !uncertain ? mobileText("转到手机继续") : mobileText("再次连接")}>{tr(actionError)}</Notice>}
       {session?.single_turn && <p className="note">{mobileText("当前凭据或路由只能验证本轮。请返回会话列表，新建会话后继续。")}</p>}
       {!ready && <p className="note">{mobileText("请在电脑上启动 Cage 环境。")}</p>}
       {session?.paused && <PausedSession id={id} request={request} disabled={!ready || busy}
         onContinued={snapshot => accept(snapshot, session.generation)} />}
       {approval && <Approval key={approval.id} approval={approval} busy={busy || session.paused} feedback={approvalFeedback?.id === approval.id ? approvalFeedback : null}
         onDecide={(allow) => decide(last.id, approval.id, allow)} />}
-      {running && !session.paused && !approval && canSteer && draft.trim() && <div className="send-choice" role="group" aria-label={mobileText("运行中发送方式")}>
+      {running && !session.paused && !approval && canSteer && (draft.trim() || attachments.items.length > 0) && <div className="send-choice" role="group" aria-label={mobileText("运行中发送方式")}>
         <button type="button" aria-pressed={steer} onClick={() => chooseSteer(true)}><CornerDownRight size={15} />{mobileText("现在补充")}</button>
         <button type="button" aria-pressed={!steer} onClick={() => chooseSteer(false)}><ListEnd size={15} />{mobileText("排队发送")}</button>
+        {canHurry && reachable && <button type="button" className="send-now" title={mobileText("不等当前步骤，让 Claude 马上处理")} disabled={busy || uncertain || attachments.uploading !== null} onClick={() => send(null, true)}><Zap size={15} />{mobileText("立即发送")}</button>}
       </div>}
-      {photos.length > 0 && <ul className="photo-tray" aria-label={mobileText("待发送的图片")}>
-        {photos.map((photo, index) => <li key={photo.id}><img src={photo.url} alt={mobileText("图片 {0} / {1}", index + 1, photos.length)} />
-          {uploading === null && <button type="button" aria-label={mobileText("移除图片")} onClick={() => removePhoto(photo)}><X size={14} /></button>}</li>)}
-        {uploading !== null && <li className="photo-progress" role="status"><LoaderCircle size={15} className="spin" />{mobileText("正在上传 {0}%", uploading)}
-          <button type="button" onClick={() => upload.current?.abort()}>{mobileText("取消")}</button></li>}
-      </ul>}
+      <AttachmentTray attachments={attachments} />
       <div className={canAttach ? "composer-field with-attach" : "composer-field"} onClick={event => {
         if (event.target === event.currentTarget) composerInput.current?.focus();
       }}>
-        {canAttach && <>
-          <button type="button" className="composer-action plain" aria-label={mobileText("添加图片")} title={mobileText("添加图片")} disabled={!ready || !session || session.paused || uploading !== null || photos.length >= attachmentLimit} onClick={() => onSheet({kind:"attach"})}><Plus size={22} /></button>
-          <input ref={album} type="file" accept="image/*" multiple hidden onChange={addPhotos} />
-          <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={addPhotos} />
-        </>}
+        {canAttach && <AttachmentButton attachments={attachments} disabled={!ready || !session || session.paused} open={sheet?.kind === "attach"} onOpen={() => onSheet({kind:"attach"})} onClose={closeSheet} />}
         <textarea ref={composerInput} aria-label={mobileText("消息")} rows="1" placeholder={placeholder} value={draft} disabled={!canEditDraft({ ready, session })}
           onFocus={() => setComposing(true)}
           onChange={(e) => {
@@ -1030,8 +1059,8 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
           }} onKeyDown={(e) => {
             if (e.key === "Enter" && !e.nativeEvent.isComposing && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void send(); }
           }} />
-        {running && !session?.paused && <button type="button" className={draft.trim() || photos.length ? "composer-action secondary" : "composer-action"} aria-label={last.status === "stopping" ? mobileText("正在停止") : mobileText("停止运行")} title={last.status === "stopping" ? mobileText("正在停止") : mobileText("停止运行")} disabled={busy || last.status !== "running"} onClick={stop}><Square size={15} fill="currentColor" /></button>}
-        {(!running || draft.trim() || photos.length > 0) && <button type="submit" className="composer-action" aria-label={running && steer ? mobileText("现在补充") : willQueue ? mobileText("加入待发队列") : mobileText("发送")} title={running && steer ? mobileText("现在补充") : willQueue ? mobileText("加入待发队列") : mobileText("发送")} disabled={!ready || !session || session.single_turn || session.paused || (session.can_send === false && !liveView) || uploading !== null || !draft.trim() && !photos.length}><ArrowUp size={21} /></button>}
+        {running && !session?.paused && <button type="button" className={draft.trim() || attachments.items.length ? "composer-action secondary" : "composer-action"} aria-label={last.status === "stopping" ? mobileText("正在停止") : mobileText("停止运行")} title={last.status === "stopping" ? mobileText("正在停止") : mobileText("停止运行")} disabled={busy || last.status !== "running"} onClick={stop}><Square size={15} fill="currentColor" /></button>}
+        {(!running || draft.trim() || attachments.items.length > 0) && <button type="submit" className="composer-action" aria-label={running && steer ? mobileText("现在补充") : willQueue ? mobileText("加入待发队列") : mobileText("发送")} title={running && steer ? mobileText("现在补充") : willQueue ? mobileText("加入待发队列") : mobileText("发送")} disabled={!ready || !session || session.single_turn || session.paused || (!reachable && !liveView) || attachments.uploading !== null || !draft.trim() && !attachments.items.length}><ArrowUp size={21} /></button>}
       </div>
     </form>
     {sheet?.kind === "detail" && <DetailSheet sessionID={id} target={sheet} onClose={closeSheet} onDenied={onDenied} />}
@@ -1047,17 +1076,13 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
       }} />}
       <SessionAccount id={id} request={request} visible={visible} paused={session.paused} onChanged={() => setReload(n => n + 1)} defaultOpen />
     </Sheet>}
-    {sheet?.kind === "attach" && <Sheet title={mobileText("添加图片")} onClose={closeSheet}>
-      <div className="attach-choices">
-        <button type="button" onClick={() => { camera.current.click(); closeSheet(); }}><Camera size={24} />{mobileText("拍照")}</button>
-        <button type="button" onClick={() => { album.current.click(); closeSheet(); }}><Images size={24} />{mobileText("从相册选择")}</button>
-      </div>
-      <p className="note">{mobileText("图片保存在这段会话的私有目录，不会放进你的项目。")}</p>
-    </Sheet>}
     {takeover === "ask" && <Sheet title={mobileText("转到手机继续？")} onClose={() => setTakeover(false)}>
-      <p>{mobileText("这段会话正在电脑的 Claude Desktop 里打开。发送后会由 Cage 接着运行，Desktop 那边的运行会结束，历史会保留。")}</p>
+      <p>{mobileText("这段会话正在电脑的 Claude Desktop 里打开。转到手机后由 Cage 接着运行，Desktop 那边的运行会结束，历史会保留。Desktop 正忙时，会等这一轮结束。")}</p>
       <div className="approval-actions"><button type="button" className="action secondary" onClick={() => setTakeover(false)}>{mobileText("取消")}</button>
-        <button type="button" className="action primary" onClick={() => { setPreference(takeoverNoticed, "1"); setTakeover("accepted"); void send(); }}>{mobileText("发送并继续")}</button></div>
+        <button type="button" className="action primary" onClick={() => {
+          setTakeover("accepted");
+          if (refused) resumeQueue(); else if (hasMessage) { setPreference(takeoverNoticed, "1"); void send(); }
+        }}>{hasMessage || queue.length > 0 ? mobileText("发送并继续") : mobileText("转到手机继续")}</button></div>
     </Sheet>}
   </>;
 }

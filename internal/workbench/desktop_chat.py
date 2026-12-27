@@ -9,6 +9,7 @@ Input and output are JSON lines. Every report has the form of the session
 follower in cli_channel.py: complete header, changed turns, their order.
 """
 import hashlib
+import http.client
 import json
 import os
 import pathlib
@@ -16,8 +17,10 @@ import re
 import secrets
 import select
 import socket
+import subprocess
 import sys
 import time
+import urllib.parse
 
 OBJECT = "\ufffc"  # stands for an embedded element in accessible text
 DEPTH = 70
@@ -117,6 +120,34 @@ class Desktop:
         except Exception:
             return False
 
+    def parent(self, node):
+        try:
+            return node.get_parent()
+        except Exception:
+            return None
+
+    def place(self, node):
+        """Left, top, width and height on the screen."""
+        try:
+            area = self.api.Component.get_extents(node, self.api.CoordType.SCREEN)
+            return (area.x, area.y, area.width, area.height) if area.width > 0 and area.height > 0 else None
+        except Exception:
+            return None
+
+    def screen(self):
+        try:
+            size = subprocess.run(["xdotool", "getdisplaygeometry"], capture_output=True, text=True, timeout=3).stdout.split()
+            return (int(size[0]), int(size[1]))
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            return None
+
+    def erase(self):
+        """Empty the box that has the focus."""
+        try:
+            return subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+a", "BackSpace"], timeout=3).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
     def application(self):
         for app in self.kids(self.api.get_desktop(0)):
             if self.name(app) == "claude-desktop":
@@ -158,6 +189,68 @@ def pieces(text, limit):
         size += width
     if part:
         yield "".join(part)
+
+
+class Files:
+    """The service of the desktop session that hands files to a window."""
+
+    SOCKET = "/run/desktop-session/files.sock"
+
+    def call(self, path, body):
+        connection = http.client.HTTPConnection("localhost", timeout=20)
+        try:
+            connection.sock = socket.socket(socket.AF_UNIX)
+            connection.sock.settimeout(20)
+            connection.sock.connect(self.SOCKET)
+            connection.request("POST", path, body)
+            answer = connection.getresponse()
+            data = answer.read()
+            return json.loads(data) if answer.status == 200 else None
+        except (OSError, ValueError, http.client.HTTPException):
+            return None
+        finally:
+            connection.close()
+
+    def drop(self, x, y, files):
+        """Drop files on a point of the screen, given as parts of its size."""
+        request = self.call("/start", json.dumps({"kind": "drop", "x": x, "y": y}))
+        if not request:
+            return False
+        for file in files:
+            query = urllib.parse.urlencode({"id": request["id"], "name": file["name"]})
+            try:
+                with open(file["path"], "rb") as stream:
+                    accepted = self.call("/upload?" + query, stream.read())
+            except OSError:
+                accepted = None
+            if not accepted:
+                self.call("/cancel", json.dumps({"id": request["id"]}))
+                return False
+        return bool(self.call("/finish", json.dumps({"id": request["id"]})))
+
+
+def discard(files):
+    """The window has copies of its own once the message is out."""
+    for file in files:
+        path = pathlib.Path(file["path"])
+        try:
+            if "cli-attachments" in path.parts and ".." not in path.parts:
+                path.unlink()
+                if re.fullmatch("[0-9a-f]{32}", path.parent.name):
+                    path.parent.rmdir()
+        except OSError:
+            pass
+
+
+def letters(value):
+    return re.sub(r"\W+", "", value)
+
+
+def same_text(shown, wanted):
+    """The box may turn some characters into formatting, so compare letters."""
+    if letters(wanted):
+        return letters(shown) == letters(wanted)
+    return "".join(shown.split()) == "".join(wanted.split())
 
 
 class Page:
@@ -310,15 +403,88 @@ class Page:
         return "\n".join("| " + " | ".join(row) + " |" for row in rows)
 
 
-class Chat(Page):
-    def __init__(self, ui):
+class Composer(Page):
+    """The box a message is written in. A page sets entry, the box itself, box
+    with its buttons and frame, which also holds what is attached."""
+
+    def __init__(self, ui, files=None):
         super().__init__(ui)
+        self.files = files or Files()
+        self.entry = self.box = self.frame = None
+
+    def button(self, pattern, root):
+        return root and self.find(root, lambda n: "button" in self.ui.role(n) and re.match(pattern, self.ui.name(n), re.I))
+
+    def attached(self):
+        return self.every(self.frame, lambda n: "button" in self.ui.role(n) and re.match(r"remove (?!queued)", self.ui.name(n), re.I)) if self.frame else []
+
+    def content(self):
+        """What the box holds: text and names of files."""
+        return (self.raw(self.entry).replace(OBJECT, "").strip(), [self.ui.name(n) for n in self.attached()]) if self.entry else ("", [])
+
+    def draft(self):
+        """Something the user has begun to write on the computer."""
+        return any(self.content())
+
+    def wait(self, test, seconds):
+        end = time.monotonic() + seconds
+        while True:
+            found = test()
+            if found or time.monotonic() > end:
+                return found
+            time.sleep(.05)
+
+    def fill(self, text, files, send):
+        """Attach the files, write the text and return the button that sends
+        them. If a part fails, what was put in is taken back."""
+        try:
+            if files:
+                self.attach(files)
+            if text:
+                if not self.ui.focus(self.entry) or not self.wait(lambda: self.ui.state(self.entry, "FOCUSED"), 2) or not self.ui.type(text):
+                    raise Refused("focus")
+                if not self.wait(lambda: same_text(self.raw(self.entry), text), 5):
+                    raise Refused("text")
+            # The button works once the files have been taken in.
+            button = self.wait(lambda: next((b for b in [self.button(send, self.box)] if b and self.ui.state(b, "ENABLED")), None), 20 if files else 3)
+            if not button:
+                raise Refused("files" if files else "page")
+            return button
+        except Refused:
+            self.clear(text)
+            raise
+
+    def attach(self, files):
+        area, size = self.ui.place(self.entry), self.ui.screen()
+        if not area or not size:
+            raise Refused("files")
+        x, y = (area[0] + area[2] / 2) / size[0], (area[1] + area[3] / 2) / size[1]
+        if not 0 < x < 1 or not 0 < y < 1 or not self.files.drop(x, y, files):
+            raise Refused("files")
+        if not self.wait(lambda: len(self.attached()) >= len(files), 10):
+            raise Refused("files")
+
+    def clear(self, text):
+        """Take back what this request put into the box, and only that."""
+        for _ in range(8):
+            button = next(iter(self.attached()), None)
+            if not button or not self.ui.press(button):
+                break
+            time.sleep(.2)
+        left = self.content()[0]
+        if left and letters(text).startswith(letters(left)) and self.ui.focus(self.entry):
+            self.ui.erase()
+
+
+class Chat(Composer):
+    def __init__(self, ui, files=None):
+        super().__init__(ui, files)
         self.app = self.nav = None
         self.area = {}  # the main area with its feed, form and title
         self.dialog = False
         self.title = self.current = ""
         self.key = ""  # the chat that the known messages belong to
-        self.known = {}  # number -> (from the user, prompt or parts)
+        self.known = {}  # number -> (from the user, prompt or parts, names of files)
         self.quiet = ()
         self.settled = 0
         self.chats = None
@@ -375,8 +541,7 @@ class Chat(Page):
         return self.area.get("form") and self.button(pattern, self.area["form"])
 
     def button(self, pattern, root=None):
-        root = root or self.app
-        return root and self.find(root, lambda n: "button" in self.ui.role(n) and re.match(pattern, self.ui.name(n), re.I))
+        return super().button(pattern, root or self.app)
 
     def chat_links(self, nav):
         return self.every(nav, lambda n: self.ui.role(n) == "link" and CHAT.search(self.ui.link(n)))
@@ -404,15 +569,17 @@ class Chat(Page):
         return " ".join(self.ui.name(title).split())[:200] if title and self.area.get("feed") else ""
 
     def message(self, article):
-        """Whether the user wrote it, and its text or its parts."""
+        """Whether the user wrote it, its text or its parts, and its files."""
         bubble = self.find(article, lambda n: "message-bubble" in self.ui.attrs(n).get("class", ""))
         heading = self.find(article, lambda n: self.tag(n) in ("h2", "h3") and "sr-only" in self.ui.attrs(n).get("class", ""))
         if bubble or (heading and self.ui.name(heading).startswith("You said")):
             parts = self.every(bubble or article, lambda n: self.tag(n) == "p") or [bubble or article]
-            return True, "\n\n".join(map(self.raw, parts))[:TEXT_LIMIT]
+            files = self.every(article, lambda n: n is not bubble and self.ui.name(n) and (
+                "cds-attachment" in self.ui.attrs(n).get("class", "").split() or self.tag(n) == "img"))
+            return True, "\n\n".join(map(self.raw, parts))[:TEXT_LIMIT], [" ".join(self.ui.name(n).split())[:200] for n in files][:20]
         parts = []
         self.blocks(article, parts)
-        return False, [{"type": kind, "text": text[:TEXT_LIMIT]} for kind, text in parts if text]
+        return False, [{"type": kind, "text": text[:TEXT_LIMIT]} for kind, text in parts if text], []
 
     def look(self):
         """Read the window once and return the header of a report."""
@@ -444,10 +611,11 @@ class Chat(Page):
         self.quiet = signature
         if self.settled < 3:
             self.remember(articles, names)
-        entry = self.composer()
+        entry = self.entry = self.composer()
+        self.box = self.frame = self.area.get("form")
         model = self.compose_button("model: ")
         return {"page": "chat" if articles else "new", "chat": key, "title": title, "busy": busy,
-                "can_send": bool(entry), "draft": bool(entry and self.raw(entry).replace(OBJECT, "").strip()),
+                "can_send": bool(entry), "draft": self.draft(),
                 "model": self.ui.name(model).partition(": ")[2][:60] if model else "",
                 "earlier": bool(self.known) and min(self.known) > 1,
                 "choice": self.dialog}
@@ -474,10 +642,10 @@ class Chat(Page):
     def turns(self, busy):
         turns = []
         for number in sorted(self.known):
-            mine, content = self.known[number]
+            mine, content, files = self.known[number]
             if mine or not turns:
                 start = number if mine else number - 1
-                turns.append({"id": "%s.%d" % (self.key, start), "prompt": content if mine else "", "status": "completed", "items": []})
+                turns.append({"id": "%s.%d" % (self.key, start), "prompt": content if mine else "", "status": "completed", "items": [], **({"prompt_files": files} if files else {})})
             if not mine:
                 turns[-1]["items"].extend(content)
         if turns and busy:
@@ -485,14 +653,6 @@ class Chat(Page):
         return turns
 
     # Operations
-
-    def wait(self, test, seconds):
-        end = time.monotonic() + seconds
-        while True:
-            found = test()
-            if found or time.monotonic() > end:
-                return found
-            time.sleep(.08)
 
     def fresh(self):
         self.listed = 0
@@ -516,6 +676,7 @@ class Chat(Page):
             self.wait(lambda: self.fresh() and not (self.nav and self.ui.state(self.nav, "SHOWING")), 3)
 
     def listing(self):
+        self.chat_tab()  # the Code page lists its sessions instead
         if self.sidebar():
             self.hide_sidebar()
 
@@ -523,7 +684,7 @@ class Chat(Page):
         """Leave the Code or Cowork page."""
         if self.fresh()["page"] != "other":
             return
-        test = lambda: self.find(self.app, lambda n: self.ui.role(n) == "radio button" and self.ui.name(n) in ("Claude", "Chat"))
+        test = lambda: self.find(self.app, lambda n: self.ui.role(n) == "radio button" and re.fullmatch(r"(Claude|Chat)(,.*)?", self.ui.name(n)))
         tab, show = test(), None
         if not tab:
             show = self.button("(show|open|expand) sidebar")
@@ -589,29 +750,25 @@ class Chat(Page):
         if button and self.ui.press(button):
             self.wait(lambda: not self.look()["busy"], 3)
 
-    def send(self, chat, text):
+    def send(self, chat, text, files=(), now=False):
         header = self.fresh()
         if header["page"] == "other" or header["chat"] != chat:
             raise Refused("changed")
+        if header["busy"] and now:
+            self.stop()
+            header = self.wait(lambda: next((h for h in [self.fresh()] if not h["busy"]), None), 6) or header
         if header["busy"]:
             raise Refused("busy")
-        entry = self.composer()
-        if not entry:
+        if not self.entry:
             raise Refused("page")
         # A draft typed on the computer is the user's, never overwrite it.
-        if header["draft"]:
+        if self.draft():
             raise Refused("draft")
-        letters = lambda value: re.sub(r"\W+", "", value)
-        if not self.ui.focus(entry) or not self.wait(lambda: self.ui.state(entry, "FOCUSED"), 2) or not self.ui.type(text):
-            raise Refused("focus")
-        if not self.wait(lambda: letters(self.raw(entry)) == letters(text), 5):
-            raise Refused("text")
-        button = self.wait(lambda: self.compose_button("send"), 2)
-        if not button or not self.ui.press(button):
-            raise Refused("unsent")
+        button = self.fill(text, files, "send")
         before = max(self.known, default=0)
-        if not self.wait(lambda: self.look()["page"] == "chat" and max(self.known, default=0) > before, 12):
+        if not self.ui.press(button) or not self.wait(lambda: self.look()["page"] == "chat" and max(self.known, default=0) > before, 12):
             raise Refused("unsent")
+        discard(files)
 
     def run(self, command):
         op, ident = command.get("op"), command.get("id", "")
@@ -620,7 +777,7 @@ class Chat(Page):
         answer = {"done": ident}
         try:
             if op == "send":
-                self.send(command.get("chat", ""), command["text"])
+                self.send(command.get("chat", ""), command.get("text", ""), command.get("files") or [], bool(command.get("now")))
             elif op == "open":
                 self.open(command["chat"])
             elif op in ("new", "stop", "earlier"):

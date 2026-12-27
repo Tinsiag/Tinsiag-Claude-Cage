@@ -33,10 +33,17 @@ export function canSendImmediately({
   );
 }
 
+// Messages of a session that belongs to Claude Desktop go through its window:
+// one it runs now, and one it ran last that nothing else has continued.
+export function inDesktop(session) {
+  return Boolean(session?.claude_desktop || session?.origin === "desktop" && !session.running && session.can_send === false);
+}
+
 export function canDrainQueue({
   visible,
   ready,
   session,
+  desktop = false,
   running,
   busy,
   confirming,
@@ -53,7 +60,7 @@ export function canDrainQueue({
     session &&
     !session.single_turn &&
     !session.paused &&
-    session.can_send !== false &&
+    (desktop || session.can_send !== false) &&
     !running &&
     !busy &&
     !confirming &&
@@ -106,8 +113,8 @@ export function removeQueuedMessage(queue, requestId) {
   return queue.filter((entry) => entry.request_id !== requestId);
 }
 
-export function shouldPauseQueueAfterTurn(prevTurn, nextTurn, queueLength) {
-  if (!queueLength || !prevTurn || !nextTurn) return false;
+export function shouldPauseQueueAfterTurn(prevTurn, nextTurn, queueLength, hurried = "") {
+  if (!queueLength || !prevTurn || !nextTurn || nextTurn.id && nextTurn.id === hurried) return false;
   if (!activeTurn(prevTurn.status)) return false;
   return abnormalTurn(nextTurn.status);
 }
@@ -119,7 +126,9 @@ export function reconcileQueueWithSnapshot({
   paused,
   waitingTurnId,
   pendingRequestId,
+  hurried = "", // the turn that a message sent at once interrupted
 }) {
+  const failed = (turn) => abnormalTurn(turn?.status) && turn.id !== hurried;
   if (!queueLength) {
     return { paused: false, waitingTurnId: null };
   }
@@ -128,13 +137,13 @@ export function reconcileQueueWithSnapshot({
   }
   const turns = snapshot?.turns || [];
   const last = turns.at(-1) || null;
-  if (shouldPauseQueueAfterTurn(prevTurn, last, queueLength)) {
+  if (shouldPauseQueueAfterTurn(prevTurn, last, queueLength, hurried)) {
     return { paused: true, waitingTurnId: null };
   }
   if (waitingTurnId) {
     const awaited = turns.find((turn) => turn.id === waitingTurnId);
     if (awaited) {
-      if (abnormalTurn(awaited.status)) {
+      if (failed(awaited)) {
         return { paused: true, waitingTurnId: null };
       }
       if (activeTurn(awaited.status)) {
@@ -148,7 +157,7 @@ export function reconcileQueueWithSnapshot({
     if (pendingRequestId && waitingTurnId === pendingRequestId) {
       return { paused: false, waitingTurnId };
     }
-    if (abnormalTurn(last?.status)) {
+    if (failed(last)) {
       return { paused: true, waitingTurnId: null };
     }
     if (activeTurn(last?.status) && last?.id) {
@@ -165,7 +174,29 @@ export function reconcileQueueWithSnapshot({
   return { paused: false, waitingTurnId: null };
 }
 
-export function reconcileDispatchError({ error, item, draft, queue, previousConflictId }) {
+// Claude Desktop did not take the message, so it is certain not to have gone
+// out. The next try gets a number of its own: the computer remembers the
+// outcome of this one. 409 says that Desktop does not have the session.
+export function refusedByDesktop(error, item) {
+  return Boolean(item?.desktop && (error?.status === 409 || error?.status === 422));
+}
+
+export function reconcileDispatchError({ error, item, draft, queue, previousConflictId, desktopLost = false, id = () => crypto.randomUUID() }) {
+  if (refusedByDesktop(error, item)) {
+    const again = error.status === 409 && !desktopLost;
+    return {
+      queue: requeueAtFront(queue, { request_id: id(), text: item.text }),
+      draft,
+      keepPending: false,
+      uncertain: false,
+      paused: !again,
+      waitingSync: again,
+      conflictId: null,
+      actionError: again ? "" : error.message || "",
+      refused: !again,
+      reload: true,
+    };
+  }
   if (error?.status === 409) {
     const nextQueue = requeueAtFront(queue, item);
     const repeated = previousConflictId === item.request_id;

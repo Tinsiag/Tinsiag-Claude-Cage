@@ -62,3 +62,13 @@ test("leaving a session cancels pending recovery before another read", async () 
   });
   assert.equal(result,false);
 });
+
+test("a message for Claude Desktop is asked about again while Claude works", async () => {
+  let message = {request_id:"original",text:"hello",desktop:true}, sends = 0;
+  const options = {signal:new AbortController().signal, pending:() => message, progress:() => {}, wait:async () => {},
+    read:async () => ({can_send:false,claude_desktop:true,turns:[{id:"t",status:"running"}]})};
+  assert.equal(await recoverPendingMessage({...options, send:async value => { assert.equal(value.request_id,"original"); sends++; message = null; }}), true);
+  assert.equal(sends,1);
+  message = {request_id:"original",text:"hello",desktop:true};
+  await assert.rejects(recoverPendingMessage({...options, send:async () => { throw Object.assign(new Error("gone"),{status:409}); }}), {status:409});
+});

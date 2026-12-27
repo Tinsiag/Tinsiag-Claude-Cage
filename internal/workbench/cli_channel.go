@@ -166,6 +166,7 @@ type terminalConversation struct {
 	ConnectionNotice    string        `json:"connection_notice"`
 	HistoryTruncated    bool          `json:"history_truncated"`
 	ExternalBusy        bool          `json:"external_busy"`
+	ExternalWaiting     bool          `json:"external_waiting"`
 	Origin              string        `json:"origin"`
 	Model               string        `json:"model"`
 	Effort              string        `json:"effort"`
@@ -747,7 +748,33 @@ func (s *Server) readTerminalConversation(ctx context.Context, id string, observ
 		observation.current = current.LoginHint
 		observation.connection = current.Connection
 	}
-	return record.snapshot(), nil
+	view := record.snapshot()
+	view.ClaudeDesktop = current.ClaudeDesktop
+	return view, nil
+}
+
+// sendToTerminal passes a phone's message to the session of a terminal.
+func (s *Server) sendToTerminal(ctx context.Context, id string, input mobileMessageRequest) (mobileSession, error) {
+	if input.Waiting != "" {
+		return s.terminalConversationAction(ctx, id, map[string]any{"action": "waiting", "request_id": input.Waiting, "now": input.Now})
+	}
+	return s.terminalConversationAction(ctx, id, map[string]any{"action": "send", "request_id": input.ID, "text": input.Text, "note": input.Note || input.Now, "now": input.Now})
+}
+
+// interruptTurn ends what Claude is doing, as Esc does in the terminal.
+func (s *Server) interruptTurn(ctx context.Context, record *mobileRecord) error {
+	terminal := s.recordTerminal(record)
+	if terminal == nil {
+		return errors.New("Claude 完成当前步骤后会看到这条消息。这段会话不在 Cage 的终端里，无法打断。")
+	}
+	terminal.mu.Lock()
+	recent := time.Since(terminal.interrupted) < 2*time.Second
+	terminal.interrupted = time.Now()
+	terminal.mu.Unlock()
+	if recent { // Esc twice opens Claude Code's menu for going back.
+		return nil
+	}
+	return terminal.enqueueInput(ctx, "\x1b")
 }
 
 func (s *Server) terminalConversationAction(ctx context.Context, id string, input map[string]any) (mobileSession, error) {
@@ -789,11 +816,14 @@ func (s *Server) terminalConversationAction(ctx context.Context, id string, inpu
 	if record.Archived {
 		return mobileSession{}, errors.New("此会话已归档，请先撤销归档")
 	}
+	now, _ := input["now"].(bool)
+	delete(input, "now")
 	input["cli_id"], input["connection"] = record.CLIID, record.Connection
 	var response struct {
-		OK    bool   `json:"ok"`
-		Held  bool   `json:"held"`
-		Error string `json:"error"`
+		OK      bool   `json:"ok"`
+		Held    bool   `json:"held"`
+		Working bool   `json:"working"`
+		Error   string `json:"error"`
 	}
 	if err := s.runCLIChannel(ctx, "rpc", input, &response); err != nil {
 		return mobileSession{}, err
@@ -801,7 +831,15 @@ func (s *Server) terminalConversationAction(ctx context.Context, id string, inpu
 	if !response.OK {
 		return mobileSession{}, errors.New(response.Error)
 	}
-	if input["action"] == "send" {
+	if now && response.Held && response.Working {
+		// The message stays with the computer. As soon as the step under way
+		// has ended, the next turn begins with it (flush_notes in serve). A new
+		// message has arrived even if the step cannot be ended.
+		if err := s.interruptTurn(ctx, record); err != nil && input["action"] == "waiting" {
+			return mobileSession{}, err
+		}
+	}
+	if action := input["action"]; action == "send" || action == "waiting" {
 		// The guest already committed this message. Return its receipt now;
 		// fetching the transcript is a separate read, not part of admission.
 		s.account.mu.Lock()
@@ -819,7 +857,7 @@ func (s *Server) terminalConversationAction(ctx context.Context, id string, inpu
 		requestID, _ := input["request_id"].(string)
 		// A message held for the working Claude joins the current turn.
 		view.Held = response.Held
-		if !response.Held && findMobileTurn(record, requestID) == nil {
+		if input["action"] == "send" && !response.Held && findMobileTurn(record, requestID) == nil {
 			text, _ := input["text"].(string)
 			view.Turns = append(view.Turns, mobileTurn{ID: requestID, Prompt: text, Status: "queued"})
 		}

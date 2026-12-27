@@ -792,6 +792,8 @@ export function localizeBackendMessage(message, localize = translate) {
   const direct = localize(trimmed);
   if (direct !== trimmed) return direct;
 
+  const stuck = trimmed.match(/^Claude Code 停在启动画面，需要在电脑的终端里确认后才能继续：\n([\s\S]+)$/);
+  if (stuck) return translateTemplate(localize, "Claude Code 停在启动画面，需要在电脑的终端里确认后才能继续：{0}", "\n" + stuck[1]) ?? trimmed;
   const updateHTTP = trimmed.match(/^更新源返回 HTTP (\d{3})，请稍后重试$/);
   if (updateHTTP) return translateTemplate(localize, "更新源返回 HTTP {0}，请稍后重试", updateHTTP[1]) ?? trimmed;
   const updateRoute = trimmed.match(/^主机网络无法连接更新源，Cage 代理也不可用：(.+)$/);

@@ -125,6 +125,7 @@
     <string name="update_package_mismatch">安装包的应用或版本不匹配。</string>
     <string name="update_signature_mismatch">安装包签名与当前应用不一致。</string>
     <string name="pick_image">选择图片</string>
+    <string name="pick_file">选择文件</string>
     <string name="task_notifications">任务通知</string>
     <string name="task_notifications_row">任务通知   ·   %1$s</string>
     <string name="state_on">已开启</string>

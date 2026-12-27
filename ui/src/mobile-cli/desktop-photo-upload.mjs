@@ -1,4 +1,5 @@
 import { mobileText } from "./language.mjs";
+import { cleanPNG } from "./attachments.mjs";
 import { desktopRequest } from "./transport.mjs";
 
 const DEFAULT_CHUNK_SIZE = 44 * 1024;
@@ -73,9 +74,9 @@ export async function preparePhotoPNG(file) {
   }
   const raw = new Uint8Array(await file.arrayBuffer());
   if (!raw.length) throw new Error(mobileText("所选图片为空。"));
-  if (isPNGHeader(raw) && raw.length <= PASSTHROUGH_PNG_BYTES) {
-    return raw;
-  }
+  // Small ones stay as they are, except for what describes them.
+  const clean = isPNGHeader(raw) && raw.length <= PASSTHROUGH_PNG_BYTES && cleanPNG(raw);
+  if (clean) return clean;
   const decoded = await decodeImageSource(file);
   try {
     if (!decoded.width || !decoded.height) throw new Error(mobileText("图片尺寸无效。"));
@@ -97,6 +98,7 @@ export async function uploadDesktopPhoto({
   sessionId,
   endpoint = "/" + sessionId + "/upload",
   bytes,
+  name, // of a file; a picture has none
   request = desktopRequest,
   signal,
   onProgress,
@@ -108,7 +110,7 @@ export async function uploadDesktopPhoto({
     throw new Error(mobileText("单张图片不能超过 20 MB。"));
   }
   const started = await request(endpoint, {
-    body: { op: "start", size: bytes.length },
+    body: { op: "start", size: bytes.length, ...(name ? { name } : {}) },
     signal,
   });
   const uploadId = started?.upload_id;
@@ -116,23 +118,31 @@ export async function uploadDesktopPhoto({
   const chunkSize = Number.isInteger(started.chunk_size) && started.chunk_size >= 4096 && started.chunk_size <= 48 * 1024
     ? started.chunk_size
     : DEFAULT_CHUNK_SIZE;
+  // Each piece waits for its answer, which takes a second over a relay. A
+  // computer that takes them in any order gets several at a time.
+  const lanes = Number.isInteger(started.parallel) ? Math.min(Math.max(started.parallel, 1), 6) : 1;
+  const failed = new AbortController();
+  const stop = () => failed.abort();
+  signal?.addEventListener("abort", stop, { once: true });
   let finished = false;
   try {
-    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-      const end = Math.min(offset + chunkSize, bytes.length);
-      const reply = await request(endpoint, {
-        body: {
-          op: "chunk",
-          upload_id: uploadId,
-          offset,
-          data: encodeBase64(bytes.subarray(offset, end)),
-        },
-        signal,
-      });
-      const received = Number.isFinite(reply?.received) ? reply.received : end;
-      onProgress?.(Math.min(1, received / bytes.length));
-    }
+    let next = 0, received = 0;
+    const lane = async () => {
+      while (next < bytes.length) {
+        if (signal?.aborted || failed.signal.aborted) throw new DOMException("Aborted", "AbortError");
+        const offset = next, end = next = Math.min(offset + chunkSize, bytes.length);
+        await request(endpoint, {
+          body: { op: "chunk", upload_id: uploadId, offset, data: encodeBase64(bytes.subarray(offset, end)) },
+          signal: failed.signal,
+        });
+        received += end - offset;
+        onProgress?.(received / bytes.length);
+      }
+    };
+    // The first failure ends the others and is the one reported.
+    let reason;
+    await Promise.allSettled(Array.from({ length: lanes }, () => lane().catch(error => { reason ??= error; stop(); })));
+    if (reason) throw reason;
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const reply = await request(endpoint, {
       body: { op: "finish", upload_id: uploadId },
@@ -146,7 +156,7 @@ export async function uploadDesktopPhoto({
       void request(endpoint, { body: { op: "cancel", upload_id: uploadId } }).catch(() => {});
     }
     throw error;
-  }
+  } finally { signal?.removeEventListener("abort", stop); }
 }
 
 export async function uploadDesktopPhotoBatch({

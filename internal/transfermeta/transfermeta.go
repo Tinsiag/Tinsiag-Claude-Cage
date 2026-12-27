@@ -32,6 +32,7 @@ const (
 	formatFLAC
 	formatMP3
 	formatBMFF
+	formatArchive // a plain ZIP, only when strict
 	formatBlocked
 )
 
@@ -39,6 +40,7 @@ const (
 type Options struct {
 	AllowUnclean bool // User explicitly accepted that original metadata may remain.
 	warning      *bool
+	strict       *strictness // see CleanAttachment
 }
 
 func optionsValue(options []Options) Options {
@@ -151,6 +153,12 @@ func Prepare(name string, src io.Reader, hint int64, options ...Options) (*Prepa
 // document. It returns the original slice when no metadata was found.
 func SanitizeBytes(name string, data []byte, options ...Options) ([]byte, error) {
 	kind := detectFormat(name, data)
+	if strict := optionsValue(options).strict; strict != nil {
+		var err error
+		if kind, err = strict.check(name, data, kind); err != nil {
+			return nil, err
+		}
+	}
 	if kind == formatBlocked {
 		if optionsValue(options).AllowUnclean {
 			optionsValue(options).markUnclean()
@@ -167,6 +175,9 @@ func SanitizeBytes(name string, data []byte, options ...Options) ([]byte, error)
 		if optionsValue(options).AllowUnclean {
 			optionsValue(options).markUnclean()
 			return data, nil
+		}
+		if optionsValue(options).strict != nil && (errors.Is(err, ErrOpaque) || errors.Is(err, ErrLegacyOffice)) {
+			return nil, err
 		}
 		return nil, errors.Join(ErrMalformed, err)
 	}
@@ -277,7 +288,7 @@ func sanitize(kind format, name string, src *os.File, dst io.Writer, size int64,
 	case formatOOXML, formatODF:
 		return sanitizeZipDoc(name, src, dst, size, kind, options)
 	case formatPDF:
-		return sanitizePDF(src, dst)
+		return sanitizePDF(src, dst, false)
 	case formatTIFF:
 		return sanitizeTIFF(src, dst, size)
 	case formatFLAC:
@@ -285,7 +296,7 @@ func sanitize(kind format, name string, src *os.File, dst io.Writer, size int64,
 	case formatMP3:
 		return sanitizeMP3(src, dst, size)
 	case formatBMFF:
-		return sanitizeBMFF(src, dst, size)
+		return sanitizeBMFF(src, dst, size, false)
 	case formatWAV:
 		return sanitizeWAV(src, dst, size)
 	}
@@ -293,6 +304,15 @@ func sanitize(kind format, name string, src *os.File, dst io.Writer, size int64,
 }
 
 func sanitizeBytes(kind format, name string, data []byte, dst io.Writer, options Options) (bool, error) {
+	strict := options.strict != nil
+	if strict && (kind == formatMP3 || kind == formatFLAC) {
+		clean, err := map[format]func([]byte) ([]byte, error){formatMP3: strictMP3, formatFLAC: strictFLAC}[kind](data)
+		if err != nil {
+			return false, err
+		}
+		_, err = dst.Write(clean)
+		return true, err
+	}
 	switch kind {
 	case formatJPEG:
 		return sanitizeJPEG(bytes.NewReader(data), dst)
@@ -302,10 +322,10 @@ func sanitizeBytes(kind format, name string, data []byte, dst io.Writer, options
 		return sanitizeGIF(bytes.NewReader(data), dst)
 	case formatWebP:
 		return sanitizeWebP(bytes.NewReader(data), dst, int64(len(data)))
-	case formatOOXML, formatODF:
+	case formatOOXML, formatODF, formatArchive:
 		return sanitizeZipBytes(name, data, dst, kind, options)
 	case formatPDF:
-		return sanitizePDF(bytes.NewReader(data), dst)
+		return sanitizePDF(bytes.NewReader(data), dst, strict)
 	case formatTIFF:
 		return sanitizeTIFF(bytes.NewReader(data), dst, int64(len(data)))
 	case formatFLAC:
@@ -313,7 +333,7 @@ func sanitizeBytes(kind format, name string, data []byte, dst io.Writer, options
 	case formatMP3:
 		return sanitizeMP3(bytes.NewReader(data), dst, int64(len(data)))
 	case formatBMFF:
-		return sanitizeBMFF(bytes.NewReader(data), dst, int64(len(data)))
+		return sanitizeBMFF(bytes.NewReader(data), dst, int64(len(data)), strict)
 	case formatWAV:
 		return sanitizeWAV(bytes.NewReader(data), dst, int64(len(data)))
 	}

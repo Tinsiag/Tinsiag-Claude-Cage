@@ -75,19 +75,35 @@ type desktopChatCommand struct {
 	Op   string `json:"op"`
 	Chat string `json:"chat,omitempty"`
 	Text string `json:"text,omitempty"`
+	// Now stops the reply under way and sends the message in its place.
+	Now bool `json:"now,omitempty"`
+	// Attached names files that were uploaded for this message.
+	Attached []string             `json:"attached,omitempty"`
+	Files    []desktopSessionFile `json:"files,omitempty"` // for the helper, never from a phone
+	// Upload is one piece of a file, see receiveAttachment.
+	Upload *mobileDesktopUploadRequest `json:"upload,omitempty"`
 	// Again marks a repeated request with the epoch the phone saw first.
 	Again string `json:"again,omitempty"`
 }
 
+// What is attached to a chat goes to Claude with the message. Until then it
+// lies in this folder, next to those of the sessions.
+const chatAttachments = "c4a7c4a7-0000-4000-8000-000000000000"
+
 var chatKey = regexp.MustCompile(`^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|t[0-9a-f]{20})?$`)
 
 func (c desktopChatCommand) valid() bool {
-	if !mobileID(c.ID) || !chatKey.MatchString(c.Chat) || c.Again != "" && !mobileID(c.Again) {
+	if !mobileID(c.ID) || !chatKey.MatchString(c.Chat) || c.Again != "" && !mobileID(c.Again) || c.Files != nil {
+		return false
+	}
+	if c.Op != "send" && (len(c.Attached) > 0 || c.Now) || c.Op != "attach" && c.Upload != nil || len(c.Attached) > maxMobileAttachments {
 		return false
 	}
 	switch c.Op {
 	case "send":
-		return strings.TrimSpace(c.Text) != "" && len(c.Text) <= chatTextLimit && utf8.ValidString(c.Text) && !strings.ContainsRune(c.Text, 0)
+		return (strings.TrimSpace(c.Text) != "" || len(c.Attached) > 0) && len(c.Text) <= chatTextLimit && utf8.ValidString(c.Text) && !strings.ContainsRune(c.Text, 0)
+	case "attach":
+		return c.Upload != nil && c.Chat == "" && c.Text == ""
 	case "open":
 		return validCLIUUID(c.Chat) && c.Text == ""
 	case "new", "stop", "earlier", "list", "start":
@@ -151,6 +167,8 @@ func (f chatFailure) Error() string {
 		return "这段聊天不在电脑侧栏的最近列表里，请先在电脑上打开它。"
 	case "earlier":
 		return "没有读到更早的消息，请重试。"
+	case "files":
+		return "附件没有添加到 Claude Desktop，消息没有发出，请重试。"
 	}
 	return "Claude Desktop 没有响应这次操作，请重试，或从「更多」打开画面查看。"
 }
@@ -485,7 +503,7 @@ func (s *Server) mobileChatLive(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) mobileChatCommand(w http.ResponseWriter, r *http.Request) {
 	var command desktopChatCommand
-	if !readJSON(w, r, &command, 48<<10) {
+	if !readJSON(w, r, &command, 72<<10) {
 		return
 	}
 	if !command.valid() {
@@ -500,9 +518,33 @@ func (s *Server) mobileChatCommand(w http.ResponseWriter, r *http.Request) {
 		s.startDesktopForChat(w)
 		return
 	}
-	outcome := s.runChatCommand(account, command)
+	if command.Op == "attach" {
+		s.receiveAttachment(w, r, *command.Upload, "chat", chatAttachments)
+		return
+	}
+	for _, path := range command.Attached {
+		_, files := desktopAttachments(`<attached_file path="`+path+`" />`, chatAttachments)
+		if len(files) != 1 {
+			http.Error(w, "附件已失效，请重新添加", http.StatusBadRequest)
+			return
+		}
+		if len(command.Attached) > 1 && strings.HasPrefix(files[0].Name, "image-1.") {
+			files[0].Name = fmt.Sprintf("image-%d%s", len(command.Files)+1, path[strings.LastIndex(path, "."):])
+		}
+		command.Files = append(command.Files, files[0])
+	}
+	command.Attached = nil
 	timeout := time.NewTimer(chatCommandWait)
 	defer timeout.Stop()
+	turn, cancel := context.WithTimeout(r.Context(), chatCommandWait)
+	defer cancel()
+	release, ok := s.useDesktopWindow(turn)
+	if !ok {
+		chatError(w, chatFailure("page"))
+		return
+	}
+	defer release()
+	outcome := s.runChatCommand(account, command)
 	select {
 	case failure := <-outcome:
 		outcome <- failure // for a repeated request

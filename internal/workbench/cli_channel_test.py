@@ -1669,6 +1669,129 @@ class ChannelTests(unittest.TestCase):
         rules = json.loads((self.root / connection / "settings.json").read_text())["permissions"]
         self.assertEqual(rules, {"allow": ["Read(/" + str(Path(stored).parent) + "/**)"]})
 
+    def test_files_keep_their_name_and_stay_in_their_session_folder(self):
+        config, folder = self.home / ".claude", "c" * 32
+        def store(name):
+            return channel.store_attachment({"cli_id": self.session, "name": name, "data": base64.b64encode(b"text").decode()})["path"]
+        stored = store(folder + "/报告 1.pdf")
+        self.assertTrue(stored.endswith("/cli-attachments/" + self.session + "/" + folder + "/报告 1.pdf"))
+        self.assertEqual((Path(stored).read_bytes(), stat.S_IMODE(os.stat(stored).st_mode), stat.S_IMODE(os.stat(Path(stored).parent).st_mode)), (b"text", 0o600, 0o700))
+        for bad in ("x.pdf", folder + "/../x.pdf", folder + "/a/b.pdf", folder + "/", folder + "/..", folder + "/.bashrc", folder + '/a".pdf', folder + "/a\n.pdf", "C" * 32 + "/x.pdf"):
+            with self.assertRaises(ValueError, msg=bad):
+                store(bad)
+        picture = channel.store_attachment({"cli_id": self.session, "name": "a" * 32 + ".png", "data": ""})["path"]
+        chat = "c4a7c4a7-0000-4000-8000-000000000000"
+        kept, unsent = [channel.store_attachment({"cli_id": chat, "name": number * 32 + "/a.txt", "data": "", "temporary": True})["path"] for number in "de"]
+        os.utime(Path(unsent).parent, (0, 0))
+        channel.store_attachment({"cli_id": chat, "name": "f" * 32 + ".png", "data": "", "temporary": True})
+        self.assertEqual((Path(kept).exists(), Path(unsent).exists(), Path(stored).exists()), (True, False, True))
+        dropped = "/run/desktop-session/uploads/%s/%s/" % (uuid.uuid4(), uuid.uuid4())
+        self.history(self.session, self.project, [
+            {"type": "user", "message": {"content": f'看这两个\n\n<attached_file path="{stored}" />\n\n<attached_image path="{picture}" />'}},
+            {"type": "user", "message": {"content": f'@"{dropped}a b.txt" @{dropped}c.zip\n比较一下 @/not/dropped.txt'}},
+            {"type": "user", "message": {"content": "@/etc/hosts 是什么"}}])
+        first, second, third = channel.view(config, self.session)["turns"]
+        self.assertEqual((first["prompt"], first["prompt_files"], len(first["prompt_images"])), ("看这两个", ["报告 1.pdf"], 1))
+        self.assertEqual((second["prompt"], second["prompt_files"]), ("比较一下 @/not/dropped.txt", ["a b.txt", "c.zip"]))
+        self.assertEqual(third["prompt"], "@/etc/hosts 是什么")
+        self.assertNotIn("prompt_files", third)
+
+    def test_messages_sent_in_desktop_wait_and_then_join_the_turn(self):
+        def image(data):
+            return {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
+        config = self.home / ".claude"
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        def register(status):
+            channel.save(config / "sessions" / f"{child.pid}.json", {"pid": child.pid, "sessionId": self.session, "entrypoint": "claude-desktop", "status": status, "startedAt": 1_000_000_000_000})
+        register("busy")
+        def view():
+            return channel.view(config, self.session, reader=channel.Transcript(path).advance(follow=True))
+        path = self.history(self.session, self.project, [{"type": "user", "timestamp": "2026-12-27T10:00:00.000Z", "message": {"content": "开始"}}])
+        def append(*rows):
+            with path.open("a") as stream:
+                stream.writelines(json.dumps({"timestamp": "2026-12-27T10:00:01.000Z", **row}) + "\n" for row in rows)
+        def queue(operation, **values):
+            return {"type": "queue-operation", "operation": operation, **values}
+        def waiting():
+            turn = view()["turns"][-1]
+            self.assertEqual(turn["status"], "running")
+            return [(item["text"], item.get("waiting", False)) for item in turn.get("items", [])]
+        append(queue("enqueue", content="先别提交"), queue("enqueue", content="<task-notification>x</task-notification>"), queue("enqueue"))
+        self.assertEqual(waiting(), [("先别提交", True), ("", True)])
+        append(queue("remove", content="先别提交", reason="absorbed_mid_turn"),
+               {"uuid": str(uuid.uuid4()), "type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": "先别提交"}},
+               queue("remove", content="看图", reason="absorbed_mid_turn"),
+               {"uuid": str(uuid.uuid4()), "type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": [image("Zmlyc3QtaW1hZ2U="), {"type": "text", "text": "看图"}]}})
+        self.assertEqual(waiting(), [("先别提交", False), ("看图", False)])
+        reference, = view()["turns"][-1]["items"][-1]["images"]
+        self.assertEqual(channel.read_message_image(config, self.session, reference, 0, 64)["data"], "Zmlyc3QtaW1hZ2U=")
+        # The turn ends, the next message starts another one.
+        append(queue("dequeue"), queue("enqueue", content="下一件"), queue("dequeue"), {"uuid": str(uuid.uuid4()), "type": "user", "message": {"content": "下一件"}})
+        self.assertEqual(waiting(), [])
+        self.assertEqual([turn["status"] for turn in view()["turns"]], ["completed", "running"])
+        # What an earlier process left behind does not wait for this one.
+        append(queue("enqueue", content="旧的"))
+        channel.save(config / "sessions" / f"{child.pid}.json", {"pid": child.pid, "sessionId": self.session, "entrypoint": "claude-desktop", "status": "waiting", "startedAt": 4_000_000_000_000})
+        shown = view()
+        self.assertEqual((shown["external_busy"], shown["external_waiting"], shown["active"], shown["awaiting_approval"], shown["turns"][-1].get("items", [])), (False, True, True, True, []))
+        register("idle")
+        shown = view()
+        self.assertEqual((shown["active"], shown["turns"][-1]["status"]), (False, "completed"))
+
+    def test_an_ended_terminal_does_not_speak_for_the_session_desktop_continues(self):
+        config, child = self.home / ".claude", subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        with channel.state_file(str(uuid.uuid4())) as state:
+            state.update(cli_id=self.session, config=str(config), workspace=self.project, pid=2 ** 22 + 1, closed=True, stopped=True, busy=True, updated_at=1000,
+                         display={"id": "m", "text": "旧的回复"}, sent=[{"id": str(uuid.uuid4()), "text": "没送到"}])
+        self.history(self.session, self.project, [{"type": "user", "timestamp": "2026-12-27T10:00:00.000Z", "message": {"content": "在 Desktop 里问"}}])
+        channel.save(config / "sessions" / f"{child.pid}.json", {"pid": child.pid, "sessionId": self.session, "entrypoint": "claude-desktop", "status": "busy"})
+        with patch.object(channel, "observed_status", return_value="running"):
+            turn, = channel.view(config, self.session)["turns"]
+        self.assertEqual((turn["prompt"], turn["status"], turn.get("items", [])), ("在 Desktop 里问", "running", []))
+
+    def test_a_terminal_stuck_at_its_start_leaves_the_session_to_desktop(self):
+        config = self.home / ".claude"
+        self.history(self.session, self.project, [{"type": "user", "message": {"content": "继续"}}])
+        children = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) for _ in range(2)]
+        for child in children:
+            self.addCleanup(lambda child=child: (child.kill(), child.wait()))
+        terminal, desktop = children
+        connection = str(uuid.uuid4())
+        with channel.state_file(connection) as state:
+            state.update(cli_id=self.session, config=str(config), workspace=self.project, pid=terminal.pid, pid_birth=channel.process_birth(terminal.pid), channel_pid=None, updated_at=time.time())
+        def row(child, entrypoint, status):
+            channel.save(config / "sessions" / f"{child.pid}.json", {"pid": child.pid, "sessionId": self.session, "entrypoint": entrypoint, "status": status, "startedAt": 1})
+        def view():
+            return channel.view(config, self.session, reader=channel.Transcript(channel.session_transcript(config, self.session)).advance(follow=True))
+        def listed():
+            rows = [json.loads(path.read_text()) for path in (config / "sessions").glob("*.json")]
+            with patch.object(channel, "running_sessions", return_value=rows):
+                item, = channel.discover({"accounts": ["default"], "workspaces": {self.project: self.project}, "fresh": True})
+            return item
+        # Alone, the terminal owns its session while it starts.
+        self.assertEqual((view()["connection"], view()["claude_desktop"], view()["external_running"]), (connection, False, False))
+        row(terminal, "cli", "idle")
+        row(desktop, "claude-desktop", "busy")
+        shown, item = view(), listed()
+        self.assertEqual((shown["connection"], shown["claude_desktop"], shown["external_busy"], shown["turns"][-1]["status"]), ("", True, True, "running"))
+        self.assertEqual((item["connection"], item["claude_desktop"], item["external_running"], item["active"]), ("", True, True, True))
+        # With its channel the terminal takes messages itself.
+        with channel.state_file(connection) as state:
+            state["channel_pid"] = os.getpid()
+        self.assertEqual((view()["connection"], view()["can_send"], view()["external_running"], listed()["external_running"]), (connection, True, False, False))
+
+    def test_view_token_follows_the_work_of_a_session_in_desktop(self):
+        config = self.home / ".claude"
+        self.history(self.session, self.project, [{"type": "user", "message": {"content": "继续"}}])
+        tokens = []
+        for status in ("busy", "waiting", "idle"):
+            channel.save(config / "sessions/1.json", {"pid": os.getpid(), "sessionId": self.session, "entrypoint": "claude-desktop", "status": status})
+            with patch.object(channel, "observed_status", return_value="running"):
+                tokens.append(channel.view_token(config, self.session)[0])
+        self.assertEqual(len(set(tokens)), 3)
+
     def test_release_stops_only_an_idle_session(self):
         config, connection = str(self.home / ".claude"), str(uuid.uuid4())
         row = {"sessionId": self.session, "pid": 4321, "cwd": self.project, "status": "idle", "kind": "interactive"}

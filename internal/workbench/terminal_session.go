@@ -72,6 +72,8 @@ type terminalSession struct {
 	stopping              chan struct{}
 	closeOnce             sync.Once
 	cliStartupDone        chan struct{}
+	cliStartupNotice      string // why the last start ended without a connection
+	interrupted           time.Time
 }
 
 func (t *terminalSession) accountID() string {

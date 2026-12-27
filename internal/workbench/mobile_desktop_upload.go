@@ -37,6 +37,8 @@ type mobileDesktopUploadRequest struct {
 	Size     int64  `json:"size,omitempty"`
 	Offset   int64  `json:"offset,omitempty"`
 	Data     string `json:"data,omitempty"`
+	// Name makes it a file of any kind; without one it is a picture.
+	Name string `json:"name,omitempty"`
 }
 
 func (s *Server) desktopUploadGuestFiles(ctx context.Context, method, path string, body io.Reader, name string) (map[string]any, error) {

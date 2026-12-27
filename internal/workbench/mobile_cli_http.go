@@ -101,6 +101,15 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 		jsonReply(w, view)
 		return
 	}
+	if automatic && !needsTerminal && view.CanSend != nil && !*view.CanSend && view.ConnectionNotice == "" {
+		if notice := s.retryCLIConnection(existing, view.ID); notice != "" {
+			http.Error(w, notice, http.StatusUnprocessableEntity)
+			return
+		}
+		view.DesktopTerminalID = existing.id
+		jsonReply(w, view)
+		return
+	}
 	if needsTerminal {
 		s.mu.Lock()
 		launcher := claudeTerminalCommand(s.preferences)
@@ -485,25 +494,32 @@ func (s *Server) mobileSessionView(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, view)
 }
 func (s *Server) mobileMessage(w http.ResponseWriter, r *http.Request) {
-	view, ok := s.authorizedMobileSession(w, r)
+	view, terminal, ok := s.authorizedMobileSessionRecord(w, r)
 	if !ok {
 		return
 	}
-	var input struct {
-		ID   string `json:"request_id"`
-		Text string `json:"text"`
-		// Note asks to hand the message to a working Claude at its next step.
-		Note bool `json:"note"`
+	if view.Archived {
+		http.Error(w, "此会话已归档，请先在设置中的已归档会话撤销归档", http.StatusGone)
+		return
 	}
+	var input mobileMessageRequest
 	if !readJSON(w, r, &input, 72<<10) {
 		return
 	}
-	if !mobileID(input.ID) || strings.TrimSpace(input.Text) == "" || len(input.Text) > mobilePromptLimit || !utf8.ValidString(input.Text) {
+	// A picture alone is a message too, and one that waits is known already.
+	if !mobileID(input.ID) || strings.TrimSpace(input.Text) == "" && input.Waiting == "" || len(input.Text) > mobilePromptLimit || !utf8.ValidString(input.Text) || strings.ContainsRune(input.Text, 0) {
 		http.Error(w, "需要有效的发送编号和 32 KiB 以内的消息", 400)
 		return
 	}
-	if s.isTerminalConversation(view.ID) {
-		result, err := s.terminalConversationAction(r.Context(), view.ID, map[string]any{"action": "send", "request_id": input.ID, "text": input.Text, "note": input.Note})
+	if terminal && input.Desktop {
+		s.sendInDesktop(w, r, view, input)
+		return
+	}
+	if terminal {
+		if view, ok = s.authorizedMobileSession(w, r); !ok {
+			return
+		}
+		result, err := s.sendToTerminal(r.Context(), view.ID, input)
 		if err != nil {
 			http.Error(w, err.Error(), 409)
 			return
@@ -552,6 +568,14 @@ func (s *Server) mobileStop(w http.ResponseWriter, r *http.Request) {
 	}
 	if !mobileID(input.ID) {
 		http.Error(w, "执行编号无效", 400)
+		return
+	}
+	if terminal && view.ClaudeDesktop {
+		if len(view.Turns) == 0 || view.Turns[len(view.Turns)-1].ID != input.ID || view.Turns[len(view.Turns)-1].Status != "running" {
+			http.Error(w, "本轮运行状态已变化，请重新读取", 409)
+			return
+		}
+		s.stopInDesktop(w, r, view)
 		return
 	}
 	if terminal {

@@ -29,14 +29,16 @@ export async function recoverPendingMessage({signal, pending, read, send, progre
       const message = pending();
       if (!message) return true;
       const busy = ["running", "queued", "stopping"].includes(snapshot?.turns?.at(-1)?.status);
-      if (snapshot && !snapshot.paused && snapshot.can_send !== false && !busy) {
+      // Claude Desktop takes one at any time and answers a repeated number
+      // with the outcome of the first try.
+      if (snapshot && !snapshot.paused && (message.desktop || snapshot.can_send !== false && !busy)) {
         await send(message);
         if (signal.aborted) return false;
         if (!pending()) return true;
       }
     } catch (error) {
       if (signal.aborted) return false;
-      if (!retryableSessionError(error) && error.status !== 409) throw error;
+      if (!retryableSessionError(error) && (error.status !== 409 || pending()?.desktop)) throw error;
     }
   }
   return false;

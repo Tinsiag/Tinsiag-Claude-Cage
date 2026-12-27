@@ -34,15 +34,25 @@ func sanitizeZipArchive(reader *zip.Reader, dst io.Writer, kind format, options 
 	writer := zip.NewWriter(dst)
 	var total uint64
 	for _, entry := range reader.File {
-		if entry.UncompressedSize64 > 64<<20 || total > 256<<20-entry.UncompressedSize64 {
+		strict := options.strict
+		if strict != nil && archiveLitter(entry.Name) {
+			continue
+		}
+		if entry.UncompressedSize64 > 64<<20 || total > 256<<20-entry.UncompressedSize64 || strict != nil && !strict.spend(entry.UncompressedSize64) {
 			return false, ErrUnsupported
 		}
 		total += entry.UncompressedSize64
 		data, err := readZipEntry(entry)
 		if err != nil {
+			if strict != nil {
+				return false, ErrOpaque // a password, or a method unknown here
+			}
 			return false, err
 		}
 		content := data
+		if strict != nil && kind == formatOOXML {
+			content = cleanOfficePart(entry.Name, data)
+		}
 		switch {
 		case kind == formatOOXML && ooxmlMetadataName(entry.Name):
 			if local := ooxmlMetadataRoot(entry.Name); local != "" {
@@ -63,6 +73,22 @@ func sanitizeZipArchive(reader *zip.Reader, dst io.Writer, kind format, options 
 		// Nested document containers need a separate recursive resource budget;
 		// deny them rather than allowing arbitrarily deep decompression.
 		nested := detectFormat(entry.Name, content)
+		if strict != nil {
+			if nested, err = strict.check(entry.Name, content, nested); err != nil {
+				return false, err
+			}
+			if nested == formatOOXML || nested == formatODF || nested == formatArchive {
+				if strict.nested <= 0 {
+					return false, ErrOpaque
+				}
+				options := options
+				options.strict = strict.inner()
+				if content, err = SanitizeBytes(entry.Name, content, options); err != nil {
+					return false, err
+				}
+				nested = formatUnknown
+			}
+		}
 		if nested == formatOOXML || nested == formatODF {
 			if !options.AllowUnclean {
 				return false, ErrUnsupported
