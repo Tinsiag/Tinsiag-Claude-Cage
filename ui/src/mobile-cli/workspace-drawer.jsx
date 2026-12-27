@@ -1,6 +1,6 @@
 import { mobileText } from "./language.mjs";
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronRight, FolderOpen, Globe2, LayoutGrid, LoaderCircle, LogOut, MessagesSquare, Monitor, Plus, Settings, Sparkles } from "lucide-react";
+import { ChevronRight, FolderOpen, Globe2, LayoutGrid, LoaderCircle, LogOut, MessageCircle, SquareTerminal, Monitor, Plus, Settings, Sparkles } from "lucide-react";
 import { InlineSelect } from "./inline-select";
 import { SessionRow, sortSessions } from "./session-row";
 
@@ -70,18 +70,20 @@ export function ProjectTree({catalog, projectPath, sessionID, expanded, toggle, 
   </section>;
 }
 
-function WorkspaceSidebarBody({active, name, ready, onTool, onExit, onSettings, nativePhone, children}) {
-  const picture = workspaceTools.some(tool => tool.id === active);
-  const [tab, setTab] = useState(picture ? "more" : "sessions");
-  useEffect(() => setTab(picture ? "more" : "sessions"), [picture]);
-  const tabs = [{id:"sessions", name:mobileText("会话"), icon:MessagesSquare}, {id:"more", name:mobileText("更多"), icon:LayoutGrid}];
+function WorkspaceSidebarBody({active, name, ready, onTool, onTab, onExit, onSettings, nativePhone, chats, children}) {
+  const section = workspaceTools.some(tool => tool.id === active) ? "more" : active === "chat" && chats ? "chat" : "sessions";
+  const [tab, setTab] = useState(section);
+  useEffect(() => setTab(section), [section]);
+  useEffect(() => onTab(tab), [onTab, tab]);
+  const tabs = [{id:"sessions", name:mobileText("会话"), icon:SquareTerminal}, ...(chats ? [{id:"chat", name:mobileText("聊天"), icon:MessageCircle}] : []),
+    {id:"more", name:mobileText("更多"), icon:LayoutGrid}];
   return <>
     <header className="drawer-heading"><h2>{name || mobileText("远程工作台")}<small className={ready ? "ready" : ""}>{ready ? mobileText("已连接") : mobileText("正在连接")}</small></h2>
       <button type="button" className="icon-button" aria-label={mobileText("设置")} title={mobileText("设置")} onClick={onSettings}><Settings size={20}/></button>
       <a className="icon-button" href={nativePhone ? "cage://home" : "/"} aria-label={mobileText("退出")} title={mobileText("退出")}
         onClick={event => {if (onExit()) event.preventDefault();}}><LogOut size={20}/></a></header>
     <div className="drawer-content">
-      {tab === "sessions" ? children : <nav className="workspace-tools" aria-label={mobileText("远程工具")}>
+      {tab === "sessions" ? children : tab === "chat" ? chats : <nav className="workspace-tools" aria-label={mobileText("远程工具")}>
         <p className="nav-note">{mobileText("以下功能传输的是电脑画面，比对话慢，也更耗流量。")}</p>
         {workspaceTools.map(({id, name:toolName, icon:Icon, note}) =>
         <button key={id} type="button" className="tool-link" aria-current={id === active ? "page" : undefined} onClick={() => onTool(id)}>

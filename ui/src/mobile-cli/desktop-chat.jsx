@@ -1,0 +1,204 @@
+import { mobileText } from "./language.mjs";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ArrowDown, ArrowUp, ChevronsUp, LoaderCircle, MessageCircle, Monitor, Plus, RefreshCw, Square } from "lucide-react";
+import { chatRequest, accessDenied } from "./transport.mjs";
+import { sessionFailureMessage } from "./session-recovery.mjs";
+import { chatProblem, chatQuery, chatTextLimit, mergeChat, pendingShown, runChatCommand } from "./desktop-chat-state.mjs";
+import { OutgoingMessage, Turn } from "./turn.jsx";
+import { TranscriptContext } from "./transcript";
+import { useTranscriptScroll } from "./transcript-scroll.mjs";
+
+const draftKey = "desktop-chat";
+
+// Follows the one Claude Desktop window of the computer. The list of chats in
+// the sidebar and the open chat share it.
+export function useDesktopChat({ enabled, refresh, onDenied }) {
+  const [state, setState] = useState(null);
+  const [problem, setProblem] = useState(null);
+  const [working, setWorking] = useState(null);
+  const [failure, setFailure] = useState("");
+  const [reload, setReload] = useState(0);
+  const latest = useRef(null), busy = useRef(false), denied = useRef(onDenied);
+  denied.current = onDenied;
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    let timer, failures = 0;
+    const poll = async () => {
+      let delay = 0;
+      try {
+        const reply = await chatRequest(chatQuery(latest.current?.live, failures), { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        failures = 0;
+        if (reply) {
+          const next = mergeChat(latest.current, reply);
+          latest.current = next || { ...latest.current, live: null };
+          if (next) setState(next);
+        }
+        setProblem(null);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (accessDenied(error)) { latest.current = null; setState(null); denied.current(error); return; }
+        const next = chatProblem(error, ++failures);
+        if (next.kind === "closed" || next.kind === "opening") { latest.current = null; setState(null); failures = 0; }
+        setProblem({ ...next, message: next.message && sessionFailureMessage(error) });
+        delay = next.delay;
+      }
+      if (delay !== null) timer = setTimeout(poll, delay);
+    };
+    void poll();
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [enabled, refresh, reload]);
+  const retry = useCallback(() => { setProblem(null); setFailure(""); setReload(n => n + 1); }, []);
+  // One operation at a time: they all work the same window.
+  const run = useCallback(async (op, values = {}) => {
+    if (busy.current) return false;
+    busy.current = true; setWorking({ op, ...values }); setFailure("");
+    try {
+      await runChatCommand({
+        command: { id: crypto.randomUUID(), op, ...values }, epoch: latest.current?.live?.epoch,
+        send: body => chatRequest("", { body }), wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
+      });
+      if (op === "start") { setProblem({ kind: "opening" }); setReload(n => n + 1); }
+      return true;
+    } catch (error) {
+      if (accessDenied(error)) denied.current(error); else setFailure(sessionFailureMessage(error));
+      return false;
+    } finally { busy.current = false; setWorking(null); }
+  }, []);
+  const show = useCallback((op, values) => {
+    const shown = latest.current;
+    if (op === "open" && shown?.page === "chat" && shown.chat === values.chat || op === "new" && shown?.page === "new") return true;
+    return run(op, values);
+  }, [run]);
+  return { state, problem, working, failure, setFailure, retry, run, show };
+}
+
+function Unavailable({ chat, ready, onPicture }) {
+  const { problem, working, failure } = chat;
+  if (!ready) return <p className="nav-note">{mobileText("请先在电脑上启动 Cage。")}</p>;
+  if (working?.op === "start" || problem?.kind === "opening") return <div className="center-message" role="status">
+    <LoaderCircle size={25} className="spin" /><strong>{mobileText("正在打开电脑上的 Claude Desktop…")}</strong></div>;
+  if (problem?.kind === "closed" || problem?.kind === "failed") return <div className="center-message" role="alert">
+    <MessageCircle size={25} strokeWidth={1.6} /><strong>{problem.kind === "closed" ? mobileText("Claude Desktop 没有打开") : mobileText("暂时不能查看聊天")}</strong>
+    {(failure || problem.kind === "failed" && problem.message) && <p className="note">{failure || problem.message}</p>}
+    {problem.kind === "closed" ? <button type="button" className="action primary" onClick={() => chat.run("start")}>{mobileText("在电脑上打开")}</button>
+      : <button type="button" className="action secondary" onClick={chat.retry}><RefreshCw size={15} />{mobileText("重新读取")}</button>}
+    {problem.kind === "failed" && <button type="button" className="action" onClick={onPicture}><Monitor size={16} />{mobileText("打开画面")}</button>}</div>;
+  return <div className="center-message" role="status"><LoaderCircle size={25} className="spin" /><strong>{problem?.kind === "retry" ? mobileText("正在重新连接电脑…") : mobileText("正在读取聊天…")}</strong></div>;
+}
+
+export function DesktopChats({ chat, ready, onShow, onPicture }) {
+  const { state, working, run } = chat;
+  const chats = state?.chats;
+  // A narrow window hides its sidebar until it is asked for.
+  const asked = useRef("");
+  useEffect(() => {
+    const epoch = state?.live?.epoch;
+    if (!epoch || state.chats || state.page === "other" || asked.current === epoch) return;
+    asked.current = epoch;
+    void run("list");
+  }, [state, run]);
+  if (!state) return <Unavailable chat={chat} ready={ready} onPicture={onPicture} />;
+  return <section className="desktop-chats" aria-label={mobileText("聊天")}>
+    <button type="button" className="tool-link" aria-current={state.page === "new" ? "page" : undefined} onClick={() => onShow("new")}><Plus size={20} /><span><strong>{mobileText("新聊天")}</strong></span></button>
+    <div className="row-heading"><h2>{mobileText("最近的聊天")}</h2><button type="button" className="icon-button" aria-label={mobileText("刷新聊天列表")} title={mobileText("刷新聊天列表")}
+      disabled={Boolean(working)} onClick={() => run("list")}>{working?.op === "list" ? <LoaderCircle size={17} className="spin" /> : <RefreshCw size={17} />}</button></div>
+    {chats?.length ? <ul className="home-sessions">{chats.map(entry => <li key={entry.id}><button type="button" className="chat-link" aria-current={state.page === "chat" && state.chat === entry.id ? "page" : undefined}
+      onClick={() => onShow("open", { chat: entry.id })}>{entry.title || mobileText("未命名的聊天")}</button></li>)}</ul>
+      : <p className="nav-note" role="status">{working?.op === "list" ? mobileText("正在读取聊天…") : mobileText("没有读到最近的聊天。")}</p>}
+    <p className="nav-note">{mobileText("和电脑上的 Claude Desktop 是同一个窗口：在这里切换，电脑也会跟着切换。")}</p>
+  </section>;
+}
+
+export function DesktopChat({ chat, drafts, ready, headerSlot, onOpenWeb, onPicture }) {
+  const { state, problem, working, failure, setFailure, run } = chat;
+  const [draft, setDraft] = useState(() => drafts.get(draftKey)?.text || "");
+  const [pending, setPending] = useState(null);
+  const input = useRef(null), alive = useRef(true), first = useRef({ id: "", height: 0 });
+  const context = useMemo(() => ({ sessionID: "", openWeb: onOpenWeb }), [onOpenWeb]);
+  const turns = state?.turns || [], last = turns.at(-1);
+  const showPending = pendingShown(pending, last);
+  const switching = working?.op === "open" || working?.op === "new";
+  const scroll = useTranscriptScroll([state, showPending, switching]);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useEffect(() => { if (pending?.sent && !showPending) setPending(null); }, [pending, showPending]);
+  useEffect(() => { scroll.follow.current = true; }, [state?.chat, scroll.follow]);
+  useLayoutEffect(() => {
+    // Earlier messages appear above. Keep the line being read in place.
+    const box = scroll.box.current, before = first.current, id = turns[0]?.id || "";
+    if (before.id && id && id !== before.id && turns.some(turn => turn.id === before.id) && !scroll.follow.current) box.scrollTop += box.scrollHeight - before.height;
+    first.current = { id, height: box.scrollHeight };
+  }, [state]);
+  useEffect(() => {
+    if (!input.current) return;
+    input.current.style.height = "24px";
+    input.current.style.height = Math.min(input.current.scrollHeight, 144) + "px";
+  }, [draft]);
+  const write = text => {
+    if (text) drafts.set(draftKey, { text }); else drafts.delete(draftKey);
+    if (alive.current) setDraft(text);
+  };
+  const busy = Boolean(state?.busy), here = state && state.page !== "other";
+  const blocked = !here ? "" : state.draft && working?.op !== "send" ? mobileText("电脑的输入框里有未发送的内容，请先在电脑上发送或清空。")
+    : state.choice ? mobileText("电脑上的 Claude Desktop 有一个窗口等你处理。") : "";
+  const sendable = here && ready && !busy && !working && !blocked && Boolean(draft.trim());
+  const send = async event => {
+    event?.preventDefault();
+    const text = draft.trim();
+    if (!sendable) return;
+    if (new TextEncoder().encode(text).length > chatTextLimit) { setFailure(mobileText("这条消息太长，请分成几条发送。")); return; }
+    write(""); setPending({ text, after: last?.id }); scroll.follow.current = true;
+    const sent = await run("send", { chat: state.chat, text });
+    if (sent) setPending(old => old && { ...old, sent: true });
+    else {
+      setPending(null);
+      const typed = drafts.get(draftKey)?.text;
+      write(typed ? text + "\n" + typed : text);
+    }
+  };
+  const title = state?.page === "new" ? mobileText("新聊天") : here && state.title || mobileText("聊天");
+  const tone = blocked ? "warn" : busy ? "live" : "";
+  const header = <>
+    <div className="chat-header chat-header--inline"><div className="chat-heading">
+      <h1 title={title}>{title}</h1>
+      {state && <p className={"chat-status " + tone} role="status"><i /><span>{busy ? mobileText("正在回复") : blocked ? mobileText("需要在电脑上处理") : "Claude Desktop"}</span>{state.model && <span className="chat-project">{state.model}</span>}</p>}
+    </div></div>
+    <button type="button" className="icon-button" aria-label={mobileText("打开画面")} title={mobileText("打开画面")} onClick={onPicture}><Monitor size={20} /></button>
+  </>;
+  return <>
+    {headerSlot ? createPortal(header, headerSlot) : <section className="chat-header chat-header--bar">{header}</section>}
+    {state && problem?.kind === "retry" && <p className="progress-line" role="status"><LoaderCircle size={14} className="spin" />{mobileText("正在重新连接电脑…")}</p>}
+    {state && problem?.kind === "failed" && <div className="notice" role="alert">{problem.message}<button type="button" className="action secondary" onClick={chat.retry}><RefreshCw size={15} />{mobileText("重新读取")}</button></div>}
+    <section className="transcript desktop-transcript" ref={scroll.box} aria-label={mobileText("聊天消息")} onScroll={scroll.onScroll}>
+      {switching ? <div className="center-message" role="status"><LoaderCircle size={25} className="spin" /><strong>{mobileText("正在切换聊天…")}</strong></div>
+        : !state ? <Unavailable chat={chat} ready={ready} onPicture={onPicture} />
+        : !here ? <div className="center-message"><MessageCircle size={25} strokeWidth={1.6} /><strong>{mobileText("电脑当前不在聊天页面")}</strong>
+          <p className="note">{mobileText("从侧栏选择一段聊天，或新建聊天。电脑窗口会跟着切换。")}</p>
+          <button type="button" className="action primary" disabled={Boolean(working)} onClick={() => run("new")}><Plus size={16} />{mobileText("新聊天")}</button></div>
+        : <TranscriptContext.Provider value={context}>
+          {state.earlier && <button type="button" className="load-earlier" disabled={Boolean(working)} onClick={() => run("earlier")}>
+            {working?.op === "earlier" ? <LoaderCircle size={15} className="spin" /> : <ChevronsUp size={15} />}{mobileText("更早的消息")}</button>}
+          {!turns.length && !showPending && <div className="center-message"><MessageCircle size={25} strokeWidth={1.6} /><strong>{mobileText("开始新聊天")}</strong></div>}
+          {turns.map(turn => <Turn key={turn.id} turn={turn} sessionID="" latest={turn === last} answering />)}
+          {showPending && <article className="message user queued" aria-label={mobileText("正在发送的消息")}>
+            <div className="queued-meta"><span>{mobileText("发送中…")}</span></div><OutgoingMessage text={pending.text} /></article>}
+        </TranscriptContext.Provider>}
+    </section>
+    <form className="compose" onSubmit={send}>
+      {scroll.behind && here && <button type="button" className="jump-latest" onClick={scroll.jump}><ArrowDown size={16} />{mobileText("回到最新")}</button>}
+      {state && failure && <div className="notice" role="alert">{failure}</div>}
+      {blocked && <div className="notice" role="status">{blocked}<button type="button" className="action secondary" onClick={onPicture}><Monitor size={15} />{mobileText("打开画面")}</button></div>}
+      <div className="composer-field">
+        <textarea ref={input} aria-label={mobileText("消息")} rows="1" value={draft} disabled={!here || !ready}
+          placeholder={busy ? mobileText("可以先写好，回复结束后发送") : mobileText("给 Claude 发消息")}
+          onChange={event => write(event.target.value)} onKeyDown={event => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void send(); }
+          }} />
+        {busy ? <button type="button" className="composer-action" aria-label={mobileText("停止回复")} title={mobileText("停止回复")} disabled={Boolean(working)} onClick={() => run("stop")}><Square size={15} fill="currentColor" /></button>
+          : <button type="submit" className="composer-action" aria-label={mobileText("发送")} title={mobileText("发送")} disabled={!sendable}>{working?.op === "send" ? <LoaderCircle size={19} className="spin" /> : <ArrowUp size={21} />}</button>}
+      </div>
+    </form>
+  </>;
+}

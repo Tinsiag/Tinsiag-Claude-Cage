@@ -36,7 +36,7 @@ const (
 
 // mobileFeatures tells a phone which newer operations this computer answers.
 // An older phone ignores them, an older computer sends none.
-var mobileFeatures = []string{"live", "steer", "attachments", "options"}
+var mobileFeatures = []string{"live", "steer", "attachments", "options", "chat"}
 
 type liveCursor struct {
 	Epoch string `json:"epoch"`
@@ -97,15 +97,28 @@ var (
 func (l *liveConversation) merge(delta terminalConversation) (urgent bool, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	known := make(map[string]mobileTurn, len(l.current.Turns))
-	for _, turn := range l.current.Turns {
+	next := l.seq + 1
+	turns, err := mergeTurns(l.current.Turns, delta.Turns, delta.Order, next)
+	if err != nil {
+		return false, err
+	}
+	before := l.current
+	delta.Turns, delta.Order = turns, nil
+	l.current, l.seq = delta, next
+	l.signalLocked()
+	return before.liveFacts() != delta.liveFacts(), nil
+}
+
+// mergeTurns applies the changed turns of a report and numbers what changed.
+func mergeTurns(current, changed []mobileTurn, order []string, next uint64) ([]mobileTurn, error) {
+	known := make(map[string]mobileTurn, len(current))
+	for _, turn := range current {
 		known[turn.ID] = turn
 	}
-	next := l.seq + 1
-	for _, turn := range delta.Turns {
+	for _, turn := range changed {
 		before, from := known[turn.ID], turn.ItemsFrom
 		if from < 0 || from > len(before.Items) {
-			return false, errLiveGap
+			return nil, errLiveGap
 		}
 		// Replies under way still read the previous slices.
 		turn.Items = append(slices.Clone(before.Items[:from]), turn.Items...)
@@ -116,19 +129,15 @@ func (l *liveConversation) merge(delta terminalConversation) (urgent bool, err e
 		turn.ItemsFrom, turn.seq = 0, next
 		known[turn.ID] = turn
 	}
-	turns := make([]mobileTurn, 0, len(delta.Order))
-	for _, id := range delta.Order {
+	turns := make([]mobileTurn, 0, len(order))
+	for _, id := range order {
 		turn, ok := known[id]
 		if !ok {
-			return false, errLiveGap
+			return nil, errLiveGap
 		}
 		turns = append(turns, turn)
 	}
-	before := l.current
-	delta.Turns, delta.Order = turns, nil
-	l.current, l.seq = delta, next
-	l.signalLocked()
-	return before.liveFacts() != delta.liveFacts(), nil
+	return turns, nil
 }
 
 // liveFacts are the parts of a session that its saved record, the session

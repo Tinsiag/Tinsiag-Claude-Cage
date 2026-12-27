@@ -103,6 +103,7 @@ type Server struct {
 	conversationDiscovered                           conversationDiscovery       // guarded by conversationMu
 	conversationViews                                map[string]conversationView // guarded by conversationMu
 	liveConversations                                liveConversations
+	desktopChats                                     desktopChats
 	mobileAttachments                                mobileAttachments
 	conversationGeneration                           atomic.Uint64
 	proxyStore                                       managedproxy.StoreReader // read-only monitor parses

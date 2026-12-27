@@ -53,5 +53,8 @@ export const browserRequest = (path, options) => requestAPI("/api/mobile/browser
 
 export const desktopRequest = (path, options) => requestAPI("/api/mobile/desktop" + path, options);
 
+// The chat shown in Claude Desktop, as text.
+export const chatRequest = (query, options) => requestAPI("/api/mobile/desktop/chat" + query, options);
+
 export const sessionPath = (id) => "/sessions/" + encodeURIComponent(id);
 export const accessDenied = (error) => error.status === 401 || error.status === 423;

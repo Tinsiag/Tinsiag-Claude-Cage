@@ -26,6 +26,9 @@ var sessionPath = regexp.MustCompile(`^/api/mobile/cli/sessions/[A-Fa-f0-9]{8}-[
 
 var surfacePath = regexp.MustCompile(`^/api/mobile/(?:browser|desktop)/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/(frame|action|close|upload)$`)
 
+// ChatPath follows the chat shown in Claude Desktop and works its controls.
+const ChatPath = "/api/mobile/desktop/chat"
+
 var epochID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 var frameQuery = regexp.MustCompile(`^after=([0-9a-f]{32})$`)
@@ -85,6 +88,9 @@ func allowed(method string, u *url.URL) bool {
 	if u.Path == NotificationPath {
 		return method == http.MethodGet && validNotificationQuery(u.RawQuery)
 	}
+	if u.Path == ChatPath {
+		return method == http.MethodPost && u.RawQuery == "" || method == http.MethodGet && validLiveQuery(u.RawQuery)
+	}
 	if u.Path == "/api/mobile/cli/sessions" && u.RawQuery == "archived=true" {
 		return method == http.MethodGet
 	}
@@ -118,15 +124,19 @@ func allowed(method string, u *url.URL) bool {
 	if method != http.MethodGet {
 		return false
 	}
-	// The live view takes the same cursor behind its own mark: 1 waits for a
-	// change, now answers at once.
+	return validLiveQuery(u.RawQuery) || validCursorQuery(u.RawQuery)
+}
+
+// The live view takes the same cursor behind its own mark: 1 waits for a
+// change, now answers at once.
+func validLiveQuery(query string) bool {
 	for _, mark := range []string{"live=1", "live=now"} {
-		if rest, live := strings.CutPrefix(u.RawQuery, mark); live {
+		if rest, live := strings.CutPrefix(query, mark); live {
 			rest, more := strings.CutPrefix(rest, "&")
 			return rest == "" && !more || more && rest != "" && validCursorQuery(rest)
 		}
 	}
-	return validCursorQuery(u.RawQuery)
+	return false
 }
 
 // Reply carries only application data. Browser cookies, redirects, hop headers

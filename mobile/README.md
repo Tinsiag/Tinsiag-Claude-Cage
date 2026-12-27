@@ -97,6 +97,12 @@ bash mobile/build.sh android-release
 
 手机浏览器按手机宽度排版网页。拖动时连续发送滚动位移，页面静止时只检查是否有变化。图像和输入经配对通道传输，反馈速度受网络往返延迟影响。支持公网 IPv4 的 HTTP 和 HTTPS。需要另开弹窗登录、上传或下载附件、播放声音的网页场景尚未接入。模拟器扫码示例用于预览侧栏和对话，测试真实窗口请用配对码连接电脑。
 
+## 用手机看 Claude Desktop 的聊天
+
+左侧栏底部的「聊天」以文字收发 Claude Desktop 的聊天，不传画面。先在电脑 Cage 更新环境组件，再重新打开 Claude Desktop。手机和电脑共用同一个窗口：在手机上切换聊天，电脑也会切换。图片、附件、切换模型和确认窗口仍用画面处理。限制见[使用指南](../docs/guide/mobile.md)。
+
+实现上，环境里的 `internal/workbench/desktop_chat.py` 通过 Linux 无障碍接口（AT-SPI）读取窗口文字并操作按钮，主机的 `mobile_chat.go` 转成与会话相同的长轮询。它不调用 claude.ai 的接口，也不读取登录凭据。
+
 ## 用手机操作 Claude Desktop
 
 在电脑的 Cage 环境中安装 Claude Desktop 并通过网络检查。已配对的手机连接电脑后打开左侧栏，点底部「更多」，再选「Claude Desktop」，等待应用画面出现。

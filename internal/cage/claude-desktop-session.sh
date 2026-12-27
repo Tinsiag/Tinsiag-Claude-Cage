@@ -159,11 +159,18 @@ lang_args=()
 if [[ "$browser_lang" =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$ ]]; then
   lang_args=("--lang=${browser_lang}")
 fi
+# Expose the window's text on the session's own bus, where Cage reads the chats
+# for a paired phone. Chromium needs both the variable and the option.
+text_args=()
+if [ -x /usr/libexec/at-spi-bus-launcher ]; then
+  export ACCESSIBILITY_ENABLED=1
+  text_args=(--force-renderer-accessibility)
+fi
 # With nounset on Bash before 4.4, expand optional arrays only when populated.
 # Desktop searches each message. A leading wildcard repeatedly scans large screenshots.
 DESKTOP_LOG_LEVEL=debug CLAUDE_ENABLE_LOGGING=1 DEBUG='current-account' \
   /usr/local/libexec/input-session /usr/bin/python3 -I /usr/local/bin/client_runtime.py claude-desktop \
-  ${scale_args[@]+"${scale_args[@]}"} ${lang_args[@]+"${lang_args[@]}"} \
+  ${scale_args[@]+"${scale_args[@]}"} ${lang_args[@]+"${lang_args[@]}"} ${text_args[@]+"${text_args[@]}"} \
   --password-store=gnome-libsecret --xdg-portal-required-version=3 \
   > >(/usr/bin/python3 -I /usr/local/lib/desktop-identity.py "$XDG_RUNTIME_DIR/account.json" ${history_args[@]+"${history_args[@]}"}) &
 app_pid=$!

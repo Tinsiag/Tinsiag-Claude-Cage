@@ -1,0 +1,47 @@
+import { mobileText } from "./language.mjs";
+import React from "react";
+import { Images } from "lucide-react";
+import { MessageBody } from "./transcript";
+import { MessageImages } from "./message-images";
+import { ChangeSummary, Steps } from "./steps";
+import { itemGroups, turnItems } from "./live-session.mjs";
+import { activeTurn as active } from "./message-queue.mjs";
+import { splitAttachments } from "./attachments.mjs";
+
+export const labels = {
+  queued: mobileText("消息已送达"),
+  running: mobileText("正在运行"), stopping: mobileText("正在停止"), completed: mobileText("已完成"),
+  failed: mobileText("运行失败"), stopped: mobileText("已停止"), interrupted: mobileText("运行中断"),
+};
+
+export const Turn = React.memo(function Turn({ turn, sessionID, latest, answering, onDenied, preview, onPreview }) {
+  const items = turnItems(turn);
+  const groups = itemGroups(items);
+  const working = latest && active(turn.status) && !turn.approval;
+  return <>
+    <article className="message user" aria-label={mobileText("你的消息")}>
+      {turn.prompt && <OutgoingMessage text={turn.prompt} />}
+      <MessageImages sessionID={sessionID} images={turn.prompt_images} onDenied={onDenied} preview={preview} onPreview={onPreview} />
+    </article>
+    <article className="message" aria-label={mobileText("回复")}>
+      {turn.items_dropped && <p className="note">{mobileText("这一轮较长，较早的步骤保存在电脑上。")}</p>}
+      {groups.map((group, index) => group.kind === "steps" ? <Steps key={group.key} items={group.items} live={working && index === groups.length - 1} />
+        : group.kind === "user" ? <div key={group.key} className="message user steered" role="note" aria-label={mobileText("运行中补充的消息")}>
+          <small>{group.item.waiting ? mobileText("Claude 完成当前步骤后收到") : mobileText("运行中补充")}</small><OutgoingMessage text={group.item.text} />
+          <MessageImages sessionID={sessionID} images={group.item.images} onDenied={onDenied} preview={preview} onPreview={onPreview} /></div>
+        : <MessageBody key={group.key} text={group.item.text} />)}
+      <MessageImages sessionID={sessionID} images={turn.images} onDenied={onDenied} preview={preview} onPreview={onPreview} />
+      {turn.truncated && <p className="note">{mobileText("本轮输出超过记录上限，仅显示已保存的部分。")}</p>}
+      {working && groups.at(-1)?.kind !== "steps" && <p className="thinking-line" role="status"><i /><i /><i /><span>{turn.status === "queued" ? mobileText("等待 Claude 开始") : answering && groups.length ? mobileText("正在回复") : mobileText("正在思考")}</span></p>}
+      {!active(turn.status) && <ChangeSummary items={items} />}
+      {turn.error && <div className="turn-error">{turn.error}</div>}
+      {turn.denied_tools?.length > 0 && <div className="turn-tools">{mobileText("以下工具需要授权，本次调用已拒绝。")}<span>{turn.denied_tools.join("、")}</span></div>}
+      {["failed", "interrupted", "stopped"].includes(turn.status) && <p className="note">{labels[turn.status]}</p>}
+    </article>
+  </>;
+});
+
+export function OutgoingMessage({ text }) {
+  const message = splitAttachments(text);
+  return <><MessageBody text={message.text} />{message.count > 0 && <p className="note photo-note"><Images size={14} />{mobileText("{0} 张图片", message.count)}</p>}</>;
+}

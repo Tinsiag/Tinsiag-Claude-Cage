@@ -63,7 +63,7 @@ func TestGuestServicesInstallAccountBrowserKeyringTools(t *testing.T) {
 			if installed := err == nil; installed != tc.install {
 				t.Fatalf("apt-get ran=%t, want %t: %s", installed, tc.install, args)
 			}
-			for _, pkg := range []string{" gnome-keyring", " libglib2.0-bin", " x11-utils"} {
+			for _, pkg := range []string{" gnome-keyring", " libglib2.0-bin", " x11-utils", " at-spi2-core", " gir1.2-atspi-2.0"} {
 				if tc.install && !strings.Contains(string(args), pkg) {
 					t.Fatalf("install lacks%s: %s", pkg, args)
 				}

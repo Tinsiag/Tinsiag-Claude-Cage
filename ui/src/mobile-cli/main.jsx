@@ -2,7 +2,7 @@ import { mobileBackendText, mobileLocale, mobileText } from "./language.mjs";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { Archive, ArrowDown, ArrowLeft, ArrowUp, Camera, CornerDownRight, Images, ListEnd, LoaderCircle, Menu, Monitor, MoreHorizontal, Plus, RefreshCw, Square, Terminal, X } from "lucide-react";
+import { Archive, ArrowDown, ArrowLeft, ArrowUp, Camera, CornerDownRight, Images, ListEnd, LoaderCircle, Menu, MessageCircle, Monitor, MoreHorizontal, Plus, RefreshCw, Square, Terminal, X } from "lucide-react";
 import { RemoteDisplay } from "./remote-browser";
 import { CodeNavigation, ProjectTree, WorkspaceDrawer, WorkspaceSidebar, workspaceTools } from "./workspace-drawer";
 import { deviceCommand } from "./device-navigation.mjs";
@@ -18,21 +18,18 @@ import { PausedSession } from "../paused-session";
 import { useTranslation } from "../interface-language.mjs";
 import "./mobile.css";
 import { IconHints } from "../icon-hints.jsx";
-import { MessageBody, TranscriptContext } from "./transcript";
-import { ChangeSummary, DetailContext, DetailSheet, Sheet, Steps, stepLabel, stepTarget } from "./steps";
-import { currentStep, itemGroups, mergeLive, turnItems, withAcknowledged } from "./live-session.mjs";
-import { MessageImages } from "./message-images";
-import { attachmentLimit, splitAttachments, withAttachments } from "./attachments.mjs";
+import { TranscriptContext } from "./transcript";
+import { DetailContext, DetailSheet, Sheet, stepLabel, stepTarget } from "./steps";
+import { currentStep, mergeLive, turnItems, withAcknowledged } from "./live-session.mjs";
+import { attachmentLimit, withAttachments } from "./attachments.mjs";
+import { OutgoingMessage, Turn, labels } from "./turn.jsx";
+import { useTranscriptScroll } from "./transcript-scroll.mjs";
+import { DesktopChat, DesktopChats, useDesktopChat } from "./desktop-chat.jsx";
 import { preference, setPreference } from "./preferences.mjs";
 import { Approval } from "./approval.jsx";
 import { preparePhoto, uploadPhoto } from "./session-photos.mjs";
 import { SessionOptions, currentOptions } from "./session-options";
 
-const labels = {
-	queued: mobileText("消息已送达"),
-  running: mobileText("正在运行"), stopping: mobileText("正在停止"), completed: mobileText("已完成"),
-  failed: mobileText("运行失败"), stopped: mobileText("已停止"), interrupted: mobileText("运行中断"),
-};
 const nativePhone = navigator.userAgent.includes("CageMobile/1");
 const phoneWorkspace = nativePhone || location.pathname === "/";
 const tabletMedia = "(min-width: 768px) and (min-height: 540px)";
@@ -47,8 +44,8 @@ function route() {
   const value = history.state?.cageCLI || (new URLSearchParams(location.search).get("page") === "archived" ? {tool:"archived"} : null);
   const id = value?.displayID || value?.browser;
   const displayID = typeof id === "string" && /^[a-f0-9-]{36}$/.test(id) ? id : "";
-  const tool = ["settings", "archived"].includes(value?.tool) ? value.tool : displayID && ["browser", "claude", "desktop"].includes(value.tool) ? value.tool : displayID ? "browser" : "code";
-  return {tool, displayID, project: typeof value?.project === "string" ? value.project : "", session: typeof value?.session === "string" ? value.session : ""};
+  const tool = ["settings", "archived", "chat"].includes(value?.tool) ? value.tool : displayID && ["browser", "claude", "desktop"].includes(value.tool) ? value.tool : displayID ? "browser" : "code";
+  return {tool, displayID, project: typeof value?.project === "string" ? value.project : "", session: typeof value?.session === "string" ? value.session : "", ...(value?.from === "chat" ? {from:"chat"} : {})};
 }
 function saveRoute(next, push) {
   history[push ? "pushState" : "replaceState"]({ ...history.state, cageCLI: next }, "");
@@ -158,6 +155,10 @@ function App() {
     };
   }, [refreshAll]);
   const sidebarVisible = wideWorkspace ? sidebarOpen : drawer;
+  const [sidebarTab, setSidebarTab] = useState("");
+  const canChat = Boolean(catalog?.features?.includes("chat"));
+  const chatting = current.tool === "chat";
+  const desktopChat = useDesktopChat({ enabled: canChat && !gate && visible && catalog.ready && (chatting || sidebarVisible && sidebarTab === "chat"), refresh, onDenied: restricted });
   const open = (project, session = "", push = false) => {
     const next = {tool: "code", displayID: "", project, session};
     pageGeneration.current++;
@@ -284,14 +285,25 @@ function App() {
     else if (tool !== current.tool || !push) {
       const id = crypto.randomUUID();
       openBrowserRequest.current = {id, url};
-      const next = {project:current.project, session, tool, displayID:id};
+      const next = {project:current.project, session, tool, displayID:id, ...(chatting || current.from ? {from:"chat"} : {})};
       pageGeneration.current++;
       saveRoute(next, push); setCurrent(next);
     }
     setDrawer(false);
   };
+  const openChat = push => {
+    const next = {tool:"chat", displayID:"", project:current.project, session};
+    pageGeneration.current++;
+    saveRoute(next, push); setCurrent(next);
+  };
+  const showChat = (op, values) => {
+    if (!chatting) openChat(true);
+    setDrawer(false);
+    void desktopChat.show(op, values);
+  };
   const leaveDisplay = () => {
     browserControls.current?.close();
+    if (current.from === "chat") { openChat(false); return; }
     open(current.project, session);
     if (!openBrowserRequest.current?.url) {
       if (wideWorkspace) setSidebarOpen(true);
@@ -361,6 +373,8 @@ function App() {
     ready: Boolean(catalog?.ready),
     name: catalog?.host || devices.devices.find(d => d.id === devices.current)?.name,
     onTool: selectTool,
+    onTab: setSidebarTab,
+    chats: canChat && <DesktopChats chat={desktopChat} ready={catalog.ready} onShow={showChat} onPicture={() => selectTool("desktop")} />,
     onSettings: openSettings,
     nativePhone,
     onExit: exitWorkspace,
@@ -383,9 +397,9 @@ function App() {
       {phoneWorkspace ? (
         current.tool === "browser" || current.tool === "claude"
           ? <div className="workspace-address-slot" ref={setAddressSlot} />
-          : current.tool === "code" && session
+          : current.tool === "code" && session || chatting && canChat
             ? <div className="topbar-chat-slot" ref={setHeaderSlot} />
-            : <div className="topbar-title-slot"><span>{archived ? mobileText("已归档会话") : current.tool === "settings" ? mobileText("设置") : activeTool?.name || "Claude Code"}</span></div>
+            : <div className="topbar-title-slot"><span>{archived ? mobileText("已归档会话") : current.tool === "settings" ? mobileText("设置") : chatting ? mobileText("聊天") : activeTool?.name || "Claude Code"}</span></div>
       ) : (
         <div className="top-actions"><div className="connection-host"><Monitor size={16} /><span>{catalog?.host || mobileText("连接电脑")}</span></div></div>
       )}
@@ -406,6 +420,10 @@ function App() {
                 : <><h1>{mobileText("设置")}</h1><button className="action secondary" onClick={() => settingsPage("archived")}><Archive size={18} />{mobileText("已归档会话")}</button></>}
             </section>
           : current.displayID ? null
+          : chatting
+            ? canChat ? <DesktopChat chat={desktopChat} drafts={drafts.current} ready={catalog.ready} headerSlot={phoneWorkspace ? headerSlot : null}
+                onOpenWeb={url => selectTool("browser", true, url)} onPicture={() => selectTool("desktop")} />
+              : <Empty icon={MessageCircle} title={mobileText("暂时不能查看聊天")}>{mobileText("请先更新电脑上的 Cage。")}</Empty>
           : session
             ? <Chat key={session} id={session} drafts={drafts.current} ready={catalog.ready} visible={visible} refresh={refresh}
               preview={current.preview} onPreview={image => {
@@ -445,33 +463,6 @@ function Elapsed({ since }) {
   return <time>{seconds >= 3600 ? Math.floor(seconds / 3600) + ":" + pad(Math.floor(seconds / 60) % 60) : Math.floor(seconds / 60)}:{pad(seconds % 60)}</time>;
 }
 
-const Turn = React.memo(function Turn({ turn, sessionID, latest, onDenied, preview, onPreview }) {
-  const items = turnItems(turn);
-  const groups = itemGroups(items);
-  const working = latest && active(turn.status) && !turn.approval;
-  return <>
-    <article className="message user" aria-label={mobileText("你的消息")}>
-      {turn.prompt && <OutgoingMessage text={turn.prompt} />}
-      <MessageImages sessionID={sessionID} images={turn.prompt_images} onDenied={onDenied} preview={preview} onPreview={onPreview} />
-    </article>
-    <article className="message" aria-label={mobileText("回复")}>
-      {turn.items_dropped && <p className="note">{mobileText("这一轮较长，较早的步骤保存在电脑上。")}</p>}
-      {groups.map((group, index) => group.kind === "steps" ? <Steps key={group.key} items={group.items} live={working && index === groups.length - 1} />
-        : group.kind === "user" ? <div key={group.key} className="message user steered" role="note" aria-label={mobileText("运行中补充的消息")}>
-          <small>{group.item.waiting ? mobileText("Claude 完成当前步骤后收到") : mobileText("运行中补充")}</small><OutgoingMessage text={group.item.text} />
-          <MessageImages sessionID={sessionID} images={group.item.images} onDenied={onDenied} preview={preview} onPreview={onPreview} /></div>
-        : <MessageBody key={group.key} text={group.item.text} />)}
-      <MessageImages sessionID={sessionID} images={turn.images} onDenied={onDenied} preview={preview} onPreview={onPreview} />
-      {turn.truncated && <p className="note">{mobileText("本轮输出超过记录上限，仅显示已保存的部分。")}</p>}
-      {working && groups.at(-1)?.kind !== "steps" && <p className="thinking-line" role="status"><i /><i /><i /><span>{turn.status === "queued" ? mobileText("等待 Claude 开始") : mobileText("正在思考")}</span></p>}
-      {!active(turn.status) && <ChangeSummary items={items} />}
-      {turn.error && <div className="turn-error">{turn.error}</div>}
-      {turn.denied_tools?.length > 0 && <div className="turn-tools">{mobileText("以下工具需要授权，本次调用已拒绝。")}<span>{turn.denied_tools.join("、")}</span></div>}
-      {["failed", "interrupted", "stopped"].includes(turn.status) && <p className="note">{labels[turn.status]}</p>}
-    </article>
-  </>;
-});
-
 function Chat({ id, drafts, ready, visible, refresh, features, projectName, sheet, onSheet, preview, onPreview, headerSlot, onOpenWeb, onDenied, onMissing, onSnapshot, onBack }) {
   const tr = useTranslation();
   const [session, setSession] = useState(null);
@@ -502,13 +493,9 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
   const conflictIdRef = useRef(null);
   const submission = useRef(drafts.get(id)?.pending || null);
   const actionBusy = useRef(false);
-  const transcript = useRef(null);
   const transcriptContext = useMemo(() => ({sessionID:id, openWeb:onOpenWeb}), [id, onOpenWeb]);
   const composerInput = useRef(null);
-  const follow = useRef(true);
-  const scrolled = useRef(0);
   const [switched, setSwitched] = useState(null);
-  const [behind, setBehind] = useState(false);
   const [composing, setComposing] = useState(false);
   const [decided, setDecided] = useState("");
   const [takeover, setTakeover] = useState(false);
@@ -705,19 +692,7 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     void connect();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [id, needsConnection, accept, onDenied, refresh, reload]);
-  useEffect(() => {
-    if (!transcript.current) return;
-    if (follow.current) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [session, queue.length, pendingMessage?.request_id]);
-  useEffect(() => {
-    // The composer grows with pictures, approvals and longer drafts.
-    const box = transcript.current;
-    const stay = () => { if (follow.current) box.scrollTop = box.scrollHeight; };
-    const observer = new ResizeObserver(stay);
-    observer.observe(box);
-    box.addEventListener("load", stay, true); // Pictures take their height late.
-    return () => { observer.disconnect(); box.removeEventListener("load", stay, true); };
-  }, []);
+  const { box: transcript, follow, behind, onScroll, jump } = useTranscriptScroll([session, queue.length, pendingMessage?.request_id]);
   useEffect(() => {
     const input = composerInput.current;
     if (!input) return;
@@ -983,7 +958,6 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     </div>
     {session && <button type="button" className="icon-button" aria-label={mobileText("会话选项")} title={mobileText("会话选项")} onClick={() => onSheet({kind:"session"})}><MoreHorizontal size={21} /></button>}
   </>;
-  const jump = () => { follow.current = true; setBehind(false); transcript.current?.scrollTo({top:transcript.current.scrollHeight, behavior:"smooth"}); };
   const placeholder = session?.paused ? tr("Claude 已暂停") : running ? (steer ? mobileText("补充说明，Claude 会边做边看") : mobileText("输入后排队，本轮结束发送"))
     : session?.claude_desktop ? mobileText("发消息，转到手机继续") : willQueue ? mobileText("可继续输入，将按顺序排队发送") : mobileText("给 Claude Code 发消息");
   // The conversation reports a new model or mode only with its next turn.
@@ -996,13 +970,7 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     {!uncertain && (readError || connectionError) && <Notice onRetry={() => retry(true)} label={mobileText("再次连接")}>{readError || connectionError}</Notice>}
     {(sendProgress || connectionProgress || readProgress) && <p className="progress-line" role="status"><LoaderCircle size={14} className="spin" />{sendProgress || tr(connectionProgress) || readProgress}</p>}
     {session?.connection_notice && session.connection_notice !== connectionProgress && <Notice>{mobileBackendText(session.connection_notice)}</Notice>}
-    <section className="transcript" ref={transcript} aria-label={mobileText("会话消息")} onScroll={(e) => {
-      // New content also leaves the end out of view. Only moving up stops following.
-      const box = e.currentTarget, up = box.scrollTop < scrolled.current; scrolled.current = box.scrollTop;
-      if (box.scrollHeight - box.scrollTop - box.clientHeight < 64) follow.current = true;
-      else if (up) follow.current = false;
-      setBehind(!follow.current);
-    }}>
+    <section className="transcript" ref={transcript} aria-label={mobileText("会话消息")} onScroll={onScroll}>
       {session?.history_truncated && <p className="note history-note">{mobileText("手机显示的历史已截断，完整内容保存在电脑 Claude Code 中。")}</p>}
       {!session && !readError && <Empty icon={LoaderCircle} title={mobileText("正在读取会话…")} />}
       {session && !session.turns?.length && !showPending && !queue.length && <Empty icon={Terminal} title={mobileText("发送第一条消息")}>{mobileText("Claude Code 会在所选项目中处理你的请求。")}</Empty>}
@@ -1093,11 +1061,5 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     </Sheet>}
   </>;
 }
-
-function OutgoingMessage({ text }) {
-  const message = splitAttachments(text);
-  return <><MessageBody text={message.text} />{message.count > 0 && <p className="note photo-note"><Images size={14} />{mobileText("{0} 张图片", message.count)}</p>}</>;
-}
-
 
 createRoot(document.getElementById("root")).render(<><IconHints /><App /></>);
