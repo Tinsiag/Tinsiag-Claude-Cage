@@ -7,6 +7,7 @@ import { accountCaption } from "./account-privacy";
 import { InlineSelect } from "./inline-select";
 import { inSelectPopup } from "./select-popup";
 import { useTranslation } from "./interface-language.mjs";
+import { terminalLimitMessage } from "./backend-message.mjs";
 import { TERMINAL_LIMIT } from "./session-order.mjs";
 import {
   autoSelectionUnavailable,
@@ -164,7 +165,7 @@ export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOffi
     <div ref={menu} id="terminal-create-menu" className="menu terminal-create-menu" role="menu" aria-label={choice.split?.side === "right" ? tr("向右拆分") : choice.split?.side === "bottom" ? tr("向下拆分") : tr("新建终端")}
       aria-describedby={atLimit ? "terminal-limit-note" : undefined}>
       {atLimit && <p id="terminal-limit-note" className="terminal-limit-note">
-        {tr("最多同时运行 {0} 个终端，请先关闭或归档不用的会话", TERMINAL_LIMIT)}
+        {tr(terminalLimitMessage, TERMINAL_LIMIT)}
       </p>}
       <button role="menuitem" disabled={busy || atLimit} onClick={() => onSelect("shell")}>
         <TerminalSquare size={16} />{tr("普通终端")}

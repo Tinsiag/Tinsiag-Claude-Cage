@@ -3,6 +3,7 @@ export function isSafetyCheckMessage(message) {
 }
 
 const waitLabels = {
+  static_ip: "等待绑定的静态 IP 恢复",
   guest_memory: "等待客机内存缓解",
   host_memory: "等待主机内存缓解",
   both_memory: "等待客机和主机内存缓解",

@@ -162,6 +162,12 @@ export function AppUpdateDialog({ updates, job, onStatus }) {
   </Modal>;
 }
 
+// The updater may already supply a full recovery instruction. Check the
+// source message so the button doesn't repeat or contradict it in any locale.
+function hasUpdateAdvice(message) {
+  return /(?:稍后重试|请重新下载|可稍后继续|可重新检测更新。|对应平台文件。)$/.test(message);
+}
+
 export function AppUpdateButton({ updates }) {
   const tr = useTranslation();
   const { state, run, available, startupFailure, coolingDown } = updates;
@@ -195,8 +201,9 @@ export function AppUpdateButton({ updates }) {
     : state.phase === "installing" ? tr("正在安装更新，完成后自动重启")
     : state.phase === "checking" ? tr("正在准备更新")
     : coolingDown ? tr("等待重试更新") : failed ? tr("重试更新") : manual ? tr("查看新版本") : state.phase === "ready" ? tr("安装已下载的更新") : tr("下载更新");
-  const hint = coolingDown ? tr("{0}，可于 {1} 后重试", state.message ? localizeBackendMessage(state.message, tr) : tr("更新源请求受限"), new Date(state.retryAt).toLocaleString(activeInterfaceLanguage()))
-    : failed ? tr("{0}，点击重试", state.message ? localizeBackendMessage(state.message, tr) : tr("更新未完成"))
+  const failureText = localizeBackendMessage(state.message, tr);
+  const hint = coolingDown ? tr("{0}，可于 {1} 后重试", !failureText || state.message === "更新源请求受限，请稍后重试" ? tr("更新源请求受限") : failureText, new Date(state.retryAt).toLocaleString(activeInterfaceLanguage()))
+    : failed ? hasUpdateAdvice(state.message) ? failureText : tr("{0}，点击重试", failureText || tr("更新未完成"))
     : busy ? label
     : manual ? tr("新版本 {0} 已发布。{1}点击打开发布页面。", state.latestVersion, state.message ? localizeBackendMessage(state.message, tr) + " " : "")
     : state.officialUpgrade ? tr("更新至 {0}。当前为本地未签名构建，更新后将切换为官方签名发行版（配置、账户、项目和虚拟机磁盘会保留，本地源码改动不会保留）。", state.latestVersion)
@@ -228,7 +235,7 @@ export function AppUpdateButton({ updates }) {
           </>
         ) : failed ? <RefreshCw size={20} /> : <ArrowDownToLine size={20} />}
       </button>}
-      {(failure || startupFailure) && <div className="app-update-error" role="alert">{localizeBackendMessage(failure || startupFailure, tr)}{visible ? coolingDown ? tr("。请等待更新源恢复后重试。") : tr("。可点击更新按钮重试。") : ""}</div>}
+      {(failure || startupFailure) && <div className="app-update-error" role="alert">{localizeBackendMessage(failure || startupFailure, tr)}{visible && !hasUpdateAdvice(failure || startupFailure) ? coolingDown ? tr("。请等待更新源恢复后重试。") : tr("。可点击更新按钮重试。") : ""}</div>}
     </>
   );
 }

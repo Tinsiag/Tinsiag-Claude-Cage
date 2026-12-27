@@ -335,7 +335,7 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
               {tr("恢复上次主机名修改")}
             </button>
           )}
-          {hostnameJob?.running && <p role="status">{tr(hostnameJob.message)}</p>}
+          {hostnameJob?.running && <p role="status"><SafetyMessage message={hostnameJob.message} /></p>}
           {hostnameJob?.error && (
             <p className="device-reset-warning" role="alert"><SafetyMessage message={hostnameJob.error} /></p>
           )}

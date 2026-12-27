@@ -101,7 +101,7 @@ try {
   await page.keyboard.press("Shift+F10");
   const instanceActions = page.getByRole("group", { name: "#01 工作账号 的操作" });
   assert.equal(await instanceActions.getByRole("button", { name: /重命名|删除/ }).count(), 0);
-  assert(await instanceActions.getByRole("button", { name: "关闭" }).evaluate(el => document.activeElement === el));
+  assert(await instanceActions.getByRole("button", { name: "移出工作区，保持运行" }).evaluate(el => document.activeElement === el));
   accounts[0].label = "研发专用";
   state.status.desktop_catalog_revision++;
   await page.getByRole("button", { name: "#01 研发专用 · 运行中", exact: true }).waitFor();

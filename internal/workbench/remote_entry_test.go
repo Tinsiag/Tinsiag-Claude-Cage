@@ -23,10 +23,7 @@ func TestServerEntryRequiresControllerConfig(t *testing.T) {
 	}
 }
 
-func TestSSHAcceptsRunningMacManifest(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("the workbench reports the actual Mac host platform")
-	}
+func TestSSHAcceptsRunningHostManifest(t *testing.T) {
 	s := testServer(t)
 	s.instanceID = randomToken()
 	w := httptest.NewRecorder()
@@ -38,9 +35,36 @@ func TestSSHAcceptsRunningMacManifest(t *testing.T) {
 	// ServerEntry adds the one-time launch ticket after reading the manifest.
 	m.Ticket = randomToken()
 	if err := remotehost.ValidateManifest(m); err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s/%s manifest rejected: %v", m.Platform, m.Runtime, err)
 	}
-	if m.Platform != "darwin" || m.Capabilities["client_project_share"] {
-		t.Fatal("expected Mac without container-only project sharing")
+	if m.Platform != runtime.GOOS || m.Runtime != "lima" || m.Capabilities["client_project_share"] {
+		t.Fatalf("unexpected running desktop manifest: %+v", m)
+	}
+
+	for _, tc := range []struct {
+		platform string
+		kind     string
+		share    bool
+	}{
+		{"linux", "container", true},
+		{"linux", "lima", false},
+		{"darwin", "lima", false},
+		{"windows", "lima", false},
+	} {
+		raw, err := json.Marshal(newRemoteEntry(s.instanceID, tc.platform, tc.kind, s.origin))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var produced remotehost.ServerManifest
+		if err := json.Unmarshal(raw, &produced); err != nil {
+			t.Fatal(err)
+		}
+		produced.Ticket = randomToken()
+		if err := remotehost.ValidateManifest(produced); err != nil {
+			t.Fatalf("%s/%s manifest rejected: %v", tc.platform, tc.kind, err)
+		}
+		if produced.Capabilities["client_project_share"] != tc.share {
+			t.Fatalf("%s/%s client_project_share = %v, want %v", tc.platform, tc.kind, produced.Capabilities["client_project_share"], tc.share)
+		}
 	}
 }

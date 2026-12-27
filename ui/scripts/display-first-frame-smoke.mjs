@@ -7,6 +7,7 @@ import { startDisplay } from "./rfb-wire-fixture.mjs";
 for (const independent of [false, true]) {
   let stall = false, pending = false;
   const display = await startDisplay(process.env.CAGE_UI_URL || "http://127.0.0.1:5198", {
+    onFrameRequest() {}, // Send pixels only while the viewer requests updates.
     // Only the stalled read reaches this server. Observe cancellation on
     // the wire instead of just checking that the UI ignored a late result.
     onCredentials(response) {
@@ -86,8 +87,36 @@ for (const independent of [false, true]) {
       for (let i = 0; i < 80 && pending !== expected; i++) await page.waitForTimeout(20);
       assert.equal(pending, expected, expected ? "no credential request" : "hidden pane kept its credential request open");
     };
+    // A quick space change keeps the existing pixels but stops requesting
+    // more. Coming back cancels expiry, even when we hide again soon.
+    const kept = await canvas.elementHandle();
+    await page.locator(screen + " textarea").focus();
+    await page.keyboard.down("ArrowLeft");
+    display.pauseFrames(false);
     await visible(false);
+    await page.waitForTimeout(200); // allow the outstanding frame to arrive
+    await page.keyboard.up("ArrowLeft");
+    await page.keyboard.press("ArrowRight");
+    const paused = display.stats.frames;
+    await page.clock.fastForward(59000);
+    await page.waitForTimeout(150);
+    assert.deepEqual(display.stats.keys.filter(k => k.symbol === 0xff51).map(k => k.down), [true, false]);
+    assert.ok(!display.stats.keys.some(k => k.symbol === 0xff53), "hidden Desktop accepted input");
+    assert.equal(display.stats.frames, paused, "hidden Desktop kept receiving frames");
+    assert.ok(await kept.evaluate(c => c.isConnected && c.width === 704), "hidden Desktop lost its canvas");
+    await visible(true);
+    for (let i = 0; i < 50 && display.stats.frames === paused; i++) await page.waitForTimeout(20);
+    assert.ok(display.stats.frames > paused, "returning did not resume updates");
+    assert.equal(display.stats.connections, 2, "quick return repeated the handshake");
+    display.pauseFrames(true);
+
+    await visible(false);
+    await page.waitForTimeout(100);
+    await page.clock.fastForward(2000);
+    assert.ok(await kept.evaluate(c => c.isConnected), "the previous expiry closed the new session");
+    await page.clock.fastForward(58000);
     await canvas.waitFor({ state: "detached" });
+    assert.equal(await kept.evaluate(c => c.width), 0, "expired display retained its backing store");
     stall = true;
     await visible(true);
     await waitPending(true);
@@ -103,6 +132,16 @@ for (const independent of [false, true]) {
     assert.equal(display.stats.connections, 3, "the cancelled request retried over the new view");
     assert.equal(display.stats.closed, 2);
     assert.ok(!await retry.isVisible());
+    await visible(false);
+    await page.waitForTimeout(100);
+    display.disconnectViewer(independent ? prefix + "/" + account.id + "/vnc" : prefix + "/vnc");
+    await canvas.waitFor({ state: "detached" });
+    await page.clock.fastForward(10000);
+    assert.equal(display.stats.connections, 3, "hidden Desktop reconnected without a viewer");
+    display.pauseFrames(false);
+    await visible(true);
+    await waitWidth(704);
+    assert.equal(display.stats.connections, 4);
     assert.deepEqual(actions, independent ? [prefix + "/" + account.id + "/start"] : []);
     assert.deepEqual(errors, []);
     console.log(independent ? "Account" : "Default", "Desktop recovered pixels after manual reconnect and cancelled pending credentials before resuming with fresh pixels.");

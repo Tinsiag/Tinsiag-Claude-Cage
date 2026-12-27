@@ -225,7 +225,7 @@ function readDesktopQuality() {
   }
 }
 
-export function RemoteDisplay({visible, onBack, onReopen, id, tool, start, initialURL, controls, addressSlot}) {
+export function RemoteDisplay({visible, covered, onBack, onReopen, id, tool, start, initialURL, controls, addressSlot}) {
   const desktop = tool === "desktop";
   const name = desktop ? "Claude Desktop" : tool === "claude" ? "Claude.ai" : mobileText("远程浏览器");
   const [reading, setReading] = useState(false);
@@ -246,7 +246,12 @@ export function RemoteDisplay({visible, onBack, onReopen, id, tool, start, initi
   const [state, setState] = useState({});
   const [keyboard, setKeyboard] = useState("");
   const preview = location.protocol === "cage-preview:";
-  const frame = visible ? state.frame : null;
+  const frame = visible && !covered ? state.frame : null;
+  const hidden = useRef(covered);
+  hidden.current = covered;
+  useEffect(() => {
+    controls.current?.visibility(!covered && !document.hidden);
+  }, [controls, covered]);
   // The guest identifies each editable element within its document. The
   // separate frame token changes on resize and protects input coordinates.
   const login = desktop && frame?.window === "login";
@@ -265,7 +270,7 @@ export function RemoteDisplay({visible, onBack, onReopen, id, tool, start, initi
     controls.current = session;
     const visibility = () => {
       gesture.current = null; setKeyboard("");
-      session.visibility(!document.hidden);
+      session.visibility(!hidden.current && !document.hidden);
     };
     const pageHide = () => {gesture.current = null; setKeyboard(""); session.visibility(false);};
     document.addEventListener("visibilitychange", visibility);
@@ -369,7 +374,7 @@ export function RemoteDisplay({visible, onBack, onReopen, id, tool, start, initi
     const input = {x:location.x, y:location.y, dx:delta(event.deltaX), dy:delta(event.deltaY)};
     controls.current.scroll(frame, input);
   };
-  return <section className="remote-browser" aria-label={name}>
+  return <section className="remote-browser" aria-label={name} hidden={covered}>
     {!desktop && addressSlot && frame && (showAddress
       ? createPortal(<AddressBar frame={frame} goToAddress={async url => {const opened = await controls.current.navigate(url); if (opened) { setFavorites(false); setHistoryOpen(false); } return opened;}} onNotice={setAddressNotice} />, addressSlot)
       : hostname && hostname !== "claude.ai" && createPortal(<span className="remote-domain" title={hostname}><Globe2 size={14} />{hostname}</span>, addressSlot))}

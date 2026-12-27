@@ -851,8 +851,13 @@ func (s *Server) prepareTerminalConversation(workspace string, selection claudeS
 		selection.GuestID = ""
 	}
 	if existing != "" && record.Account == selection {
-		if a := list.find(selection.ID); a != nil && a.Source == "managed" && a.Status == "changed" && a.guestID() == selection.GuestID {
-			return "", nil, errClaudeNeedsLogin
+		if a := list.find(selection.ID); a != nil && a.guestID() == selection.GuestID {
+			if launcher == "claude" && a.CodeUnlinked {
+				return "", nil, errCodeUnlinked
+			}
+			if a.Source == "managed" && a.Status == "changed" {
+				return "", nil, errClaudeNeedsLogin
+			}
 		}
 		selection = list.resumeSelection(selection)
 		if selection != record.Account {

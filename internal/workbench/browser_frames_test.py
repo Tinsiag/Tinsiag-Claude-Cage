@@ -9,27 +9,68 @@ from struct import pack, unpack
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
-from browser_frames import forward_controls, forward_inputs, frames, handshake, rectangles, updates
+from browser_frames import Screen, forward_controls, forward_inputs, frames, handshake, rectangles, updates
 
 
 class FrameTest(unittest.TestCase):
-    def test_slow_viewer_skips_superseded_capture_and_stops_on_disconnect(self):
-        screen = Mock(size=(1, 1), previous=None)
+    def test_small_damage_and_slow_viewer_keep_all_unsent_changes(self):
+        # Fake an X server whose damage bounds only cover draws since the last
+        # subtraction. A dropped capture must not make its rows disappear.
+        screen = Screen.__new__(Screen)
+        width, height = screen.size = 1, 8
+        screen.previous = None
+        storage = c.create_string_buffer(height * 8)
+        screen.buffers = [(c.c_ubyte * (height * 4)).from_buffer(storage, i * height * 4) for i in range(2)]
+        screen.address = c.addressof(storage)
+        screen.extension = {}
+        screen.damage, screen.region, screen.segment = 1, 2, 3
+        screen.root = Mock()
+        screen.root.get_geometry.return_value = Mock(width=width, height=height)
+        screen.display = Mock()
         screen.display.pending_events.return_value = True
-        screen.capture.side_effect = [c.create_string_buffer(bytes([i]) * 4, 4) for i in range(4)]
-        requests = Mock()
-        requests.recv.side_effect = [b'\0', b'\1', b'']
-        sent = []
-        # The viewer asks for its next frame after a newer change has
-        # arrived. Only the latest capture should enter the encoder.
-        def encode(current, plan, width, compressor):
-            return [current.raw]
+        screen.display.next_event.side_effect = lambda: setattr(screen.display.pending_events, 'return_value', False)
+        pixels = bytearray(height * 4)
+        rows = iter([0, 2, 5, 7, 1])
+        sizes = []
 
-        with patch('browser_frames.select.select', return_value=([], [], [])), \
+        def draw(*args, **kwargs):
+            row = next(rows)
+            pixels[row * 4] = row + 10
+            screen.bounds.return_value = Mock(y=row, height=1)
+
+        def capture(y, height, offset, **kwargs):
+            sizes.append(height)
+            storage[offset:offset+height*4] = pixels[y*4:(y+height)*4]
+            screen.display.pending_events.return_value = True
+            return Mock(depth=24, size=height * 4)
+
+        screen.bounds = Mock()
+        screen.read = capture
+        screen.display.damage_subtract.side_effect = draw
+        requests = Mock()
+        requests.recv.side_effect = [b'\0', b'\1', b'\1', b'']
+        sent = []
+        canvas = bytearray(len(pixels))
+
+        def encode(current, plan, width, compressor):
+            for y, n, dy, x1, x2 in plan:
+                self.assertEqual(dy, 0)
+                canvas[y*4:(y+n)*4] = current[y*4:(y+n)*4]
+            return [bytes(canvas)]
+
+        # Initial full frame, a speculative capture overtaken by a second
+        # draw, then a small update with a request already waiting.
+        ready = [([], [], [])] * 3 + [([requests], [], []), ([], [], [])]
+        with patch.dict(sys.modules, {'Xlib.error': Mock(BadMatch=ValueError)}), \
+             patch('browser_frames.select.select', side_effect=ready), \
              patch('browser_frames.time.monotonic', side_effect=[0, .050, .060]), \
              patch('browser_frames.rectangles', encode):
             frames(screen, requests, sent.append)
-        self.assertEqual([packet[-4:] for packet in sent], [bytes(4), b'\x02' * 4])
+        self.assertEqual([list(packet[-32::4]) for packet in sent],
+                         [[10, 0, 0, 0, 0, 0, 0, 0],
+                          [10, 0, 12, 0, 0, 15, 0, 0],
+                          [10, 0, 12, 0, 0, 15, 0, 17]])
+        self.assertEqual(sizes[3], 1)
 
     def test_rejection_closes_before_any_screen_data(self):
         version = b'RFB 003.008\n'

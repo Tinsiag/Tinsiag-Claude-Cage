@@ -36,3 +36,10 @@ test('mixed changes and unknown assets retain platform checks', () => {
     assert.equal(ignoredOnPush(path), false, path);
   }
 });
+
+test('shared icon hints affect the website and the workbench', () => {
+  for (const path of ['ui/src/install-icon-hints.js', 'ui/src/icon-hints.css']) {
+    assert.equal(prScope([path]), 'true true', path);
+    assert.equal(ignoredOnPush(path), false, path);
+  }
+});

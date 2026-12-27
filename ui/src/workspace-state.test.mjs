@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { formatMessage } from "./message-catalog.mjs";
 import {
   isClientProjectPath,
   liveBrowserSnapshot,
@@ -24,6 +25,24 @@ test("tabName translates the default Claude sign-in title and preserves custom t
   assert.equal(tabName(tab, {}, "", localize), "Вход в Claude");
   assert.equal(tabName(tab, { [tab.id]: { title: "Мой вход" } }, "", localize), "Мой вход");
   assert.equal(tabName({ ...tab, kind: "web", terminalKind: undefined }, {}, "", localize), title);
+});
+
+test("only generated shell titles follow the interface language", () => {
+  const tab = { id: "terminal:s", kind: "terminal", terminalKind: "shell", generation: 17, title: "终端 17" };
+  // The number may precede the noun in another language.
+  const tr = (key, ...args) => formatMessage(key === "终端 {0}" ? "{0}. terminal" : key, ...args);
+  assert.equal(tabName(tab, {}, "", tr), "17. terminal");
+  assert.equal(tabName({ ...tab, terminalKind: "" }, {}, "", tr), "17. terminal");
+  assert.equal(tabName(tab, {}), "终端 17");
+  assert.equal(tabName(tab, { [tab.id]: { title: "终端 17" } }, "", tr), "终端 17");
+  assert.equal(tabName(tab, { [tab.id]: { title: "Моя сборка" } }, "", tr), "Моя сборка");
+  for (const other of [
+    { kind: "web", terminalKind: undefined }, { terminalKind: "claude" },
+    { generation: 18 }, { title: "终端 17 · 日志" }, { cli_session_id: "s" }, { custom_title: "终端 17" },
+  ]) {
+    const item = { ...tab, ...other };
+    assert.equal(tabName(item, {}, "", tr), item.title);
+  }
 });
 
 test("project appearance keeps each project independent, rejects unknown values and resets to default", () => {

@@ -10,7 +10,10 @@ const fixture = await createWorkbench({
   mockWebSockets: false,
   url: display.url,
   beforeNavigate: page => page.addInitScript(() => {
-    localStorage.setItem("cage-browser-tab-layout", JSON.stringify("vertical"));
+    window.EventSource = class extends EventTarget {
+      constructor(url) { super(); if (url.includes("/browser/events")) window.browserEvents = this; }
+      close() {}
+    };
   }),
 });
 const { page, state, browser, errors } = fixture;
@@ -20,10 +23,21 @@ const browserErrors = [];
 page.on("console", (message) => {
   if (message.type() === "error") browserErrors.push(message.text());
 });
+// The sidebar now opens an account browser. Exercise the workbench web
+// lane with a page focus event instead of launching a different display.
+async function openWebPane() {
+  if (!state.tabs.length) {
+    state.tabs = [{ id: "page", kind: "web", title: "Test", url: "https://example.test" }];
+    state.active = "page";
+  }
+  await page.waitForFunction(() => window.browserEvents?.onmessage);
+  await page.evaluate(snapshot => window.browserEvents.onmessage({ data: JSON.stringify(snapshot) }),
+    { tabs: state.tabs, active: state.active, focus: true });
+}
 try {
   await page.getByRole("button", { name: "启动 Cage 环境", exact: true }).click();
   await page.getByRole("heading", { name: "Cage 环境已就绪", exact: true }).waitFor();
-  await page.getByRole("button", { name: /^打开浏览器/ }).click();
+  await openWebPane();
   await page.waitForFunction(() => Boolean(document.querySelector(".remote-canvas canvas")));
   await page.getByText("正在连接画面", { exact: true }).waitFor({ state: "hidden" });
   assert.ok(report.connections > 0);
@@ -75,7 +89,7 @@ try {
     assert.ok(report.closed > 0, "display connection was not closed");
   }
   assert.deepEqual(state.tabs, originalTabs, "hiding the display changed guest tabs");
-  await page.getByRole("button", { name: /^打开浏览器/ }).click();
+  await openWebPane();
   await page.getByText("正在连接画面", { exact: true }).waitFor({ state: "hidden" });
   await page.waitForFunction(() => document.querySelector(".remote-canvas canvas")?.width > 0);
   const resumed = report.frames;
@@ -124,14 +138,14 @@ try {
     report.checks.push(`${soakSeconds}s repeated display reconnect soak`);
     await session.detach();
   }
-  const rail = page.getByRole("complementary", { name: "竖排标签栏" });
-  await rail.waitFor();
+  const browserPane = page.locator(".browser-lane .remote-canvas");
+  await browserPane.waitFor();
   await page.getByRole("button", { name: /^在 .* 新建终端$/ }).first().click();
   await page.getByRole("menuitem", { name: "普通终端", exact: true }).click();
   await page.locator(".terminal-lane:not([hidden])").waitFor();
-  assert.equal(await rail.isVisible(), false, "the browser tab rail remained visible in the terminal");
+  assert.equal(await browserPane.isVisible(), false, "the browser pane remained visible in the terminal");
   assert.deepEqual(errors, []);
-  report.checks.push("held keys released on entering settings", "vertical browser rail hidden in terminal");
+  report.checks.push("held keys released on entering settings", "browser pane hidden in terminal");
   const output = process.env.CAGE_PERF_REPORT;
   if (output) await fs.writeFile(output, JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));

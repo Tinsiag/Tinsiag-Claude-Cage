@@ -2,7 +2,7 @@ name: Website and public releases
 on:
   push:
     branches: [main]
-    paths: ['www/**', 'assets/**', 'README*.md', 'docs/guide/**', 'scripts/agent-*.mjs', 'scripts/verify-macos-release.sh', '.github/workflows/www.yml']
+    paths: ['www/**', 'ui/src/install-icon-hints.js', 'ui/src/icon-hints.css', 'assets/**', 'README*.md', 'docs/guide/**', 'scripts/agent-*.mjs', 'scripts/verify-macos-release.sh', '.github/workflows/www.yml']
   release:
     types: [published]
   workflow_dispatch:

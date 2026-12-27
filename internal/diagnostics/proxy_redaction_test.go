@@ -80,7 +80,14 @@ func TestRedactProxyAddresses(t *testing.T) {
 		{"（代码 node.handshake.timeout.example.com）", "（代码 [host]）"},
 		{"（代码 node.handshake.timeout:443）", "（代码 [host]）"},
 		{"（代码 NODE.HANDSHAKE.TIMEOUT）", "（代码 [host]）"},
-		{"（代码 environment.control.attach）", "（代码 [host]）"},
+		{"（代码 environment.control.attach", "（代码 [host]"},
+		{"（代码 browser.control.gateway_timeout:443）", "（代码 [host]）"},
+		{"（代码 share.unmounted.example）", "（代码 [host]）"},
+		{"（代码 app.version.forbidden extra）", "（代码 [host] extra）"},
+		{"（代码 package.lock.private）", "（代码 [host]）"},
+		{"user@share.unmounted panic at customer.go:443", "[email] panic at [host]"},
+		{"open /Users/test/documents failed to PRIVATE_NAME", "open [home path]"},
+		{`open C:\Users\test\Desktop failed with PRIVATE_NAME`, "open [home path]"},
 		{"https://node.handshake.timeout/secret", "[url]"},
 		{"call settings.probe 外网保持关闭。（代码 node.handshake.timeout） static.example-provider.io:1337", "call settings.probe 外网保持关闭。（代码 node.handshake.timeout） [host]"},
 		{"（代码 node.handshake.timeout）api.example.com", "（代码 node.handshake.timeout）[host]"},
@@ -126,13 +133,19 @@ func documentedDialFailureCodes(t *testing.T) []string {
 	return codes
 }
 
-func TestDialFailureCodesRemainAfterRedaction(t *testing.T) {
-	for _, code := range documentedDialFailureCodes(t) {
+var serviceCodes = []string{
+	"environment.control.attach", "share.unmounted", "package.lock.busy", "package.source.blocked",
+	"browser.control.gateway_timeout", "browser.control.tab_open", "browser.ssh.host_key",
+	"app.version.forbidden", "app.download.forbidden",
+}
+
+func TestCodedErrorsRemainAfterRedaction(t *testing.T) {
+	for _, code := range append(documentedDialFailureCodes(t), serviceCodes...) {
 		t.Run(code, func(t *testing.T) {
 			err := usererror.Coded(code, "与代理节点握手", "已向 api.example.com 发出握手，但没有等到应答", "外网保持关闭。", errors.New("dial tcp api.example.com:443: i/o timeout"))
-			line := fmt.Sprintf("%v; cause=%v", err, errors.Unwrap(err))
+			line := fmt.Sprintf("%v; cause=%v; dial %s", err, errors.Unwrap(err), code)
 			got := Redact(line)
-			want := "与代理节点握手失败：已向 [host] 发出握手，但没有等到应答。外网保持关闭。（代码 " + code + "）; cause=dial tcp [host]: i/o timeout"
+			want := "与代理节点握手失败：已向 [host] 发出握手，但没有等到应答。外网保持关闭。（代码 " + code + "）; cause=dial tcp [host]: i/o timeout; dial [host]"
 			if got != want {
 				t.Fatalf("got %q, want %q", got, want)
 			}
@@ -309,6 +322,11 @@ func TestGuestRunnerRedactsProxyAddresses(t *testing.T) {
 		"\nError: socket path `/Users/alice/deep folder/state/ssh.sock.1234` is too long: >= UNIX_PATH_MAX=104" +
 		"\n外网保持关闭。（代码 node.handshake.timeout） api.example.com\n（代码 node.example.com）"
 	input += "\n" + `file=\Users\O'Connor\disk` + "\n" + `old [home path]'Connor\disk`
+	for _, code := range serviceCodes {
+		input += "\n" + usererror.Coded(code, "检查", "请求 api.example.com 超时", "请重试。", nil).Error()
+		input += "\n（代码 " + code + ":443） dial " + code
+	}
+	input += "\nopen /home/test/folder while working PRIVATE_NAME"
 	cmd := exec.Command("uv", "run", "--no-project", "python", script, "/bin/sh", "-c", `printf '%s\n' "$1"`, "sh", input)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -317,7 +335,7 @@ func TestGuestRunnerRedactsProxyAddresses(t *testing.T) {
 		t.Fatalf("guest runner failed: %s: %v", stderr.String(), err)
 	}
 	assertProxyFailureRedacted(t, string(out))
-	if bytes.Contains(out, []byte("Connor")) {
+	if bytes.Contains(out, []byte("Connor")) || bytes.Contains(out, []byte("PRIVATE_NAME")) {
 		t.Fatal("guest runner leaked a home path")
 	}
 	if want := Redact(input) + "\n"; string(out) != want {

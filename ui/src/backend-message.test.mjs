@@ -1,12 +1,42 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { backendMessageKeys, browserControlFailureCodes, browserSSHFailureCodes, localizeBackendMessage } from "./backend-message.mjs";
+import { backendMessageKeys, browserControlFailureCodes, browserSSHFailureCodes, localizeBackendMessage, terminalLimitMessage } from "./backend-message.mjs";
 import { formatMessage } from "./message-catalog.mjs";
 import { httpErrorMessage, nativeFailureMessage } from "./error-message.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const languages = JSON.parse(read("../../internal/uilocale/languages.json")).slice(1);
+
+test("terminal creation and login errors reach the UI in the selected language", () => {
+  const service = read("../../internal/workbench/terminal_service.go");
+  const worktree = read("../../internal/workbench/terminal_worktree.go");
+  const login = read("../../internal/workbench/terminal_login_link.go");
+  // Use the host's actual strings so changes to the Go messages cannot
+  // silently leave the catalogs and the UI tests in agreement with each other.
+  const messages = [
+    ...Array.from((service + worktree).matchAll(/\berrTerminal\w+\s*=\s*errors\.New\("([^"]+)"\)/g), match => match[1]),
+    ...Array.from(login.matchAll(/http\.Error\(w, "([^"]+)",/g), match => match[1]),
+  ];
+  assert.ok(messages.length >= 13, "expected terminal, worktree and sign-in errors from the host");
+  const template = service.match(/const terminalLimitMessage = "([^"]+)"/)?.[1];
+  assert.equal(template?.replace("%d", "{0}"), terminalLimitMessage);
+  // A remote host can report a different limit than the local menu.
+  const limit = template.replace("%d", "17");
+  const renderLimit = tr => httpErrorMessage("/terminals", 409, limit + "\n", "text/plain; charset=utf-8", "POST", tr);
+  assert.equal(renderLimit(formatMessage), limit);
+  for (const message of messages) assert.equal(localizeBackendMessage(message, formatMessage), message);
+
+  for (const { id } of languages) {
+    const catalog = JSON.parse(read(`./locales/${id}.json`));
+    const tr = (key, ...args) => formatMessage(catalog[key] ?? key, ...args);
+    assert.equal(renderLimit(tr), tr(terminalLimitMessage, 17), id);
+    for (const message of messages) {
+      assert.ok(catalog[message]?.trim(), `${id}: missing terminal message "${message}"`);
+      assert.equal(localizeBackendMessage(message + "\n", tr), catalog[message], id);
+    }
+  }
+});
 
 test("localizeBackendMessage preserves original Chinese in default locale", () => {
   const errLocalNode = "本机代理端口不能用作节点。请导入原客户端的具体节点，在 Cage 中按中转到最终出口的顺序重新配置并应用";
@@ -102,7 +132,7 @@ test("device diagnostics translate check labels and preserve observed hardware f
   ]);
 });
 
-test("localizeBackendMessage translates ErrLocalProxyNode and dynamic backend errors across all 14 languages", () => {
+test("localizeBackendMessage translates ErrLocalProxyNode and dynamic backend errors across all supported locales", () => {
   const errLocalNode = "本机代理端口不能用作节点。请导入原客户端的具体节点，在 Cage 中按中转到最终出口的顺序重新配置并应用";
   const samples = [
     "Windows 可用物理内存不足 3 GiB（本次瞬时采样：可用物理内存 2.5 GiB，系统提交余量（提交上限减已提交量）18.6 GiB）。自动模式为 Windows 和虚拟机进程预留 1 GiB。请先关闭占用内存的应用。也可在“计算资源”中手动重新输入内存上限 2 GiB 并保存，但电脑可能会卡顿。",
@@ -277,4 +307,38 @@ test("country disagreement preserves both samples and labels them by check", () 
   const result = localizeBackendMessage(raw, (source, ...values) => formatMessage(catalog[source] ?? source, ...values));
   assert.ok(result.includes(settings) && result.includes(network));
   assert.doesNotMatch(result, /\p{Script=Han}/u);
+});
+
+test("job progress and SSH connection messages sent by the controller are registered for translation", () => {
+  const known = new Set(backendMessageKeys);
+  const missing = [];
+  const scan = (directory, pattern) => {
+    const files = readdirSync(new URL(directory, import.meta.url))
+      .filter(name => name.endsWith(".go") && !name.endsWith("_test.go"));
+    let found = 0;
+    for (const name of files) {
+      for (const [, literal] of read(`${directory}${name}`).matchAll(pattern)) {
+        const message = JSON.parse(literal);
+        if (!/\p{Script=Han}/u.test(message)) continue;
+        found++;
+        // Templates with an app name or a count return the key with its value filled in.
+        const marked = (source, ...values) => known.has(source) ? `ok:${formatMessage(source, ...values)}` : source;
+        if (localizeBackendMessage(message, marked) === message) missing.push(`${name}: ${message}`);
+      }
+    }
+    assert.ok(found > 20, `found only ${found} messages in ${directory}`);
+  };
+  scan("../../internal/workbench/", /(?:setMessage\(|SetupProgress\{[^}\n]*Label: )("(?:[^"\\\n]|\\.)*")(?=[)},])/g);
+  scan("../../internal/remotehost/", /\bfailure\("[a-z_]+", ("(?:[^"\\\n]|\\.)*")\)/g);
+  assert.deepEqual(missing, []);
+});
+
+test("environment update and SSH passphrase messages are shown in Russian", () => {
+  const catalog = JSON.parse(read("./locales/ru.json"));
+  const localize = (source, ...values) => formatMessage(catalog[source] ?? source, ...values);
+  assert.equal(localizeBackendMessage("正在重启浏览器与编辑器组件，工作台终端保持运行…", localize),
+    "Перезапуск компонентов браузера и редактора. Терминалы продолжают работать…");
+  assert.equal(localizeBackendMessage("此 SSH 密钥需要口令", localize), "Для этого SSH-ключа нужна парольная фраза");
+  assert.equal(localizeBackendMessage("正在准备 Debian 13 镜像", localize), "Подготовка образа Debian 13");
+  assert.equal(localizeBackendMessage("正在迁移环境数据 · 1.5 / 20.0 GiB", localize), "Перенос данных среды · 1.5 / 20.0 ГиБ");
 });

@@ -143,7 +143,7 @@ try {
     const screen = region.locator(".account-desktop-screen");
     assert.deepEqual(await screen.boundingBox(), await region.boundingBox(),
       "the browser occupies its whole pane, even during login");
-    assert.equal(await region.locator("header, .desktop-toolbar-rail").count(), 0);
+    assert.equal(await region.locator("header, .desktop-tab-handle").count(), 0);
   }
   await checkBrowserArea(pane);
   const dropdown = navigation.getByRole("button", { name: "浏览器", exact: true });
@@ -245,7 +245,8 @@ try {
   const otherPane = page.getByRole("region", { name: "#02 个人" });
   await otherPane.waitFor();
   await checkBrowserArea(pane);
-  assert.equal(await otherPane.locator("header, .desktop-toolbar-rail").count(), 0);
+  // Desktop and browser share the available height even after switching windows.
+  await checkBrowserArea(otherPane);
   await choose("退出分屏", "#02 个人");
   await otherPane.waitFor({ state: "hidden" });
   await checkBrowserArea(pane);

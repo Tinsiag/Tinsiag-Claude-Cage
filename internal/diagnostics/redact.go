@@ -48,29 +48,40 @@ var patterns = []struct {
 
 // Core errors contain bare endpoints as well as URLs. Match the whole endpoint,
 // including its port, before considering a dotted word in a diagnostic message.
-const bareHost = `(?i:(?:[a-z0-9_][a-z0-9_-]*\.)+(?:xn--[a-z0-9-]+|[a-z]{2,}(?:-[a-z0-9-]+)?)\b\.?(?::[0-9]+)?)`
+const bareHost = `(?i:(?:[a-z0-9_][a-z0-9_-]*\.)+(?:xn--[a-z0-9-]+|[a-z]{2,}(?:[-_][a-z0-9_-]+)?)\b\.?(?::[0-9]+)?)`
 const operationLead = `(?:call |then |recovery=)`
 const localeLead = `(?:Locale=|LANG=|LC_ALL=|locale \()`
 const cageFile = `(?:lima\.yaml|setup\.sh|main\.go)`
 const fileLead = `(?:writing|reading|opening) (?:` + cageFile + ` and )*`
 const sourceLead = `panic at `
 
-// usererror.Coded closes a message with （代码 <code>）. Dial-failure codes are
+// usererror.Coded closes a message with （代码 <code>）. The codes are
 // dotted, so bareHost would mask them. The marker does not start on a word
 // boundary, unlike the leads above, so it has to be its own alternative.
 // The same dotted words without the marker are still hosts.
 const diagnosticLead = `（代码 `
 
-// The maintenance proxy code and the codes in docs/guide/network.md.
-// Any other reason, an extra label, or a port remains a host.
-const diagnosticCode = `(?:package\.source\.blocked|node\.(?:` +
+// Only complete markers with known public codes may survive. Keep ports,
+// extra labels and unmarked strings subject to ordinary endpoint redaction.
+const diagnosticCode = `(?:package\.(?:source\.blocked|lock\.busy)|` +
+	`environment\.control\.attach|` +
+	`share\.unmounted|` +
+	`browser\.(?:` +
+	`control\.(?:starting|busy|timeout|unavailable|gateway_timeout|tab_open)|` +
+	`ssh\.(?:forward|host_key|config|auth|refused|timeout|unreachable|handshake|interrupted|failed))|` +
+	`app\.(?:` +
+	`version\.(?:certificate|forbidden|timeout|interrupted|invalid|failed)|` +
+	`download\.forbidden)|` +
+	`node\.(?:` +
 	`bind\.(?:interface-missing|address-unavailable|refused)|` +
 	`resolve\.(?:not-found|unavailable)|` +
 	`connect\.(?:refused|timeout|unreachable|reset)|` +
 	`handshake\.(?:reality|ech|host-key|http-302|session-closed|certificate|not-tls|rejected|timeout|closed|tls)|` +
 	`forward\.closed))`
 
-var hostInMessage = regexp.MustCompile(`(\b(?:` + operationLead + `|` + localeLead + `|` + fileLead + `|` + sourceLead + `)|` + diagnosticLead + `|\b)(` + bareHost + `)`)
+const markedDiagnostic = diagnosticLead + diagnosticCode + `）`
+
+var hostInMessage = regexp.MustCompile(markedDiagnostic + `|(\b(?:` + operationLead + `|` + localeLead + `|` + fileLead + `|` + sourceLead + `)|` + diagnosticLead + `|\b)(` + bareHost + `)`)
 
 // A filename such as setup.sh can also be an endpoint. Preserve only complete,
 // known diagnostic forms. A port or a further domain label still masks the host.
@@ -79,7 +90,7 @@ var publicDiagnostic = regexp.MustCompile(`^(?:` +
 	localeLead + `(?:C|[a-zA-Z]{2,3}_[a-zA-Z]{2,3})\.UTF-8|` +
 	fileLead + cageFile + `|` +
 	sourceLead + `main\.go:[0-9]+|` +
-	diagnosticLead + diagnosticCode + `)$`)
+	markedDiagnostic + `)$`)
 
 func Redact(s string) string {
 	return RedactWithPublicNames(s, nil)

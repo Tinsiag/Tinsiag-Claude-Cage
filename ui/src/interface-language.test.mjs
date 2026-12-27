@@ -28,7 +28,7 @@ test("Cage's desktop language list and first-run translations match the README",
   }
 });
 
-test("all 14 locale catalogs have identical key sets and cover every translated UI and backend text", async () => {
+test("all locale catalogs have identical key sets and cover every translated UI and backend text", async () => {
   const { tailnetText } = await import("./tailscale-text.mjs");
   const { errorText } = await import("./error-message.mjs");
   const sources = new Set([...Object.values(tailnetText), ...Object.values(errorText), ...backendMessageKeys]);
@@ -61,7 +61,7 @@ test("all 14 locale catalogs have identical key sets and cover every translated 
   assert.deepEqual(parityMismatch, []);
 });
 
-test("all 14 non-zh-CN languages localize Tailscale, proxy intervals, API failures and generated tab names", async () => {
+test("all non-zh-CN languages localize Tailscale, proxy intervals, API failures and generated tab names", async () => {
   const { tailnetText } = await import("./tailscale-text.mjs");
   const { formatMessage } = await import("./message-catalog.mjs");
   const { httpErrorMessage, connectionErrorMessage, nativeFailureMessage } = await import("./error-message.mjs");
@@ -89,6 +89,9 @@ test("all 14 non-zh-CN languages localize Tailscale, proxy intervals, API failur
     const nativeMsg = nativeFailureMessage("notificationStatus", "timeout", localize);
     const desktopOpMsg = httpErrorMessage("/desktop-instances", 500, "", "", "POST", localize);
     const tabLabel = tabName({ incognito: true, kind: "editor" }, {}, "demo", localize);
+    const shell = { kind: "terminal", terminalKind: "shell", generation: 42, title: "终端 42" };
+    const shellLabel = tabName(shell, {}, "", localize);
+    assert.equal(shellLabel, formatMessage(catalog["终端 {0}"], shell.generation), id);
     const customTabLabel = tabName({ id: "custom", incognito: true }, { custom: { title: "我的项目" } }, undefined, localize);
 
     assert.ok(httpMsg.includes("409"), `${id}: missing HTTP status in "${httpMsg}"`);
@@ -107,6 +110,7 @@ test("all 14 non-zh-CN languages localize Tailscale, proxy intervals, API failur
       assert.match(connMsg, /Чтение настроек уведомлений.*Соединение с Cage прервалось/u);
       assert.match(nativeMsg, /Проверка системных уведомлений/u);
       assert.equal(tabLabel, "Инкогнито · Файл · demo");
+      assert.equal(shellLabel, "Терминал 42");
       assert.equal(customTabLabel, "Инкогнито · 我的项目");
     }
   }

@@ -73,7 +73,7 @@ function TerminalRowActions({ tab, title, pinned, busy, editsLocked, opening, on
 
 // Share pointer capture, WebKit tap handling and cancellation between
 // vertical sidebar rows and the horizontal terminal strip.
-function useTabDrag({ enabled, onHover, onDrop, clear }) {
+export function useTabDrag({ enabled, onHover, onDrop, clear }) {
   const [drag, setDrag] = useState(null);
   const pointer = useRef(null);
   const suppressClick = useRef(false);
@@ -96,8 +96,14 @@ function useTabDrag({ enabled, onHover, onDrop, clear }) {
       event.stopImmediatePropagation();
       finishDrag(false);
     };
+    const abort = () => finishDrag(false);
     document.addEventListener("keydown", cancel, true);
-    return () => document.removeEventListener("keydown", cancel, true);
+    window.addEventListener("blur", abort);
+    return () => {
+      document.removeEventListener("keydown", cancel, true);
+      window.removeEventListener("blur", abort);
+      if (pointer.current?.moved) clear?.();
+    };
   }, [Boolean(drag)]);
   const startDrag = (event, tab) => {
     suppressClick.current = false;
@@ -213,6 +219,7 @@ export function PaneTabs({ tabs, active, label, title, onSelect, onReorder }) {
     };
   }, [active, tabs.length]);
   if (tabs.length < 2) return null;
+  const marker = drag?.drop;
   const keydown = (event, index) => {
     const reverse = document.dir === "rtl";
     const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
@@ -229,21 +236,23 @@ export function PaneTabs({ tabs, active, label, title, onSelect, onReorder }) {
     }
     const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 :
       (index + (reverse ? -step : step) + tabs.length) % tabs.length;
-    strip.current.children[next].focus();
+    strip.current.querySelectorAll('[role="tab"]')[next].focus();
     onSelect(tabs[next].id, false);
   };
   return <div className="pane-tabs" role="tablist" aria-label={label} ref={strip}>
     {tabs.map((tab,index) => {
       const name = title(tab);
-      return <button key={tab.id} role="tab" type="button"
-        {...(onReorder && handlers(tab))}
-        aria-keyshortcuts={onReorder ? "Alt+ArrowLeft Alt+ArrowRight" : undefined}
-        data-drop-position={drag?.drop?.to === tab.id ? drag.drop.after ? "after" : "before" : undefined}
-        className={drag?.id === tab.id ? "dragging" : undefined}
-        aria-selected={active === tab.id} tabIndex={active === tab.id ? 0 : -1}
-        title={[name, tab.workspace].filter(Boolean).join("\n")} onKeyDown={event => keydown(event,index)} onClick={() => onSelect(tab.id)}>
-        {name}
-      </button>;
+      const props = {
+        role: "tab", type: "button",
+        ...(onReorder && handlers(tab)),
+        "aria-keyshortcuts": onReorder ? "Alt+ArrowLeft Alt+ArrowRight" : undefined,
+        "data-drop-position": marker?.to === tab.id ? marker.after ? "after" : "before" : undefined,
+        className: drag?.id === tab.id ? "dragging" : undefined,
+        "aria-selected": active === tab.id, tabIndex: active === tab.id ? 0 : -1,
+        title: [name, tab.workspace].filter(Boolean).join("\n"),
+        onKeyDown: event => keydown(event, index), onClick: () => onSelect(tab.id),
+      };
+      return <button key={tab.id} {...props}>{name}</button>;
     })}
   </div>;
 }

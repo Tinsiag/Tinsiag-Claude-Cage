@@ -3,7 +3,7 @@ import { rememberDragRelease, reorderedTap } from "./reordered-tap.mjs";
 import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { terminalGeometry } from "./terminal-splits.mjs";
 
-function SplitDivider({ divider, onResize }) {
+export function SplitDivider({ divider, onResize, label }) {
   const tr = useTranslation();
   const drag = useRef(null);
   const stopDrag = useCallback(() => {
@@ -19,7 +19,7 @@ function SplitDivider({ divider, onResize }) {
   const percent = length => Math.round(100 * length / available);
   return <div className={`terminal-divider terminal-divider-${axis}`} style={bounds}
     role="separator" tabIndex={0} aria-orientation={across ? "vertical" : "horizontal"}
-    aria-label={across ? tr("调整终端窗格宽度") : tr("调整终端窗格高度")}
+    aria-label={label || (across ? tr("调整终端窗格宽度") : tr("调整终端窗格高度"))}
     aria-valuenow={percent(first)} aria-valuemin={percent(min)} aria-valuemax={percent(max)}
     onPointerUpCapture={rememberDragRelease}
     onPointerDown={event => {
@@ -60,11 +60,11 @@ function SplitDivider({ divider, onResize }) {
     }} />;
 }
 
-export function TerminalSplitView({ tree, active, visible, children, onResize }) {
+export function useSplitSize(enabled) {
   const viewport = useRef(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   useLayoutEffect(() => {
-    if (!tree) return;
+    if (!enabled) return;
     const node = viewport.current;
     const measure = () => setSize(previous =>
       previous.width === node.clientWidth && previous.height === node.clientHeight ? previous
@@ -73,8 +73,13 @@ export function TerminalSplitView({ tree, active, visible, children, onResize })
     observer.observe(node);
     measure();
     return () => observer.disconnect();
-  }, [Boolean(tree)]);
+  }, [enabled]);
 
+  return { viewport, size };
+}
+
+export function TerminalSplitView({ tree, active, visible, children, onResize }) {
+  const { viewport, size } = useSplitSize(Boolean(tree));
   useLayoutEffect(() => {
     if (!tree || !visible) return;
     viewport.current.querySelector(`[data-terminal-pane="${CSS.escape(active)}"]`)

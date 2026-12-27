@@ -13,7 +13,7 @@ import (
 
 func listenSSHConfigTestAgent(t *testing.T) (string, net.Listener) {
 	t.Helper()
-	path := filepath.Join(shortSocketDir(t), "agent")
+	path := filepath.Join(shortSocketDir(t), "agent with spaces")
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)

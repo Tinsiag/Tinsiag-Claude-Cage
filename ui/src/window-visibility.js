@@ -1,4 +1,5 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { isRemoteClient } from "./client-context.mjs";
 
 export const isWindowVisible = () =>
   document.visibilityState !== "hidden" && window.cageWindowVisible !== false;
@@ -37,4 +38,20 @@ export function useWindowVisibility() {
 
 export function useWindowFocus() {
   return useSyncExternalStore(subscribeFocus, isWindowFocused);
+}
+
+// Keep just the focused local Desktop through a short window occlusion.
+// Ordinary browser tabs retain their shorter, in-window switching grace.
+export function useDisplayRetention({ desktop, visible, focused, windowVisible, connected, retainWhileHidden = false }) {
+  const eligible = connected && (desktop
+    ? visible && focused && !isRemoteClient()
+    : retainWhileHidden && windowVisible);
+  const shown = visible && windowVisible;
+  const [warm, setWarm] = useState(false);
+  useEffect(() => {
+    if (!eligible || shown) { setWarm(eligible); return; }
+    const timer = setTimeout(() => setWarm(false), desktop ? 60000 : 2000);
+    return () => clearTimeout(timer);
+  }, [eligible, shown, desktop]);
+  return eligible && warm;
 }

@@ -233,7 +233,7 @@ final class DispatchQueue {
 }
 ${part(src,"struct ConnectedDevice:", "final class DeviceWebBridge")}
 final class Probe {
-    var didBackground=true,lifecycleGeneration=0,showingWorkspace=true,connecting=false,generation=0,workspaceRevision=0
+    var didBackground=true,lifecycleGeneration=0,showingWorkspace=true,showingSettings=false,connecting=false,generation=0,workspaceRevision=0
     var status="",selectedDeviceID:String?="A",session:CMConnection?
     let linkQueue=DispatchQueue()
     var devices:[ConnectedDevice]=[]
@@ -249,7 +249,7 @@ final class Probe {
     ${part(src,"func handleForeground()", "func startPreview()")}
 }
 var connectingStatus:String?
-for mode in ["active","both","switch","leave","lateSwitch","lateLeave","inactive","replaced","switchBoth","home","forgotten"] {
+for mode in ["active","both","switch","leave","lateSwitch","lateLeave","inactive","replaced","switchBoth","home","forgotten","settingsExpired","settingsRestore"] {
     CMConnection.restored=nil
     let p=Probe()
     func item(_ id:String,_ ok:Bool)->ConnectedDevice{
@@ -260,7 +260,8 @@ for mode in ["active","both","switch","leave","lateSwitch","lateLeave","inactive
     let delegate=WorkspaceNavigation()
     p.navigationDelegates["B"]=delegate
     if mode=="home"{p.leaveWorkspace()}
-    HostKeychain.savedA=mode != "forgotten"
+    if mode.hasPrefix("settings"){p.showingSettings=true}
+    HostKeychain.savedA=mode != "forgotten" && mode != "settingsExpired"
     p.handleForeground(); p.linkQueue.flush()
     if mode=="switch" || mode=="switchBoth"{p.selectDevice("B")}
     if mode=="leave"{p.leaveWorkspace()}
@@ -272,7 +273,8 @@ for mode in ["active","both","switch","leave","lateSwitch","lateLeave","inactive
     if mode=="lateSwitch"{p.selectDevice("B")}
     if mode=="lateLeave"{p.leaveWorkspace()}
     DispatchQueue.main.flush(); p.linkQueue.flush()
-    let restore=mode=="both" || mode=="active"
+    if mode.hasPrefix("settings"){precondition(!p.showingSettings && (!p.showingWorkspace || p.selectedDeviceID=="A"),mode)}
+    let restore=mode=="both" || mode=="active" || mode=="settingsRestore"
     precondition((CMConnection.restored != nil)==(restore || mode.hasPrefix("late")),mode)
     if let c=CMConnection.restored{precondition(c.closed == !restore,mode)}
     precondition(!p.connecting && b.connection!.closed == !b.connection!.ok,mode)

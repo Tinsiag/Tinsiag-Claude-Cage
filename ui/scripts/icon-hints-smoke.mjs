@@ -84,6 +84,40 @@ try {
   assert.equal(await hint.isVisible(), true, "Keyboard focus must still reveal the hint after dismissal");
   await page.keyboard.press("Escape");
 
+  // Use the real editor toolbar's container query, not a viewport breakpoint.
+  await page.evaluate(() => {
+    const strip = document.createElement("div");
+    strip.className = "browser-header-cell";
+    strip.id = "test-actions";
+    strip.style.cssText = "position:fixed;top:88px;left:10px;width:320px;z-index:100;background:white";
+    strip.innerHTML = `<div class="editor-header"><div class="pane-tabs"></div>
+      <button class="editor-action" aria-label="关闭"><svg></svg><span>关闭</span></button>
+      <button aria-label="放大">⤢</button>
+      <button aria-labelledby="where"><svg role="img" aria-label="箭头"></svg></button>
+      <span id="where" hidden>返回</span>
+      <button><svg></svg><span class="sr-only">重试</span></button>
+      <button>文字操作</button>
+    </div>`;
+    document.body.append(strip);
+  });
+  const strip = page.locator("#test-actions");
+  const controls = strip.locator("button");
+  const before = await controls.last().boundingBox();
+  for (const [index, name] of ["关闭", "放大", "返回", "重试"].entries()) {
+    await controls.nth(index).hover();
+    assert.equal(await page.locator(".icon-hint").textContent(), name);
+    assert.deepEqual(await controls.last().boundingBox(), before);
+  }
+  await controls.nth(1).hover();
+  await controls.nth(1).evaluate(button => button.setAttribute("aria-label", "还原分屏"));
+  assert.equal(await hint.textContent(), "还原分屏");
+  await controls.last().hover();
+  assert.equal(await hint.isVisible(), false);
+  await strip.evaluate(el => { el.style.width = "600px"; });
+  await controls.first().hover();
+  assert.equal(await hint.isVisible(), false, "a visible label already explains the action");
+  await strip.evaluate(el => el.remove());
+
   // A native dialog is in the browser's top layer, so its hint must join it.
   await page.evaluate(() => {
     const dialog = document.createElement("dialog");

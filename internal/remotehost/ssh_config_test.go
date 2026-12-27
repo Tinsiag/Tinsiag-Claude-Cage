@@ -106,7 +106,8 @@ func TestSSHConfigNeverExecutesOrReadsReferencedFiles(t *testing.T) {
 func TestSSHConfigSkipsUnsupportedRoutesAndAuthentication(t *testing.T) {
 	for _, option := range []string{
 		"ProxyCommand arbitrary-command SECRET", "ProxyJump jump", "CanonicalizeHostname yes",
-		"IdentitiesOnly yes", "IdentityAgent none", `IdentityAgent ""`, `IdentityAgent \\server\pipe\agent`,
+		"IdentitiesOnly yes", "IdentityAgent none", "IdentityAgent ~/", "IdentityAgent ~/../other.sock",
+		"IdentityAgent ~/sub/../other.sock", "IdentityAgent ~other/a.sock", `IdentityAgent ""`, `IdentityAgent \\server\pipe\agent`,
 		"IdentityAgent ${SSH_AUTH_SOCK}", "HostName %n.example", "HostName ${TARGET}",
 		"Port 0", "Port 65536", "Port nope", "Port 22 23", "CertificateFile key-cert.pub",
 		"Hostname a..b", "RemoteCommand command SECRET", "PKCS11Provider library",
@@ -245,5 +246,30 @@ func TestImportSSHHostsIsAtomicIdempotentAndPreservesPins(t *testing.T) {
 	after, _ = os.ReadFile(filepath.Join(dir, "remote-hosts.json"))
 	if string(before) != string(after) {
 		t.Fatal("quota failure changed existing store")
+	}
+}
+
+func TestSSHConfigHomeAgentPreviewTracksTheSocket(t *testing.T) {
+	const config = "Host example\n IdentityAgent \"~/Library/Group Containers/agent.sock\"\n"
+	var revision string
+	for _, home := range []string{"/home/alice", "/home/bob"} {
+		t.Setenv("HOME", home)
+		p, err := parseSSHConfig(strings.NewReader(config), "user")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "windows" {
+			if len(p.Hosts) != 0 || len(p.Skipped) != 1 {
+				t.Fatal("Windows requires a local named pipe")
+			}
+			continue
+		}
+		if len(p.Hosts) != 1 || p.Hosts[0].Auth.AgentSocket != home+"/Library/Group Containers/agent.sock" {
+			t.Fatalf("unexpected agent preview: %+v", p)
+		}
+		if p.Revision == revision {
+			t.Fatal("a changed socket must require a fresh preview")
+		}
+		revision = p.Revision
 	}
 }

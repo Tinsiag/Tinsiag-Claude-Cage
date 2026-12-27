@@ -375,3 +375,20 @@ func TestMacOfflineRequiresStartConfirmation(t *testing.T) {
 		t.Fatal("unexpected installation or repeated start")
 	}
 }
+
+func TestWindowsOfflineDoesNotDeployLinux(t *testing.T) {
+	f := newDeploySSHFixture(t, "missing:amd64", 0)
+	p := HostProfile{Name: "Windows", Host: "localhost", User: "cage", Platform: "windows", Auth: AuthConfig{Kind: "agent"}}
+	_, err := cloudEntry(context.Background(), f.client, p, ConnectSecrets{Deploy: true}, func(phase string) {
+		t.Fatalf("unexpected deployment phase %s", phase)
+	})
+	var problem *Error
+	if !errors.As(err, &problem) || problem.Code != "windows_server_not_ready" {
+		t.Fatalf("expected windows_server_not_ready, got %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if commands := strings.Join(f.commands, "\n"); strings.Contains(commands, "'cage-cloud'") || strings.Contains(commands, "'mac-workbench'") {
+		t.Fatalf("Windows host triggered non-Windows deployment probe: %s", commands)
+	}
+}

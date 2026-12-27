@@ -60,16 +60,22 @@ func vmCPULimit(goos string, cpus int) int {
 	return cpus
 }
 
+// One awk process reads the proc files and the disk sample. Optional files
+// use getline so a missing pressure or swap source cannot abort the probe.
 const resourceProbe = `LC_ALL=C; export LC_ALL
-awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ {print $1,$2}' /proc/meminfo
-awk '$1 ~ /^\/dev\/zram[0-9]+$/ {used+=$4} END {printf "zram_used %.0f\n",used}' /proc/swaps 2>/dev/null || true
-awk '/^(oom_kill|balloon_inflate|balloon_deflate) / {print $1,$2}' /proc/vmstat
-printf 'page_size '; getconf PAGESIZE
-awk 'NR==1 {print "memory_psi", $0}' /proc/pressure/memory 2>/dev/null || true
-awk 'NR==1 {print "io_psi", $0}' /proc/pressure/io 2>/dev/null || true
-head -n 1 /proc/stat
-df -B1 --output=size,used,avail / 2>/dev/null | awk 'NR==2 {print "disk_root",$1,$2,$3}'
-printf 'boot '; cat /proc/sys/kernel/random/boot_id`
+df -B1 --output=size,used,avail / 2>/dev/null | awk '
+/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ {print $1,$2}
+/^(oom_kill|balloon_inflate|balloon_deflate) / {print $1,$2}
+FILENAME=="-" && FNR==2 {print "disk_root",$1,$2,$3}
+END {
+    while ((getline < "/proc/swaps") > 0) if ($1 ~ /^\/dev\/zram[0-9]+$/) used+=$4
+    printf "zram_used %.0f\n",used
+    if ((getline < "/proc/pressure/memory") > 0) print "memory_psi", $0
+    if ((getline < "/proc/pressure/io") > 0) print "io_psi", $0
+    if ((getline < "/proc/stat") > 0) print
+    if ((getline < "/proc/sys/kernel/random/boot_id") > 0) print "boot", $0
+}' /proc/meminfo /proc/vmstat -
+printf 'page_size '; getconf PAGESIZE`
 
 type ResourceSample struct {
 	Total             uint64  `json:"total_bytes"`
@@ -238,6 +244,8 @@ const (
 	// Require host pressure to stay clear briefly before restoring an idle guest
 	// to its full maximum, avoiding oscillation around the host pressure threshold.
 	hostCalmRestoreDelay = 10 * time.Second
+	memoryStep           = 256 << 20
+	minGuestReserve      = 1 << 30
 )
 
 // memoryPolicy keeps the guest at its full configured maximum during normal
@@ -251,6 +259,8 @@ type memoryPolicy struct {
 	observeOnly       bool
 	hostPressureSince time.Time
 	hostCalmSince     time.Time
+	lowHeadroom       bool
+	relieved          bool
 }
 
 func newMemoryPolicy(maximum uint64, vmType, hostArch string) memoryPolicy {
@@ -262,7 +272,16 @@ func newMemoryPolicy(maximum uint64, vmType, hostArch string) memoryPolicy {
 	}
 }
 
+// Only a successful change consumes the one step the guest can get back
+// while the host is still under pressure. Reclaiming again reopens it.
+func (p *memoryPolicy) acceptTarget(target uint64) {
+	p.relieved = target > p.target
+	p.target = target
+	p.lowHeadroom = false
+}
+
 func (p *memoryPolicy) resetTimers() {
+	p.lowHeadroom = false
 	p.hostPressureSince = time.Time{}
 	p.hostCalmSince = time.Time{}
 }
@@ -276,18 +295,24 @@ func (s ResourceSample) memoryBudget(maximum uint64) uint64 {
 	// pages. Compressed zram storage is already in Total - Available.
 	reserved := maximum - min(maximum, s.Total+s.Balloon)
 	used := reserved + (s.Total - s.Available) + (s.SwapTotal - s.SwapFree - s.zramUsed)
-	reserve := max(uint64(1<<30), used/4)
-	const unit = 256 << 20
-	return min(maximum, max(uint64(2<<30), (used+reserve+unit+unit-1)/unit*unit))
+	reserve := max(uint64(minGuestReserve), used/4)
+	return min(maximum, max(uint64(MinGuestMemoryGiB<<30), (used+reserve+2*memoryStep-1)/memoryStep*memoryStep))
 }
 
 func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) uint64 {
 	if p.observeOnly {
 		return p.maximum
 	}
-	const mib = uint64(1 << 20)
 	desired := s.memoryBudget(p.maximum)
 	pressure := s.memoryPressure()
+	// #1951: a busy host can stay above its pressure threshold for hours.
+	// If a burst consumes the guest reserve for two consecutive probes, give
+	// back at most one step of acknowledged reclamation. A continuing stall
+	// must not ratchet the target all the way up at the host's expense.
+	wasLow := p.lowHeadroom
+	p.lowHeadroom = hostPressure && !p.relieved && !s.reclaimIncomplete &&
+		s.Balloon >= p.maximum-p.target && desired > p.target &&
+		(s.Available < minGuestReserve || pressure)
 	if !hostPressure {
 		p.hostPressureSince = time.Time{}
 		if p.target >= p.maximum {
@@ -306,7 +331,11 @@ func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) 
 		return p.target
 	}
 	p.hostCalmSince = time.Time{}
-	if s.reclaimIncomplete || pressure || desired+512*mib > p.target {
+	if wasLow && p.lowHeadroom {
+		p.hostPressureSince = time.Time{}
+		return min(desired, p.target+memoryStep)
+	}
+	if s.reclaimIncomplete || pressure || desired+2*memoryStep > p.target {
 		p.hostPressureSince = time.Time{}
 		return p.target
 	}
@@ -322,7 +351,7 @@ func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) 
 	}
 	// Reclaim a quarter of the excess per probe (at least 256 MiB) while the
 	// host remains under sustained memory pressure.
-	step := max(256*mib, (p.target-desired)/4/(256*mib)*(256*mib))
+	step := max(uint64(memoryStep), (p.target-desired)/4/memoryStep*memoryStep)
 	return max(desired, p.target-step)
 }
 
@@ -425,7 +454,8 @@ func StartResourceManager(parent context.Context, dir, vmType string, maximum ui
 					status.Error = "调整环境内存失败：虚拟机没有接受新的内存目标，当前分配保持不变。请在设置中导出诊断包。"
 					detail = fmt.Sprintf("%s: %v", status.Error, e)
 				} else {
-					p.target, status.Target = target, target
+					p.acceptTarget(target)
+					status.Target = target
 					diagnostics.Log("info", "resources", fmt.Sprintf("memory target=%d maximum=%d", target, maximum))
 				}
 			}

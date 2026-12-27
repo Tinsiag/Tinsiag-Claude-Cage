@@ -6,8 +6,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"net"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -50,9 +53,14 @@ func TestSSHConfigImportedHostAuthenticatesWithLocalAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sshListener.Close() })
-	serverErrors := make(chan error, 3)
+	options := []string{"", ` IdentityAgent "` + agentPath + "\"\n", " IdentityAgent SSH_AUTH_SOCK\n"}
+	if runtime.GOOS != "windows" {
+		t.Setenv("HOME", filepath.Dir(agentPath))
+		options = append(options, " IdentityAgent \"~/"+filepath.Base(agentPath)+"\"\n")
+	}
+	serverErrors := make(chan error, len(options))
 	go func() {
-		for range 3 {
+		for range options {
 			conn, err := sshListener.Accept()
 			if err != nil {
 				serverErrors <- err
@@ -68,10 +76,14 @@ func TestSSHConfigImportedHostAuthenticatesWithLocalAgent(t *testing.T) {
 			serverErrors <- err
 		}
 	}()
-	for _, option := range []string{"", ` IdentityAgent "` + agentPath + "\"\n", " IdentityAgent SSH_AUTH_SOCK\n"} {
+	for _, option := range options {
 		preview, err := parseSSHConfig(strings.NewReader("Host fixture\n IdentityFile C:/NEVER_OPEN\n UseKeychain yes\n AddKeysToAgent yes\n"+option), "user")
 		if err != nil || len(preview.Hosts) != 1 {
 			t.Fatalf("preview: %+v %v", preview, err)
+		}
+		if strings.Contains(option, "~/") {
+			// A missing path would silently fall back to SSH_AUTH_SOCK.
+			t.Setenv("SSH_AUTH_SOCK", "")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		method, cleanup, err := authentication(ctx, preview.Hosts[0], ConnectSecrets{})
@@ -109,4 +121,43 @@ func TestSSHConfigImportedHostAuthenticatesWithLocalAgent(t *testing.T) {
 	if typed, ok := err.(*Error); !ok || typed.Code != "agent_unavailable" {
 		t.Fatalf("unavailable agent: %v", err)
 	}
+}
+
+func TestAgentApprovalAfterListingTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		defer client.Close()
+		keyring := agent.NewKeyring()
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := keyring.Add(agent.AddedKey{PrivateKey: private}); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			defer server.Close()
+			_ = agent.ServeAgent(keyring, server)
+		}()
+		keys, err := agentSigners(client)
+		if err != nil || len(keys) != 1 {
+			t.Fatalf("listed %d keys: %v", len(keys), err)
+		}
+		// Dial and approve after the listing deadline, within the SSH handshake budget.
+		time.Sleep(16 * time.Second)
+		if _, err := keys[0].Sign(rand.Reader, []byte("handshake")); err != nil {
+			t.Fatalf("sign after listing: %v", err)
+		}
+	})
+}
+
+func TestUnresponsiveAgentStillTimesOutDuringListing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+		if _, err := agentSigners(client); err == nil {
+			t.Fatal("silent agent returned keys")
+		}
+	})
 }

@@ -42,7 +42,7 @@ class FakeCanvas extends FakeElement {
     const canvas = this;
     return this.context ||= {
       drawImage(source) { draws.push({ canvas, source }); },
-      putImageData() { draws.push({ canvas }); },
+      putImageData(image, x, y) { draws.push({ canvas, pixels: [...image.data], x, y }); },
       fillRect() { draws.push({ canvas }); },
     };
   }
@@ -65,6 +65,7 @@ Object.assign(globalThis, {
   // util/events.js creates one when it loads; Node has none.
   MutationObserver: class { observe() {} disconnect() {} },
   Image: FakeImage,
+  ImageData: class { constructor(data) { this.data = data; } },
   document: {
     documentElement: {}, body, activeElement: null,
     createElement: tag => tag === "canvas" ? new FakeCanvas() : new FakeElement(),
@@ -161,6 +162,48 @@ function sendJpeg(channel) {
   assert.equal(image?.complete, false, "the JPEG did not reach the display");
   return image;
 }
+
+test("raw updates draw complete rows without waiting for the last row or consuming the next message", async () => {
+  const { default: Raw } = await import("../vendor/novnc/core/decoders/raw.js");
+  const { default: Websock } = await import("../vendor/novnc/core/websock.js");
+  for (const depth of [8, 24]) {
+    const socket = new Websock(), channel = new Channel(), decoder = new Raw();
+    socket.attach(channel);
+    const painted = [];
+    const display = { blitImage(x, y, width, height, data) { painted.push([x, y, width, height, ...data]); } };
+    const decode = () => decoder.decodeRect(3, 6, 2, 3, socket, display, depth);
+    const red = [255, 0, 0, 255], blue = [0, 0, 255, 255];
+    const row = depth === 8 ? [3, 48] : [255, 0, 0, 0, 0, 0, 255, 0];
+    channel.receive([...row, ...row, row[0]]);
+    assert.equal(decode(), false);
+    assert.deepEqual(painted, [[3, 6, 2, 2, ...red, ...blue, ...red, ...blue]]);
+    channel.receive([...row.slice(1), 42]);
+    assert.equal(decode(), true);
+    assert.deepEqual(painted[1], [3, 8, 2, 1, ...red, ...blue]);
+    assert.equal(socket.rQshift8(), 42);
+    socket.close();
+  }
+});
+
+test("raw rows and tiles behind a decoding JPEG keep their pixels across receive buffer reuse", async () => {
+  const { channel, client } = connect(new FakeElement());
+  const next = jpegUpdate();
+  next[3] = 3; // One framebuffer update containing JPEG, Raw, then Hextile.
+  const mark = draws.length;
+  channel.receive([...next, ...u16(11), ...u16(23), ...u16(1), ...u16(2), ...u32(0), 9, 18, 27, 0, 36]);
+  channel.receive([45, 54, 0, ...u16(44), ...u16(50), ...u16(1), ...u16(1), ...u32(5), 1, 90, 91, 92, 0]);
+  const image = images.at(-1);
+  assert.equal(image.complete, false);
+  assert.ok(!draws.slice(mark).some(draw => draw.pixels));
+  // Reuse the socket buffer while the JPEG is still decoding.
+  channel.receive([2]); // Server bell.
+  image.decoded(WIDTH, HEIGHT);
+  await settle();
+  assert.deepEqual(draws.slice(mark).filter(draw => draw.pixels).map(({ x, y, pixels }) => [x, y, pixels]), [
+    [11, 23, [9, 18, 27, 255]], [11, 24, [36, 45, 54, 255]], [44, 50, [90, 91, 92, 255]],
+  ]);
+  client.disconnect();
+});
 
 test("a paced viewer requests fresh pixels only after presenting the last update", async () => {
   const { channel, client } = connect(new FakeElement(), { cagePacedUpdates: true });

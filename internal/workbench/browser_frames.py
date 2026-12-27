@@ -36,6 +36,7 @@ def equal_edge(a, b, start, end, *, suffix=False):
 def scroll_region(current, previous, stride, height):
     """Propose a vertical offset and its horizontal extent in bytes."""
     new, old = memoryview(current).cast('B'), memoryview(previous).cast('B')
+    new_words, old_words = new.cast("I"), old.cast("I")
     band = min(384, stride)
     step = max(1, height // 48)
     # A single narrow sample avoids hashing an entire Retina framebuffer.
@@ -49,6 +50,14 @@ def scroll_region(current, previous, stride, height):
             if key != zlib.crc32(old[i:i+band]):
                 anchors[key] = i // stride if key not in anchors else None
         if len(anchors) <= best:
+            continue
+        # A matching band must also have a matching first pixel. During
+        # video playback most columns can skip hashing every previous row.
+        # Only unique anchors participate in the vote below.
+        first = left // 4
+        pitch = stride // 4
+        leading = {new_words[first + y * pitch] for y in anchors.values() if y is not None}
+        if leading.isdisjoint(old_words[first::pitch]):
             continue
         votes = Counter()
         for i in range(left, height * stride, stride):
@@ -188,6 +197,18 @@ def rectangles(current, plan, width, compressor):
                 yield pack('!HHHHiI', x1 // 4, top, span, n, 6, len(data)) + data
 
 
+def update_strip(current, previous, stride, top, rows):
+    """Compare only captured rows. The rest of the scratch buffer is stale."""
+    offset = top * stride
+    strip = c.c_ubyte * (stride * rows)
+    new, old = strip.from_buffer(current, offset), strip.from_buffer(previous, offset)
+    plan = [(top + y, n, shift, left, right)
+            for y, n, shift, left, right in updates(new, old, stride, rows)]
+    if plan:
+        c.memmove(old, new, len(new))
+    return previous, plan
+
+
 class Screen:
     """Two private MIT-SHM buffers and damage-driven capture on one X connection."""
 
@@ -207,16 +228,37 @@ class Screen:
 
         class GetImage(rq.ReplyRequest):
             _request = rq.Struct(rq.Card8('opcode'), rq.Opcode(4), rq.RequestLength(),
-                                 rq.Drawable('root'), rq.Pad(4), rq.Card16('width'),
+                                 rq.Drawable('root'), rq.Pad(2), rq.Int16('y'), rq.Card16('width'),
                                  rq.Card16('height'), rq.Card32('planes'), rq.Opcode(X.ZPixmap),
                                  rq.Pad(3), rq.Card32('segment'), rq.Card32('offset'))
             _reply = rq.Struct(rq.ReplyCode(), rq.Card8('depth'), rq.Card16('sequence_number'),
                                rq.ReplyLength(), rq.Pad(4), rq.Card32('size'), rq.Pad(16))
 
+        # XFixes returns the union of all damage, including changes after the
+        # first notification. The event alone can miss later draws.
+        class CreateRegion(rq.Request):
+            _request = rq.Struct(rq.Card8('opcode'), rq.Opcode(5), rq.RequestLength(),
+                                 rq.Card32('region'))
+
+        class FetchRegion(rq.ReplyRequest):
+            _request = rq.Struct(rq.Card8('opcode'), rq.Opcode(19), rq.RequestLength(),
+                                 rq.Card32('region'))
+            _reply = rq.Struct(rq.ReplyCode(), rq.Pad(1), rq.Card16('sequence_number'),
+                               rq.ReplyLength(), rq.Pad(2), rq.Int16('y'), rq.Pad(2),
+                               rq.Card16('height'), rq.Pad(16))
+
         self.display = display.Display()
         self.root = self.display.screen().root
         self.display.damage_query_version()
         self.damage = self.root.damage_create(damage.DamageReportNonEmpty)
+        self.region = 0
+        if self.display.has_extension('XFIXES') and self.display.xfixes_query_version().major_version >= 2:
+            # One region per connection. X releases it on disconnect.
+            self.region = self.display.display.allocate_resource_id()
+            fixes = dict(display=self.display.display, region=self.region,
+                         opcode=self.display.query_extension('XFIXES').major_opcode)
+            CreateRegion(**fixes)
+            self.bounds = lambda: FetchRegion(**fixes, defer=True)
         self.root.change_attributes(event_mask=X.StructureNotifyMask)
         self.extension = dict(display=self.display.display,
                               opcode=self.display.query_extension('MIT-SHM').major_opcode)
@@ -255,27 +297,42 @@ class Screen:
         self.previous = None
         self.buffers = [(c.c_ubyte * size).from_address(self.address + i * size) for i in range(2)]
 
-    def capture(self):
+    def capture(self, incremental):
         from Xlib.error import BadMatch
         while self.display.pending_events():
             self.display.next_event()
-        self.display.damage_subtract(self.damage)
+        # A speculative capture can be dropped by a slow viewer. Never change
+        # its last delivered buffer until we have credit to send the update.
+        region = self.region if incremental and self.previous is not None else 0
+        self.display.damage_subtract(self.damage, parts=region)
+        # Ask for bounds and geometry in the same X round trip.
+        area = self.bounds() if region else None
         geometry = self.root.get_geometry()
+        if area is not None:
+            area.reply()
         size = geometry.width, geometry.height
         if self.size != size:
             self.resize(*size)
         current = self.buffers[0] if self.previous is self.buffers[1] else self.buffers[1]
+        top, rows = 0, size[1]
+        if area is not None and self.previous is not None:
+            # Keep the full-frame scroll detector for large redraws.
+            if 0 < area.height <= rows // 4 and 0 <= area.y <= rows - area.height:
+                top, rows = area.y, area.height
+        stride = size[0] * 4
         try:
-            reply = self.read(**self.extension, root=self.root, width=size[0], height=size[1],
+            reply = self.read(**self.extension, root=self.root, y=top, width=size[0], height=rows,
                               planes=0xffffffff, segment=self.segment,
-                              offset=c.addressof(current) - self.address)
+                              offset=c.addressof(current) - self.address + top * stride)
         except BadMatch:
             # The root shrank between GetGeometry and GetImage.
-            self.size = None
+            self.size = self.previous = None
             return None
-        if reply.depth != 24 or reply.size != len(current):
+        if reply.depth != 24 or reply.size != stride * rows:
             raise ValueError('Unsupported framebuffer format')
-        return current
+        if rows < size[1]:
+            return update_strip(current, self.previous, stride, top, rows)
+        return current, list(updates(current, self.previous, stride, rows))
 
 
 def read(stream, length):
@@ -404,6 +461,7 @@ def frames(screen, requests, write):
     if not requests.recv(4096):
         return
     pending = True
+    dropped = False
     while True:
         buffered = screen.previous is None or screen.display.pending_events()
         ready, _, _ = select.select([requests, screen.display], [], [], 0 if buffered else None)
@@ -416,14 +474,15 @@ def frames(screen, requests, write):
                 screen.previous = None
         if screen.previous is not None and not screen.display.pending_events():
             continue
-        current = screen.capture()
-        if current is None:
+        captured = screen.capture(pending and not dropped)
+        dropped = False
+        if captured is None:
             continue
         # Capture and compare while the previous frame is being decoded.
         # Only commit the compressor and send after the viewer asks. If it
         # fell behind, replace the unsent snapshot with the latest one.
         width, height = screen.size
-        plan = list(updates(current, screen.previous, width * 4, height))
+        current, plan = captured
         if not plan:
             continue
         if not pending:
@@ -435,6 +494,9 @@ def frames(screen, requests, write):
             if 0 in batch:
                 plan = list(updates(current, None, width * 4, height))
             elif time.monotonic() - started > 1 / 60 and screen.display.pending_events():
+                # Damage for the unsent frame was already subtracted. Compare
+                # the entire next snapshot against the last delivered frame.
+                dropped = True
                 continue
         rects = list(rectangles(current, plan, width, compressor))
         if size != screen.size:

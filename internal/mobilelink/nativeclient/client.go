@@ -121,15 +121,17 @@ func OpenSaved(relayOrigin, lookupToken, trustedHostPin string, device DeviceSig
 	if err != nil {
 		return nil, err
 	}
-	identity, err := remotelink.IdentityFromSigner(adapter)
-	if err != nil {
-		return nil, err
-	}
 	lifetime, cancel := context.WithCancel(context.Background())
 	dial := func(parent context.Context) (*mobilelink.Client, error) {
 		ctx, stop := context.WithTimeout(parent, 25*time.Second)
 		defer stop()
 		room, err := lookupSaved(ctx, relayOrigin, lookupToken)
+		if err != nil {
+			return nil, err
+		}
+		// A saved link may reconnect days later. Keep the pinned device key,
+		// but issue a fresh short-lived certificate for the new handshake.
+		identity, err := remotelink.IdentityFromSigner(adapter)
 		if err != nil {
 			return nil, err
 		}

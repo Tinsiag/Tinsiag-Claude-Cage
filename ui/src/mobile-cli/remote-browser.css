@@ -1,3 +1,4 @@
+.remote-browser[hidden] { display: none; }
 .remote-browser { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .remote-tools, .remote-address, .remote-keyboard { display: flex; align-items: center; }
 .workspace-address-slot { min-width: 0; flex: 1; }

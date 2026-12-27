@@ -3,13 +3,13 @@ import React, { useEffect, useState } from "react";
 import { FolderOpen, LoaderCircle, PencilLine, Plus, Trash2 } from "lucide-react";
 import { api, native, nativeAvailable } from "./api";
 import { SafetyMessage } from "./safety-message";
+import { localizeBackendMessage } from "./backend-message.mjs";
 import { Modal } from "./views";
 import { ProjectRecovery } from "./project-recovery";
 import { projectGroups, projectName, projectSaveOpens, rememberClientProjectName } from "./workspace-state.mjs";
 import { getClientContext, isRemoteClient } from "./client-context.mjs";
 import { useTranslation } from "./interface-language.mjs";
 import { ProgressBar } from "./progress-bar";
-import { localizeBackendMessage } from "./backend-message.mjs";
 
 export function ProjectDialog({
   status,

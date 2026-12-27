@@ -1072,6 +1072,20 @@ func (s *Server) proxyDelay(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{"results": results, "best": best})
 }
 func (s *Server) proxyConnections(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("speed") == "1" {
+		// /traffic emits one sample per second. API decodes the first one and
+		// closes the stream. The status bar never needs a list of destinations.
+		type rates struct {
+			Up   *uint64 `json:"up"`
+			Down *uint64 `json:"down"`
+		}
+		var sample rates
+		if err := managedproxy.API(r.Context(), s.profile, "GET", "/traffic", nil, &sample); err != nil {
+			sample = rates{} // Unknown, distinct from a working but idle proxy.
+		}
+		jsonReply(w, sample)
+		return
+	}
 	var response struct {
 		Upload      int64 `json:"uploadTotal"`
 		Download    int64 `json:"downloadTotal"`

@@ -25,6 +25,8 @@ const terminalLimitMessage = "最多同时运行 %d 个终端，请先关闭或�
 
 var (
 	errTerminalsClosed  = errors.New("后台正在退出，请重新打开 Cage。")
+	errCodeUnlinked     = errors.New("请先在电脑上为此账号授权 Claude Code，再打开会话。")
+	errTerminalShell    = errors.New("Claude Code 已退出，原终端仍在运行。请在电脑上检查登录状态，关闭该终端后再连接。")
 	errTerminalBusy     = errors.New("环境正在执行其他操作")
 	errTerminalNotReady = errors.New("环境尚未就绪或正在重启")
 	errTerminalLimit    = fmt.Errorf(terminalLimitMessage, terminalLimit)
@@ -41,6 +43,7 @@ type terminalRequest struct {
 	loginDraft     *claudeSelection
 	afterLogin     *terminalSession
 	sharedID       string
+	automaticOpen  bool
 	requestContext context.Context
 	hostInput      bool
 	dismissOnExit  func() bool
@@ -554,11 +557,17 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 		// The guest can be unreadable or not yet started while its host PTY
 		// already owns this conversation. A stale snapshot cannot start a copy.
 		// A PTY that now serves another CLI session is neither reused nor removed.
-		if existing := s.recordTerminal(record); existing != nil && existing.ownsConversation() {
-			return existing, nil
-		}
-		if existing := s.recordTerminal(record); existing != nil && existing.ended() {
-			s.terminals.remove(record.TerminalID)
+		if existing := s.recordTerminal(record); existing != nil {
+			switch {
+			case existing.ownsConversation():
+				return existing, nil
+			case existing.ended():
+				s.terminals.remove(record.TerminalID)
+			case input.automaticOpen:
+				// The CLI has returned to a live user shell. A phone poll must
+				// neither type into it nor consume another terminal on each retry.
+				return nil, errTerminalShell
+			}
 		}
 	}
 	s.mu.Lock()

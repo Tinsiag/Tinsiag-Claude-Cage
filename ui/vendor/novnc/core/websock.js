@@ -95,6 +95,10 @@ export default class Websock {
     }
 
     // Receive queue
+    rQavailable() {
+        return this._rQlen - this._rQi;
+    }
+
     rQpeek8() {
         return this._rQ[this._rQi];
     }
@@ -161,7 +165,7 @@ export default class Websock {
     // to be available in the receive queue. Return true if we need to
     // wait (and possibly print a debug message), otherwise false.
     rQwait(msg, num, goback) {
-        if (this._rQlen - this._rQi < num) {
+        if (this.rQavailable() < num) {
             if (goback) {
                 if (this._rQi < goback) {
                     throw new Error("rQwait cannot backup " + goback + " bytes");

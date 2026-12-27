@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -166,7 +167,6 @@ func parseSSHConfig(reader io.Reader, defaultUser string) (SSHConfigPreview, err
 	digest := sha256.New()
 	digest.Write(data)
 	digest.Write([]byte("\x00" + defaultUser))
-	result.Revision = hex.EncodeToString(digest.Sum(nil))
 	var directives []sshDirective
 	var aliases []string
 	seen := map[string]bool{}
@@ -238,8 +238,13 @@ func parseSSHConfig(reader io.Reader, defaultUser string) (SSHConfigPreview, err
 			result.Skipped = append(result.Skipped, SSHConfigSkip{alias, reason})
 			continue
 		}
+		// The same file can resolve to a different agent after a home change.
+		if profile.Auth.AgentSocket != "" {
+			digest.Write([]byte("\x00" + profile.Auth.AgentSocket))
+		}
 		result.Hosts = append(result.Hosts, profile)
 	}
+	result.Revision = hex.EncodeToString(digest.Sum(nil))
 	return result, nil
 }
 
@@ -338,6 +343,14 @@ func sshConfigProfile(alias, defaultUser string, keys []string, values map[strin
 	}
 	if strings.Contains(socket, "%") || strings.Contains(socket, "${") {
 		return HostProfile{}, "IdentityAgent 不支持变量展开，请填写完整的本机路径"
+	}
+	if rel, ok := strings.CutPrefix(socket, "~/"); ok && runtime.GOOS != "windows" {
+		home, err := os.UserHomeDir()
+		// Leave an invalid or ambiguous path relative so the ordinary socket
+		// check rejects it. Never fall back to the default agent.
+		if err == nil && filepath.IsAbs(home) && rel != "." && fs.ValidPath(rel) {
+			socket = filepath.Join(home, rel)
+		}
 	}
 	if socket != "" && !validAgentSocket(runtime.GOOS, socket) {
 		if runtime.GOOS == "windows" {

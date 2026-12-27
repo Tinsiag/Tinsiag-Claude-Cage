@@ -24,36 +24,31 @@ export default class RawDecoder {
         const pixelSize = depth == 8 ? 1 : 4;
         const bytesPerLine = width * pixelSize;
 
-        while (this._lines > 0) {
-            if (sock.rQwait("RAW", bytesPerLine)) {
-                return false;
+        // Paint complete rows already received together. Don't wait for
+        // later rows or include bytes belonging to the next rectangle.
+        const curY = y + (height - this._lines);
+        const lines = Math.min(this._lines, Math.floor(sock.rQavailable() / bytesPerLine));
+        if (!lines) { return false; }
+        const pixels = width * lines;
+        let data = sock.rQshiftBytes(bytesPerLine * lines, false);
+
+        if (depth == 8) {
+            const newdata = new Uint8Array(pixels * 4);
+            for (let i = 0; i < pixels; i++) {
+                newdata[i * 4 + 0] = ((data[i] >> 0) & 0x3) * 255 / 3;
+                newdata[i * 4 + 1] = ((data[i] >> 2) & 0x3) * 255 / 3;
+                newdata[i * 4 + 2] = ((data[i] >> 4) & 0x3) * 255 / 3;
+                newdata[i * 4 + 3] = 255;
             }
-
-            const curY = y + (height - this._lines);
-
-            let data = sock.rQshiftBytes(bytesPerLine, false);
-
-            // Convert data if needed
-            if (depth == 8) {
-                const newdata = new Uint8Array(width * 4);
-                for (let i = 0; i < width; i++) {
-                    newdata[i * 4 + 0] = ((data[i] >> 0) & 0x3) * 255 / 3;
-                    newdata[i * 4 + 1] = ((data[i] >> 2) & 0x3) * 255 / 3;
-                    newdata[i * 4 + 2] = ((data[i] >> 4) & 0x3) * 255 / 3;
-                    newdata[i * 4 + 3] = 255;
-                }
-                data = newdata;
+            data = newdata;
+        } else {
+            for (let i = 3; i < data.length; i += 4) {
+                data[i] = 255;
             }
-
-            // Max sure the image is fully opaque
-            for (let i = 0; i < width; i++) {
-                data[i * 4 + 3] = 255;
-            }
-
-            display.blitImage(x, curY, width, 1, data, 0);
-            this._lines--;
         }
 
-        return true;
+        display.blitImage(x, curY, width, lines, data, 0);
+        this._lines -= lines;
+        return this._lines === 0;
     }
 }

@@ -106,6 +106,10 @@ func (p Policy) BindMissing(location Location) Policy {
 	return p.Normalized()
 }
 
+// StaticIPMismatch is the specific closure that permits a new sample of
+// the same bound route. Other policy violations remain closed for review.
+const StaticIPMismatch = "检测出口已偏离绑定的静态 IP"
+
 func (p Policy) Evaluate(ip string, location *Location) (State, string) {
 	p = p.Normalized()
 	if err := p.Validate(); err != nil {
@@ -119,7 +123,7 @@ func (p Policy) Evaluate(ip string, location *Location) (State, string) {
 	// the country lookup is unavailable. A match still needs country evidence.
 	if p.Mode == "static" && p.IP != "" && p.IP != ip {
 		if address, err := netip.ParseAddr(ip); err == nil && address.Is4() && address.IsGlobalUnicast() && !address.IsPrivate() {
-			return Failed, "检测出口已偏离绑定的静态 IP"
+			return Failed, StaticIPMismatch
 		}
 	}
 	if state != Passed {

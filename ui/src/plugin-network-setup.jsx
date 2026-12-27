@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
+import { localizeBackendMessage } from "./backend-message.mjs";
 import { environmentCheck } from "./safety";
 import { ProxySettings } from "./proxy-settings";
 import { useTranslation } from "./interface-language.mjs";
@@ -92,15 +93,15 @@ export function PluginNetworkSetup({ exitNodeID, onConfirm, onFinish }) {
       )}
       {error && (
         <p role="alert" className="plugin-network-error">
-          {error}
+          {localizeBackendMessage(error, tr)}
         </p>
       )}
       <footer>
         <span role="status">
           {ready
             ? tr("网络已就绪，可以继续导入账号数据。")
-            : status?.job?.running ? status.job.message || tr("检查进行中")
-            : applied && status?.job?.error || tr("请先配置并应用网络，通过检查后再继续。")}
+            : status?.job?.running ? localizeBackendMessage(status.job.message, tr) || tr("检查进行中")
+            : applied && localizeBackendMessage(status?.job?.error, tr) || tr("请先配置并应用网络，通过检查后再继续。")}
         </span>
         <button
           type="button"

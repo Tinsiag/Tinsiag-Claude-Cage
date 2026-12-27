@@ -57,6 +57,10 @@ function InterruptionDetails({ interruption, status, tr }) {
       {tr("最近一次检查结果")}{interruption.last_checked_at && <> · <time dateTime={interruption.last_checked_at}>{formatTime(interruption.last_checked_at)}</time></>}
       <br />{localizeBackendMessage(interruption.last_error, tr)}
     </p>}
+    {interruption.last_probe && <p>
+      {interruption.last_probe_at && <time dateTime={interruption.last_probe_at}>{formatTime(interruption.last_probe_at)} · </time>}
+      {localizeBackendMessage(interruption.last_probe, tr)}
+    </p>}
     {!interruption.reason && !interruption.last_error && status.safety?.gate?.reason &&
       <p>{localizeBackendMessage(status.safety.gate.reason, tr)}</p>}
     {status.job?.running ? <p>{localizeBackendMessage(status.job.message, tr)}</p>
@@ -102,7 +106,8 @@ export function SafetyPanel({
     report = safety.report;
   // The controller answers a request before its job reaches the next status.
   const busy = submitting || Boolean(status.job?.running),
-    online = network.mode === "open";
+    online = network.mode === "open",
+    retryPending = network.mode === "closed" && !status.network_paused && status.network_interruption?.recovery_status;
   const progress = status.job?.running ? status.job.message : "正在处理…";
   const summary = busy ? progress : status.network_error || (network.dnsUnavailable
     ? [tr("设置"), tr("网络与代理"), tr("测试加密 DNS")].join(" → ")
@@ -167,7 +172,7 @@ export function SafetyPanel({
           <span className="save-note">
             {busy ? localizeBackendMessage(progress, tr) : tr("外网关闭时，离线终端和文件仍可使用")}
           </span>
-          {(online || network.mode === "checking") && (
+          {(online || network.mode === "checking" || retryPending) && (
             <button disabled={pausing} aria-busy={pausing || undefined} onClick={pause}>
               {pausing && <LoaderCircle size={15} className="spin" />}
               {network.mode === "checking" ? tr("取消检测并关闭外网") : tr("暂停外网")}

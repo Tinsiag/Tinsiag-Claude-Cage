@@ -136,6 +136,7 @@ const canonical = new URL(pathFor(locale), Astro.site);
     </article>)}</div>
   </dialog>
   <script>
+    import "../lib/icon-hints";
     const language = document.querySelector<HTMLDetailsElement>('#site-language');
     language?.addEventListener('keydown', event => {
       if (event.key === 'Escape' && language.open) {

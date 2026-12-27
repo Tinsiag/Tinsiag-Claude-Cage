@@ -14,10 +14,12 @@ type networkInterruption struct {
 	Reason               string     `json:"reason,omitempty"`
 	LastCheckedAt        *time.Time `json:"last_checked_at,omitempty"`
 	LastError            string     `json:"last_error,omitempty"`
+	LastProbeAt          *time.Time `json:"last_probe_at,omitempty"`
+	LastProbe            string     `json:"last_probe,omitempty"`
 	Next                 *time.Time `json:"next,omitempty"`
 	RecoveryStatus       string     `json:"recovery_status,omitempty"`
 	// Wait is a fixed token for the status bar: guest_memory, host_memory,
-	// both_memory, memory, or browser_check. It is not free text.
+	// both_memory, memory, static_ip or browser_check. It is not free text.
 	Wait string `json:"wait,omitempty"`
 }
 

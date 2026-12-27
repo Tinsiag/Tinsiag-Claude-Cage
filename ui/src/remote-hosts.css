@@ -37,6 +37,7 @@
 .ssh-local-action, .ssh-help { border-top:1px solid var(--line); padding-top:13px; margin:18px 0 10px; }
 .ssh-sidebar-body button, .environment-picker button, .ssh-fallback { display:inline-flex; align-items:center; justify-content:center; gap:7px; }
 .ssh-sidebar-body .ssh-host-row { justify-content:flex-start; }
+.ssh-sidebar-body > button { max-width:100%; height:auto; white-space:normal; }
 .environment-picker { flex:1; min-width:0; overflow:auto; display:flex; flex-direction:column; padding:20px 24px 32px; background:var(--paper); }
 .environment-picker-header { display:flex; align-items:center; justify-content:flex-end; width:100%; flex:none; }
 .environment-picker-body { width:min(100%,492px); margin:clamp(24px,10vh,116px) auto 0; }

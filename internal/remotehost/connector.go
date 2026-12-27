@@ -79,7 +79,7 @@ func ValidateManifest(m ServerManifest) error {
 	}
 	supported := m.Platform == "linux" && (m.Runtime == "container" || m.Runtime == "lima") ||
 		m.Platform == "darwin" && m.Runtime == "lima" ||
-		m.Platform == "windows" && m.Runtime == "windows-remote"
+		m.Platform == "windows" && (m.Runtime == "lima" || m.Runtime == "windows-remote")
 	if !instancePattern.MatchString(m.InstanceID) || !supported || len(m.Version) > 128 || hasControl(m.Version) {
 		return failure("manifest_invalid", "云端 Cage 身份响应无效")
 	}
@@ -105,6 +105,13 @@ func ValidateManifest(m ServerManifest) error {
 	return nil
 }
 
+func agentSigners(conn net.Conn) ([]ssh.Signer, error) {
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	// The same socket signs later, after the TCP dial and any user approval.
+	defer conn.SetDeadline(time.Time{})
+	return agent.NewClient(conn).Signers()
+}
+
 func authentication(ctx context.Context, p HostProfile, secrets ConnectSecrets) (ssh.AuthMethod, func(), error) {
 	if p.Auth.Kind == "agent" {
 		conn, err := dialAgent(ctx, p.Auth.AgentSocket)
@@ -118,9 +125,8 @@ func authentication(ctx context.Context, p HostProfile, secrets ConnectSecrets) 
 			}
 			return nil, nil, failure("agent_unavailable", "无法连接本机 SSH agent，请启动 agent 或选择密钥文件")
 		}
-		_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-		signers, err := agent.NewClient(conn).Signers()
+		signers, err := agentSigners(conn)
 		if err != nil {
 			stop()
 			conn.Close()

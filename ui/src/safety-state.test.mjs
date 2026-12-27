@@ -82,6 +82,7 @@ test("the status bar uses the structured wait token", () => {
   assert.equal(exitStatusLabel({ network_error: "浏览器时区或语言的运行状态无法确认" }), "");
   assert.equal(exitStatusLabel({ network_interruption: { wait: "browser_check" } }), "浏览器检查未通过");
   assert.equal(exitStatusLabel({ network_interruption: { wait: "guest_memory" } }), "等待客机内存缓解");
+  assert.equal(exitStatusLabel({ network_interruption: { wait: "static_ip" } }), "等待绑定的静态 IP 恢复");
   assert.equal(exitStatusLabel({ network_interruption: { wait: "host_memory" } }), "等待主机内存缓解");
   assert.equal(exitStatusLabel({ network_interruption: { wait: "both_memory" } }), "等待客机和主机内存缓解");
   assert.equal(exitStatusLabel({ network_interruption: { wait: "memory" } }), "等待内存缓解");

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ArrowUp, ArrowDown } from "lucide-react";
 import { api } from "./api";
 import { useTranslation } from "./interface-language.mjs";
@@ -13,17 +13,34 @@ function speedLabel(value) {
 
 export function NetworkSpeed({ enabled }) {
   const tr = useTranslation();
+  const element = useRef(null);
+  const [visible, setVisible] = useState(false);
   const [rates, setRates] = useState(null);
+  // Follow the actual container query, including sidebar and font size changes.
   useEffect(() => {
-    if (!enabled) return;
+    const observer = new ResizeObserver(([entry]) => setVisible(entry.contentRect.width > 0));
+    observer.observe(element.current);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!enabled || !visible) {
+      setRates(null);
+      return;
+    }
     const controller = new AbortController();
     let previous = null, timer;
     const measure = async () => {
+      const start = performance.now();
       try {
-        const result = await api("/proxy/connections", undefined, undefined, {}, {
+        const result = await api("/proxy/connections?speed=1", undefined, undefined, {}, {
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
+        if (Object.hasOwn(result, "up")) {
+          setRates(Number.isFinite(result.up) && Number.isFinite(result.down) ? result : null);
+          return;
+        }
+        // Older controllers ignore the query and return cumulative counters.
         const current = {
           up: result.uploadTotal,
           down: result.downloadTotal,
@@ -50,7 +67,8 @@ export function NetworkSpeed({ enabled }) {
         previous = null;
         setRates(null);
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(measure, 1000);
+        // The core already waits for its next one-second sample.
+        if (!controller.signal.aborted) timer = setTimeout(measure, Math.max(0, 1000 - (performance.now() - start)));
       }
     };
     measure();
@@ -58,10 +76,10 @@ export function NetworkSpeed({ enabled }) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [enabled]);
+  }, [enabled, visible]);
 
   return (
-    <span className="status-network-speed" role="group" aria-label={tr("代理实时速度")}>
+    <span ref={element} className="status-network-speed" role="group" aria-label={tr("代理实时速度")}>
       <span>
         <ArrowUp size={12} role="img" aria-label={tr("上行速度")} tabIndex={0} />
         <span>{speedLabel(enabled ? rates?.up : null)}</span>

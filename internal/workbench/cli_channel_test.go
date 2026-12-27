@@ -5,6 +5,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1714,4 +1715,82 @@ func TestStoppedUNCSessionHistory(t *testing.T) {
 		t.Fatalf("reopen stopped session: %d %s", w.Code, w.Body.String())
 	}
 	s.terminals.remove(opened.DesktopTerminalID)
+}
+
+func TestPhoneOpenStopsWhenCodeReturnsToShell(t *testing.T) {
+	s, id, project := metadataFixture(t)
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	if err := writePrivate(filepath.Join(s.profile, "environment.json"), map[string]string{"directory": project}); err != nil {
+		t.Fatal(err)
+	}
+	mobileTestSSHRewrite(t, s, home, []string{"HOME=" + home, "PATH=/usr/bin:/bin:/usr/local/bin"}, func(command string) string {
+		if strings.Contains(command, "exec env TERM=xterm-256color") {
+			return "exec cat"
+		}
+		return command
+	})
+	helper := filepath.Join(home, ".local/share/workbench/cli-channel-code", cliChannelDigest()+".py")
+	if err := os.MkdirAll(filepath.Dir(helper), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Code has exited, leaving an interactive shell in the same tab.
+	code := fmt.Sprintf(`import json,sys
+q=json.load(sys.stdin)
+print(json.dumps(dict(workspace=%q,connection=q.get("connection",""),
+    cli_id=q["cli_id"], running=False, has_history=True)))
+`, guestPath(project))
+	if err := os.WriteFile(helper, []byte(code), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.ready = true
+	record, err := s.mobileCLI.record(s.profile, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Connection, record.Resume = uuid.NewString(), true
+	if err := writePrivate(mobileRecordPath(s.profile, id), record); err != nil {
+		t.Fatal(err)
+	}
+	tab := s.terminals.get(record.TerminalID)
+	tab.closed, tab.connectionID, tab.done = false, record.Connection, nil
+	for range 3 {
+		w := request(s, "POST", "/api/mobile/cli/sessions/"+id+"/open", s.origin, `{"automatic":true}`, true)
+		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "Claude Code") {
+			t.Errorf("phone retry: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if len(s.terminals.snapshot()) != 1 || s.terminals.get(tab.id) != tab || tab.closed {
+		t.Fatalf("phone retries changed the shell or created new terminals: %d", len(s.terminals.snapshot()))
+	}
+	// An intentional desktop open can still resume alongside the user's shell.
+	w := request(s, "POST", "/api/cli/sessions/"+id+"/open", s.origin, "{}", true)
+	var view mobileSession
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &view) != nil || view.DesktopTerminalID == "" || view.DesktopTerminalID == tab.id {
+		t.Fatalf("manual resume: %d %s", w.Code, w.Body.String())
+	}
+	s.terminals.remove(view.DesktopTerminalID)
+	if s.terminals.get(tab.id) != tab || tab.closed {
+		t.Fatal("manual resume closed the original shell")
+	}
+}
+
+func TestPhoneResumeRequiresLinkedCodeAccount(t *testing.T) {
+	s, id, project := metadataFixture(t)
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	mobileTestSSH(t, s, home, []string{"HOME=" + home, "PATH=/usr/bin:/bin:/usr/local/bin"})
+	a := claudeAccount{ID: strings.Repeat("a", 24), Source: "managed", Email: "desktop@example.org", Organization: "test", DesktopStatus: "ready", CodeUnlinked: true, Status: "signed_out"}
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{a}}); err != nil {
+		t.Fatal(err)
+	}
+	record, err := s.mobileCLI.record(s.profile, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Account = claudeSelection{ID: a.ID, GuestID: a.guestID(), Subject: a.subject()}
+	if err := writePrivate(mobileRecordPath(s.profile, id), record); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.prepareTerminalConversation(project, record.Account, id, nil, "", ""); !errors.Is(err, errCodeUnlinked) {
+		t.Fatalf("Desktop-only history opened without Code authorization: %v", err)
+	}
 }

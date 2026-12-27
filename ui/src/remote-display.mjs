@@ -1,3 +1,9 @@
+// Both default and account displays must leave keyboard focus on workbench
+// controls while the user operates a tab or a divider.
+export function workbenchHasFocus() {
+  return Boolean(document.activeElement?.closest(".chrome, .account-desktop-nav, .terminal-divider, [data-browser-dialog]"));
+}
+
 // SSH can accept the socket but never forward the RFB greeting. Disconnect
 // just that attempt so the existing retry path can open a fresh stream.
 // An established display can stay idle indefinitely.

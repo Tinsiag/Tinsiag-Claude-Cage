@@ -31,6 +31,7 @@ import {
 import { api } from "./api";
 import "./settings.css";
 import { SafetyMessage } from "./safety-message";
+import { localizeBackendMessage } from "./backend-message.mjs";
 import { AppearanceSettings } from "./appearance-settings";
 import { NotificationSettings } from "./notification-settings";
 import { ProxySettings } from "./proxy-settings";
@@ -50,7 +51,6 @@ import { AccountSettings } from "./account";
 import { AboutSettings } from "./about-settings";
 import { useTranslation } from "./interface-language.mjs";
 import { ProgressBar } from "./progress-bar";
-import { localizeBackendMessage } from "./backend-message.mjs";
 
 function ExitIPDetails({ location, checked, tr }) {
   const { network, ip_classification: classification } = location;

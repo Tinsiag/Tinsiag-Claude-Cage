@@ -393,28 +393,6 @@ textarea::placeholder {
 .menu {
   display: none;
 }
-button[data-tip] {
-  position: relative;
-}
-button[data-tip]:is(:hover, :focus-visible)::after {
-  content: attr(data-tip);
-  background: #39332e;
-  color: white;
-  font-size: 11px;
-  position: absolute;
-  bottom: calc(100% + 5px);
-  right: 0;
-  white-space: nowrap;
-  padding: 5px 8px;
-  border-radius: 6px;
-  z-index: 4;
-}
-.topbar button[data-tip]::after {
-  top: 100%;
-  bottom: auto;
-  left: 0;
-  right: auto;
-}
 .attachment {
   display: flex;
   align-items: center;

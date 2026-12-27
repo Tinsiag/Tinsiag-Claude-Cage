@@ -674,6 +674,7 @@ func (s *Server) stopEnvironment() (returned error) {
 	}
 	s.mu.Lock()
 	s.ready = false
+	s.recovery = networkRecovery{}
 	s.credentials = guestCredentials{}
 	s.guestManifest = nil
 	s.setGuestUpdateLocked(false, "")

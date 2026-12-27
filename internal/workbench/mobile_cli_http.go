@@ -165,8 +165,16 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 			return
 		}
 	}
-	terminal, err := s.createTerminal(terminalRequest{TerminalRequest: controlapi.TerminalRequest{Workspace: view.Workspace, Kind: "claude"}, sharedID: view.ID, requestContext: r.Context()})
+	terminal, err := s.createTerminal(terminalRequest{
+		TerminalRequest: controlapi.TerminalRequest{Workspace: view.Workspace, Kind: "claude"},
+		sharedID:        view.ID, requestContext: r.Context(), automaticOpen: automatic && !explicitContinue,
+	})
 	if err != nil {
+		// The phone retries conflicts automatically. These require user action.
+		if errors.Is(err, errTerminalShell) || errors.Is(err, errCodeUnlinked) || errors.Is(err, errClaudeNeedsLogin) {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
 		http.Error(w, err.Error(), 409)
 		return
 	}

@@ -61,18 +61,25 @@ enum SimulatorWorkspacePreview {
         const body = options.body ? JSON.parse(options.body) : null;
         let value;
         if (path === "/projects") value = {host: window.__cageDevices?.devices.find(d => d.id === window.__cageDevices.current)?.name || "模拟器预览", ready: true, projects};
-        else if (path === "/sessions" && !body) value = {sessions};
+        else if (path === "/sessions" && !body) {
+          const archived = url.searchParams.get("archived") === "true";
+          value = {sessions: sessions.filter(s => !!s.archived === archived)};
+        }
         else if (path === "/sessions") {
           value = snapshot(uuid(), body.workspace, "新会话"); sessions.unshift(value);
         } else {
           const [, , id, action] = path.split("/");
           value = sessions.find(s => s.id === id);
           if (!value) return new Response("示例会话不存在", {status: 404, headers: {"Content-Type": "text/plain"}});
-          if (action === "metadata") {
+          if (action === "account") {
+            return Response.json({session: value, supported: false, candidates: []});
+          } else if (action === "archive" || action === "restore") {
+            value.archived = action === "archive";
+          } else if (action === "metadata") {
             if (body.title !== undefined) value.title = value.custom_title = body.title;
             if (body.pinned !== undefined) value.pinned = body.pinned;
             value.metadata_set = true;
-          } else if (action === "delete") {
+          } else if (action === "delete" || action === "purge") {
             sessions.splice(sessions.indexOf(value), 1);
             return new Response(JSON.stringify({ok: true}), {headers: {"Content-Type": "application/json"}});
           } else if (action === "messages") {

@@ -700,6 +700,50 @@ func TestMacSSHWorkbench(t *testing.T) {
 	}
 }
 
+func TestWindowsSSHWorkbench(t *testing.T) {
+	f := newFixture(t, fixtureHandler(t, http.NotFoundHandler()))
+	f.profile.Platform = "windows"
+	f.profile.Executable = `D:\Cage\resources\cage.exe`
+	f.profile.ConfigPath = `C:\Users\cage\.claude-cage\config.json`
+	f.manifest.Platform, f.manifest.Runtime = "windows", "lima"
+	s := connectFixture(t, f)
+	if s.Manifest.Platform != "windows" || s.Manifest.Runtime != "lima" || s.Manifest.InstanceID != f.manifest.InstanceID {
+		t.Fatalf("did not reach the selected Windows workbench: %+v", s.Manifest)
+	}
+	if command := <-f.commands; !strings.HasPrefix(command, "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ") {
+		t.Fatalf("unexpected Windows SSH entry command: %q", command)
+	}
+
+	f.profile.Platform = "linux"
+	f.profile.Executable = "cage"
+	f.profile.ConfigPath = ""
+	_, err := connect(context.Background(), f.profile, ConnectSecrets{}, func(string) {})
+	var problem *Error
+	if !errors.As(err, &problem) || problem.Code != "platform_mismatch" {
+		t.Fatalf("Windows accepted as Linux: %v", err)
+	}
+
+	invalidContainer := f.manifest
+	invalidContainer.Runtime = "container"
+	if ValidateManifest(invalidContainer) == nil {
+		t.Fatal("Windows reported a Linux-only container")
+	}
+	invalidView := f.manifest
+	invalidView.RemoteView = strings.Repeat("b", 64)
+	if ValidateManifest(invalidView) == nil {
+		t.Fatal("Windows lima manifest accepted an unexpected RemoteView credential")
+	}
+	legacyRemote := f.manifest
+	legacyRemote.Runtime = "windows-remote"
+	if ValidateManifest(legacyRemote) == nil {
+		t.Fatal("windows-remote manifest accepted without RemoteView credential")
+	}
+	legacyRemote.RemoteView = strings.Repeat("b", 64)
+	if err := ValidateManifest(legacyRemote); err != nil {
+		t.Fatalf("windows-remote manifest with valid RemoteView rejected: %v", err)
+	}
+}
+
 func TestMacEntryFindsUserAppAndHonorsExplicitPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("executes the Mac SSH command with a POSIX shell")
