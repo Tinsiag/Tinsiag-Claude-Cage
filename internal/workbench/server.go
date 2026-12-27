@@ -251,6 +251,7 @@ func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 			// One read for the home screen. Later polls reuse this snapshot.
 			s.cacheDeletedStorage()
 		}
+		s.jobs.times = loadJobTimes(filepath.Join(profile, "job-times.json"))
 		// Invalid intent keeps the gate paused and its error visible in status.
 		s.restoreNetworkIntent()
 		if s.preferences.Keyboard == "" {

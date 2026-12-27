@@ -7,6 +7,7 @@ import { TokenPrices } from "./token-prices";
 import { addUsage, compactTokens, filterUsage, heatLevel, heatmapTooltipPosition, localToday, metricValue, summarizeUsage, tokenMetrics, usageBreakdown, usageClient, usageClients, usageSeries, yearCalendar } from "./token-usage.mjs";
 import "./token-usage.css";
 import { activeInterfaceLanguage, useTranslation } from "./interface-language.mjs";
+import { ProgressBar } from "./progress-bar";
 
 const dollars = new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"});
 const fractions = new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",maximumFractionDigits:6});
@@ -223,6 +224,7 @@ export function TokenUsagePanel({ onConfirm }) {
   return <section className="token-usage" aria-label={tr("Claude 本地用量")}>
     {!data && error && <p className="token-error" role="alert">{tr(error)}<button disabled={busy} onClick={()=>load(undefined)}>{tr("重试")}</button></p>}
     {!data && <p className="token-loading" role="status">{tr("正在读取本地统计…")}</p>}
+    {!data && busy && <ProgressBar label={tr("正在读取本地统计…")} />}
     {data && <>
       <dl className="token-totals">
         <div><dd>{compactTokens(total, locale)}</dd><dt>{tr("全年已记录 Token")}</dt></div>

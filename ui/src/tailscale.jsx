@@ -4,6 +4,7 @@ import { api, writeClipboard } from "./api";
 import { tailnetText } from "./tailscale-text.mjs";
 import { useTranslation } from "./interface-language.mjs";
 import { useWindowVisibility } from "./window-visibility";
+import { ProgressBar } from "./progress-bar";
 import "./tailscale.css";
 
 const labels = { Running: tailnetText.connected, NeedsLogin: tailnetText.needsLogin, NeedsMachineAuth: tailnetText.needsApproval, Starting: tailnetText.connecting, Stopped: tailnetText.disconnected, NotInstalled: tailnetText.notInstalled };
@@ -140,6 +141,8 @@ export function TailscalePanel({ status, onOpenLogin, onOpenBrowser, onInstall, 
             {connected && <button className="quiet-button" disabled={busy} onClick={() => stop(true)}>{tr(tailnetText.logout)}</button>}
           </>)}
         </div>}
+        {(busy || status.job?.running && status.job.kind === "tailscale-install") &&
+          <ProgressBar job={status.job?.running && status.job.kind === "tailscale-install" ? status.job : undefined} label={tr("正在处理…")} />}
       </div>
       {(error || loginError && !connected) && <p className="error-message" role="alert">{tr(error || loginError)}</p>}
       <section className="tailscale-section">

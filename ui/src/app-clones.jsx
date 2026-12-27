@@ -5,6 +5,7 @@ import { api, nativeAvailable } from "./api";
 import { getClientContext } from "./client-context.mjs";
 import { useTranslation } from "./interface-language.mjs";
 import { Modal } from "./modal";
+import { ProgressBar } from "./progress-bar";
 import "./app-clones.css";
 
 export function AppClones() {
@@ -76,6 +77,7 @@ function CloneDialog({ onClose }) {
         </label>}
         {copyProxy && <div className="field-help">{tr("包含订阅链接、节点凭据和线路。请在分身中确认并应用，后续修改互不影响。")}</div>}
       </form>
+      {pending && <ProgressBar label={tr("正在处理…")} />}
       {error && <div role="alert" className="error-message">{error}</div>}
       {data?.clones.length > 0 && <div className="clone-list">
         {data.clones.map(item => <button key={item.id} type="button"

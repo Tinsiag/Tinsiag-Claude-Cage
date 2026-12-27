@@ -4,6 +4,7 @@ import { api, native, nativeAvailable } from "./api";
 import "./about-settings.css";
 import { activeInterfaceLanguage, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
+import { ProgressBar } from "./progress-bar";
 
 const repository = "https://github.com/Lee-xeo/Claude-Cage";
 const sourceMessages = {
@@ -104,6 +105,7 @@ export function AboutSettings() {
     </div>
     <p className="footnote">{tr("优先通过主机网络与系统代理检查主分支提交和最新发行版，包含预发行版；主机连接失败时尝试 Cage 所选代理。检查后可前往发布页下载。")}</p>
     {busy && <p role="status">{tr("正在核对源码提交与发行版…")}</p>}
+    {busy && <ProgressBar label={tr("正在核对源码提交与发行版…")} />}
     {error && <p className="error-message" role="alert">{localizeBackendMessage(error, tr)}</p>}
     <div className="about-results" aria-live="polite" aria-busy={busy}>
       <CheckResult label={tr("源码更新")} item={result?.source} source onError={setError} />

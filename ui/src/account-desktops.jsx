@@ -50,6 +50,7 @@ import {
   saveDesktopToolbarCollapsed,
   soleDesktopInstance,
 } from "./account-desktop-state.mjs";
+import { ProgressBar } from "./progress-bar";
 
 const entry = (id) => "/desktop-instances/" + id;
 const toolbarKey = (id) => desktopToolbarStorageKey(id, clientStorageKey);
@@ -882,6 +883,7 @@ export function DesktopPane({
         <div className="account-desktop-message account-desktop-connection" role="status">
           <RefreshCw className={connecting ? "spin" : ""} aria-hidden="true" />
           <span>{localizeBackendMessage(message, tr)}</span>
+          {connecting && <ProgressBar label={localizeBackendMessage(message, tr)} />}
           {/* It keeps its place, so the text above does not move. */}
           <button data-wait={connecting || undefined} style={message === "正在连接…" ? { visibility: "hidden" } : undefined}
             onClick={() => retry(attempt + 1)}>{tr("重新连接")}</button>

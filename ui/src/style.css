@@ -676,7 +676,7 @@ button.large {
 .environment-version-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
 .environment-update-progress { display: flex; align-items: center; gap: 10px; margin: 14px 0; padding: 10px 14px; border-radius: 8px; background: var(--selected); }
 .environment-update-progress > svg { flex: none; }
-.environment-update-progress > span { flex: 1; min-width: 0; }
+.environment-update-progress > .environment-update-state { flex: 1; min-width: 0; }
 .environment-update-banner { position: absolute; z-index: 8; top: 8px; left: 16px; right: 16px; padding: 10px 14px; display: flex; align-items: center; gap: 12px; justify-content: space-between; background: var(--surface, #fff); border: 1px solid var(--border, #dedede); border-radius: 8px; font-size: 13px; }
 .terminal-view {
   padding: 18px 20px 13px;

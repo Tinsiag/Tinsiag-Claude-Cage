@@ -10,6 +10,7 @@ import {
   dnsDraftEqual,
   dnsHostSummary,
 } from "./initialization-dns-state.mjs";
+import { ProgressBar } from "./progress-bar";
 
 const setupApi = (path, body, method, headers = {}, options) =>
   api(path, body, method, { "X-Cage-Initiator": "setup", ...headers }, options);
@@ -231,6 +232,7 @@ export function InitializationDNS({
           </div>
         )}
 
+        {(testing || saving) && <ProgressBar label={testing ? tr("正在测试加密 DNS…") : tr("正在保存加密 DNS…")} />}
         <DNSCheckResult result={result} />
 
         {notice && <p className="initialization-dns-notice" role="status">{notice}</p>}

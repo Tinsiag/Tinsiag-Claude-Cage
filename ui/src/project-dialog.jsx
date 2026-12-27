@@ -8,6 +8,8 @@ import { ProjectRecovery } from "./project-recovery";
 import { projectGroups, projectName, projectSaveOpens, rememberClientProjectName } from "./workspace-state.mjs";
 import { getClientContext, isRemoteClient } from "./client-context.mjs";
 import { useTranslation } from "./interface-language.mjs";
+import { ProgressBar } from "./progress-bar";
+import { localizeBackendMessage } from "./backend-message.mjs";
 
 export function ProjectDialog({
   status,
@@ -118,7 +120,8 @@ export function ProjectDialog({
         footer={
           <>
             <span className="save-note">
-              {busy ? submitting ? tr("正在移除项目…") : status.job?.message : tr("会话历史保留")}
+              <span>{busy ? submitting ? tr("正在移除项目…") : localizeBackendMessage(status.job?.message, tr) : tr("会话历史保留")}</span>
+              {busy && <span className="job-progress-below"><ProgressBar job={submitting ? undefined : status.job} label={tr("正在处理…")} /></span>}
             </span>
             <button disabled={busy} onClick={onClose}>
               {tr("取消")}
@@ -213,9 +216,10 @@ export function ProjectDialog({
       footer={
         <>
           <span className="save-note">
-            {busy
-              ? submitting ? removeTarget ? tr("正在移除项目…") : tr("正在连接项目…") : status.job?.message
-              : adding ? editing ? tr("会话历史保留") : tr("首个文件夹为默认目录") : tr("使用已授权的 Cage 项目")}
+            <span>{busy
+              ? submitting ? removeTarget ? tr("正在移除项目…") : tr("正在连接项目…") : localizeBackendMessage(status.job?.message, tr)
+              : adding ? editing ? tr("会话历史保留") : tr("首个文件夹为默认目录") : tr("使用已授权的 Cage 项目")}</span>
+            {busy && <span className="job-progress-below"><ProgressBar job={submitting ? undefined : status.job} label={tr("正在处理…")} /></span>}
           </span>
           <button disabled={busy} onClick={onClose}>
             {tr("取消")}

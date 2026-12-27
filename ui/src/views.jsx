@@ -33,6 +33,7 @@ import { RefreshCw, Clipboard, ArrowUpRight } from "lucide-react";
 import { PausedSession } from "./paused-session";
 import "@xterm/xterm/css/xterm.css";
 import { useTranslation, translate } from "./interface-language.mjs";
+import { ProgressBar } from "./progress-bar";
 
 const terminalAccountRequest = (path, options) => api("/cli" + path, options.body);
 
@@ -767,6 +768,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       {preparing && (
         <div className="terminal-startup" role="status">
           <span>{tr("正在准备 Claude 会话…")}</span>
+          <ProgressBar label={tr("正在准备 Claude 会话…")} />
           <button onClick={() => revealStartup.current?.()}>{tr("显示启动过程")}</button>
         </div>
       )}
@@ -775,6 +777,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
           {session.closed
             ? session.login_notice ? tr(session.login_notice) : tr("终端会话已结束。可点击项目右侧的终端图标新建终端。")
             : tr("正在连接终端…")}
+          {!session.closed && <ProgressBar label={tr("正在连接终端…")} />}
           {!session.closed && !connected && (
             <button onClick={() => { setScreenReady(false); socket.current?.reconnect(); }}>
               <RefreshCw size={13} />

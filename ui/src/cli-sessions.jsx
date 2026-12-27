@@ -6,6 +6,7 @@ import "./cli-sessions.css";
 import { activeInterfaceLanguage, translate, useTranslation } from "./interface-language.mjs";
 import { archivedSessionMatchesQuery, archivedTargetsMatch, reconcileSessionSnapshot, retainArchivedSelection, startSessionPolling } from "./cli-session-state.mjs";
 import { useWindowVisibility } from "./window-visibility.js";
+import { ProgressBar } from "./progress-bar";
 
 export const desktopSessionRequest = (path, options = {}) => api("/cli" + path, options.body, undefined, {}, options);
 export const sessionsChanged = () => window.dispatchEvent(new Event("cage-cli-sessions-changed"));
@@ -172,6 +173,7 @@ export function ArchivedSessions({ request = desktopSessionRequest, ready, onRes
       {hasDeleting && <p className="archive-note archive-bulk-note">{tr("所选会话包含删除未完成项，请取消选择这些会话后再取消归档。")}</p>}
     </div>}
     {progress && <p role="status" className="archive-note">{tr("正在处理") + " "}{progress.done} / {progress.total}{" " + tr("个会话…")}</p>}
+    {progress && <ProgressBar done={progress.done} total={progress.total} label={tr("正在处理")} />}
     {resultMessage && <p role="status" className="archive-note">{resultMessage}</p>}
     {bulkConfirm && <div className="archive-confirm" role="group" aria-label={tr("确认批量永久删除会话")}>
       <p>{tr("永久删除所选的") + " "}{bulkConfirm.length}{" " + tr("个会话及其 Claude Code 原始对话和子代理记录？此操作无法撤销。")}</p>

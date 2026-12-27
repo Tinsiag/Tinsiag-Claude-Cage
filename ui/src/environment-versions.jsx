@@ -6,6 +6,7 @@ import { SafetyMessage } from "./safety-message";
 import { isVersionJob } from "./safety-state.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { useTranslation } from "./interface-language.mjs";
+import { ProgressBar } from "./progress-bar";
 
 export function EnvironmentVersions({ status, onConfirm, onJob, onDetails }) {
   const tr = useTranslation();
@@ -90,7 +91,10 @@ export function EnvironmentVersions({ status, onConfirm, onJob, onDetails }) {
       {(jobError || error || data?.error) && <p role="alert" className="error-message"><SafetyMessage message={jobError || error || data.error} /></p>}
       {(starting || updating) && <div className="environment-update-progress" role="status">
         <RefreshCw size={15} className="spin" aria-hidden="true" />
-        <span>{updating && job.message ? localizeBackendMessage(job.message, tr) : tr("正在处理…")}</span>
+        <div className="environment-update-state">
+          <span>{updating && job.message ? localizeBackendMessage(job.message, tr) : tr("正在处理…")}</span>
+          <span className="job-progress-below"><ProgressBar job={updating ? job : undefined} label={tr("正在处理…")} /></span>
+        </div>
         {updating && <button type="button" className="text-button" onClick={onDetails}>{tr("查看进度")}</button>}
       </div>}
       <div className="environment-version-actions">

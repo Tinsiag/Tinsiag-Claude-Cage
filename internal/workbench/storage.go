@@ -217,7 +217,7 @@ func (s *Server) environmentStorage(w http.ResponseWriter, r *http.Request) {
 		s.setMessage("正在检查环境存储…")
 		var runtime cage.StorageRuntime
 		_, err = cage.MoveStorageWithRuntime(s.operationContext(), s.profile, input.Directory, current, runtime, func(copied, total int64) {
-			s.setMessage(fmt.Sprintf("正在迁移环境数据 · %.1f / %.1f GiB", float64(copied)/(1<<30), float64(total)/(1<<30)))
+			s.jobs.execution().amount("正在迁移环境数据", copied, total)
 		})
 		if err != nil {
 			if _, recoveryErr := cage.GetStorageLocation(s.profile); errors.Is(recoveryErr, cage.ErrStorageRuntimeRecovery) {

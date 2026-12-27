@@ -9,6 +9,7 @@ import { SafetyMessage } from "./safety-message";
 import { useWindowVisibility } from "./window-visibility";
 import { useTranslation } from "./interface-language.mjs";
 import { derivePluginDesktopAppState } from "./plugin-desktop-app-state.mjs";
+import { ProgressBar } from "./progress-bar";
 import "./claude-desktop.css";
 
 export const desktopAppPath = (plugin, app) =>
@@ -198,8 +199,8 @@ export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refre
       )}
       {progressMessage && (
         <div className="desktop-progress" role="status">
-          <RefreshCw size={16} className="spin" />
-          {localizeBackendMessage(progressMessage, tr)}
+          <span>{localizeBackendMessage(progressMessage, tr)}</span>
+          <ProgressBar job={ownGlobalJobRunning ? status.job : undefined} label={localizeBackendMessage(progressMessage, tr)} />
           {progressHasDetails && onDetails && <button className="text-button" onClick={onDetails}>{tr("查看进度")}</button>}
         </div>
       )}

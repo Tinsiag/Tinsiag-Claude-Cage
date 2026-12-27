@@ -5,6 +5,7 @@ import { SafetyMessage } from "./safety-message";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { translate, useTranslation } from "./interface-language.mjs";
 import { storageFormLocked } from "./storage-controls.mjs";
+import { ProgressBar } from "./progress-bar";
 
 export function EnvironmentStorage({ status, onConfirm }) {
   const tr = useTranslation();
@@ -100,7 +101,10 @@ export function EnvironmentStorage({ status, onConfirm }) {
       </button>
     </div>
     </>}
-    {storageJob && job.running && <p role="status" className="field-help">{localizeBackendMessage(job.message, tr)}</p>}
+    {storageJob && job.running && <>
+      <p role="status" className="field-help">{localizeBackendMessage(job.message, tr)}</p>
+      <ProgressBar job={job} label={tr("正在处理…")} />
+    </>}
     {error && error !== recovery?.error && <p role="alert" className="error-message"><SafetyMessage message={error} /></p>}
   </section>;
 }

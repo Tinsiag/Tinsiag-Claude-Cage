@@ -46,6 +46,7 @@ import { RemoteView, TerminalView, Modal } from "./views";
 import { BrowserFavorites } from "./browser-favorites";
 import { SettingsPanel } from "./settings";
 import { SetupProgress } from "./setup-progress";
+import { ProgressBar } from "./progress-bar";
 import { GuestSystemPicker, validGuestChoice } from "./guest-system-picker";
 import { AppearanceProvider } from "./appearance";
 import { EnvironmentShield } from "./environment-shield";
@@ -264,7 +265,7 @@ function App() {
   // Keep feedback continuous until polling observes the accepted start job.
   const clientStatus = serverStatus && { ...serverStatus, keyboard: clientKeyboard(serverStatus.keyboard) };
   const status = clientStatus && startRequest
-    ? { ...clientStatus, job: { running: true, kind: "start", message: "正在启动 Cage 环境…" } }
+    ? { ...clientStatus, job: { running: true, kind: "start", message: "正在启动 Cage 环境…", percent: 1 } }
     : clientStatus;
   const layoutScope = terminalLayoutScope(status, clientStorageKey("cage-terminal-splits"));
   const layoutScopeRef = useRef(layoutScope);
@@ -2307,7 +2308,7 @@ function App() {
         const account = target || current;
         return account ? accountDesktops.act(account, "browser-new", false, false, null, url) : openBrowserPage(url);
       }} />}
-      <AppUpdateDialog updates={appUpdates} onStatus={setStatus} />
+      <AppUpdateDialog updates={appUpdates} job={status?.job} onStatus={setStatus} />
       {status?.local_vm_storage && !isRemoteClient() && <EnvironmentReplaced job={status.job} onNotice={notify} />}
       {dialog && (
         <Modal
@@ -2341,6 +2342,7 @@ function App() {
               claudeProfiles.hideNames && dialog.privateTitle
                 ? accountRedactor({ accounts: claudeProfiles.accounts, detected: claudeProfiles.detected, desktops: accountDesktops.catalog?.instances }, tr)(dialog.error)
                 : dialog.error} /></div>}
+            {dialog.pending && <ProgressBar label={tr(dialog.pendingLabel || "正在处理…")} />}
           </div>
         </Modal>
       )}
@@ -2380,6 +2382,7 @@ function App() {
                   : tr("正在确认环境已停止…")}
               </p>
             )}
+            {!quitting.error && <ProgressBar job={status?.job?.running ? status.job : undefined} label={tr("正在停止环境")} />}
           </div>
         </Modal>
       )}
@@ -2417,6 +2420,7 @@ function App() {
             <LoaderCircle size={16} className="spin" />
             {tr("正在连接工作区…")}
           </p>
+          <ProgressBar label={tr("正在连接工作区…")} />
         </div>
         {dialogs}
       </>
@@ -2923,6 +2927,9 @@ function App() {
                                 : tr("新建终端")}
                       </button>
                     </div>
+                    {busy && <div className="start-project-progress">
+                      <ProgressBar job={status.job} label={localizeBackendMessage(status.job.message, tr) || tr("正在处理…")} />
+                    </div>}
                     {!busy && !running && !account?.guest_system && status.local_vm_storage && !isRemoteClient() && <GuestSystemPicker system={guestSystem} onChange={setGuestSystem} />}
                     {terminalMenuAt("start")}
                   </div>
@@ -3061,6 +3068,7 @@ function App() {
                         : "环境运行中 · 浏览器待恢复"
                       : "")} />
               </span>
+              {busy && !showHome && <span className="status-progress"><ProgressBar job={status.job} decorative /></span>}
               {status.job?.log && (
                 <button title={tr("操作详情")} onClick={() => setDetails(true)}>
                   <MoreHorizontal size={15} />
@@ -3285,6 +3293,7 @@ function App() {
         <Modal title={tr("操作详情")} wide onClose={() => setDetails(false)}>
           <div className="modal-body">
             <p><SafetyMessage message={status.job.message} /></p>
+            {busy && <ProgressBar job={status.job} label={localizeBackendMessage(status.job.message, tr) || tr("正在处理…")} />}
             {status.job.error && (
               <div className="error-message"><SafetyMessage message={status.job.error} /></div>
             )}

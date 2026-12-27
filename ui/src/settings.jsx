@@ -49,6 +49,8 @@ import { DiagnosticSettings } from "./diagnostics.jsx";
 import { AccountSettings } from "./account";
 import { AboutSettings } from "./about-settings";
 import { useTranslation } from "./interface-language.mjs";
+import { ProgressBar } from "./progress-bar";
+import { localizeBackendMessage } from "./backend-message.mjs";
 
 function ExitIPDetails({ location, checked, tr }) {
   const { network, ip_classification: classification } = location;
@@ -1044,7 +1046,10 @@ export function SettingsPanel({
           <footer className="settings-footer">
             <span className="save-note">
               {status.job?.running
-                ? status.job.message
+                ? <>
+                  <span>{localizeBackendMessage(status.job.message, tr)}</span>
+                  <span className="job-progress-below"><ProgressBar job={status.job} decorative /></span>
+                </>
                 : proxyDirty
                   ? tr("代理修改待应用，请点击「应用代理」")
                   : environmentChanged && status.vm_running

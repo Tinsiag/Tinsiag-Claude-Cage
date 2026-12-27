@@ -1,0 +1,29 @@
+.job-progress { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; }
+/* The track is translucent: some of the places it stands in are gray themselves. */
+.job-meter { --track: color-mix(in srgb, var(--strong) 13%, transparent); display: block; flex: 1; min-width: 32px; height: 5px; overflow: hidden; border-radius: 8px; background: var(--track); }
+.job-meter > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+/* The position is read about once a second; the bar glides in between. */
+.job-meter:not(.job-meter-active) > span { transition: width 1.2s linear; }
+.job-meter-active > span { width: 28%; animation: job-meter-scan 1.8s ease-in-out infinite alternate; }
+@keyframes job-meter-scan { from { margin-inline-start: 0; } to { margin-inline-start: 72%; } }
+.job-progress-percent { flex: none; min-width: 3ch; color: var(--strong); font-size: .8571rem; font-weight: 600; font-variant-numeric: tabular-nums; text-align: end; }
+/* Under the line of text that names the operation. */
+.job-progress-below { display: block; margin-top: 8px; }
+.start-project-progress { padding: 0 18px 14px; }
+.status-progress { flex: none; width: 118px; }
+.status-progress .job-meter { height: 4px; }
+.status-progress .job-progress { gap: 7px; }
+.status-progress .job-progress-percent { font-size: inherit; font-weight: 400; color: inherit; }
+.boot-screen .job-progress, .client-loading .job-progress { width: 220px; }
+.terminal-startup .job-progress, .account-desktop-connection > .job-progress { width: 180px; }
+.terminal-note .job-progress { width: 90px; }
+.desktop-progress > .job-progress, .plugin-loading > .job-progress { flex: 1; width: auto; min-width: 90px; }
+.initialization-operation .job-progress { margin-bottom: 16px; }
+@media (max-width: 720px) {
+  .status-progress { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .job-meter:not(.job-meter-active) > span { transition: none; }
+  .job-meter-active { background: repeating-linear-gradient(110deg, var(--track) 0 6px, transparent 6px 12px); }
+  .job-meter-active > span { display: none; }
+}

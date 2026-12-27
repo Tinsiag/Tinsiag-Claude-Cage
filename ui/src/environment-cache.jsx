@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { api } from "./api";
 import "./environment-cache.css";
 import { activeInterfaceLanguage, translate, useTranslation } from "./interface-language.mjs";
+import { ProgressBar } from "./progress-bar";
 
 function size(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -96,6 +97,7 @@ export function EnvironmentCache({ status, onConfirm }) {
       {status.vm_running && disk?.plan_id && <button disabled={working || status.job?.running} onClick={cleanPackages}>{tr("清理 APT 安装包缓存")}</button>}
       {inventory && <button disabled={disabled || !selected.length} onClick={() => mutate("clean")}>{tr("清理所选缓存")}{selected.length ? `（${selected.length}）` : ""}</button>}
     </div>
+    {working && <span className="job-progress-below"><ProgressBar label={tr("正在处理…")} /></span>}
     {status.vm_running && disk && <div role="status" className="cache-result">
       {disk.available < Math.min(disk.total * 0.05, 1024 ** 3) && <strong>{tr("客机磁盘空间不足")}</strong>}
       <p>{tr("可用空间 {0} / {1}；APT 安装包缓存 {2}", size(disk.available), size(disk.total), size(disk.packages))}</p>

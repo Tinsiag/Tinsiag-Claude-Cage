@@ -4,6 +4,7 @@ import { Modal } from "./modal";
 import { accountCaption, useAccountPrivacy } from "./account-privacy";
 import { useTranslation } from "./interface-language.mjs";
 import { PluginNetworkSetup } from "./plugin-network-setup";
+import { ProgressBar } from "./progress-bar";
 
 export function MigrationChoice({
   host,
@@ -76,6 +77,7 @@ export function MigrationChoice({
           </p>
         )}
         {busy && <p role="status">{tr("正在准备…")}</p>}
+        {busy && <ProgressBar label={tr("正在准备…")} />}
         {error && (
           <p className="error-message" role="alert">
             {tr(error)}
@@ -201,6 +203,7 @@ export function SSHMigration({ host, onConfirm, onClose }) {
         </p>
       )}
       {busy && <p role="status">{tr("正在导入…")}</p>}
+      {busy && <ProgressBar label={tr("正在导入…")} />}
       <footer>
         {complete || (!summary && error) ? (
           <button onClick={onClose}>{tr("返回工作台")}</button>

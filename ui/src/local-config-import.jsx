@@ -4,6 +4,7 @@ import { api, native, nativeAvailable } from "./api";
 import "./local-config-import.css";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
+import { ProgressBar } from "./progress-bar";
 
 export function ProxyMigrationGuide({ onError }) {
   const tr = useTranslation();
@@ -53,7 +54,7 @@ export function LocalConfigImport({ busy, onImport, initializing = false, hasNod
   return <section className={`local-config-import${initializing ? " local-config-import--setup" : ""}`} aria-label={tr("导入本机代理配置")}>
     <div className="local-config-heading"><h4>{tr("从已有代理软件导入节点")}</h4><button type="button" disabled={busy || loading} onClick={() => detect(true)}><RefreshCw size={14} />{tr("重新检测")}</button></div>
     {(!initializing || !hasNodes) && <p>{tr("自动查找这台电脑里已保存的代理配置。导入后由 Cage 独立连接，原软件的配置会保留。")}</p>}
-    {loading ? <p role="status"><LoaderCircle size={16} className="spin" />{tr("正在查找本机配置…")}</p> : error ? <p role="alert" className="local-config-error">{localizeBackendMessage(error, tr)}</p> : configs.length ? <ul className="local-config-list">{configs.map(config => {
+    {loading ? <><p role="status"><LoaderCircle size={16} className="spin" />{tr("正在查找本机配置…")}</p><ProgressBar label={tr("正在查找本机配置…")} /></> : error ? <p role="alert" className="local-config-error">{localizeBackendMessage(error, tr)}</p> : configs.length ? <ul className="local-config-list">{configs.map(config => {
       const optional = Boolean(config.optional_refresh_id && !config.error);
       const keep = optional && Boolean(keepLinks[config.id]);
       const id = keep ? config.optional_refresh_id : config.id;

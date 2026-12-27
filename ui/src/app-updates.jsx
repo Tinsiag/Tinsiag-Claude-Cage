@@ -6,6 +6,7 @@ import { Modal } from "./modal";
 import { stopAndExit } from "./quit";
 import { activeInterfaceLanguage, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
+import { ProgressBar } from "./progress-bar";
 
 const activePhases = new Set(["checking", "downloading", "downloaded", "verifying", "installing"]);
 const checkInterval = 6 * 60 * 60 * 1000;
@@ -100,7 +101,7 @@ export function useAppUpdates() {
   return { state, run, available, startupFailure, coolingDown, installationPrompt, setInstallationPrompt };
 }
 
-export function AppUpdateDialog({ updates, onStatus }) {
+export function AppUpdateDialog({ updates, job, onStatus }) {
   const tr = useTranslation();
   const { state, installationPrompt, setInstallationPrompt, run } = updates;
   const [stopping, setStopping] = useState(false);
@@ -155,6 +156,7 @@ export function AppUpdateDialog({ updates, onStatus }) {
       {state.officialUpgrade && <p>{tr("当前运行的是本地未签名构建。继续安装将切换为官方签名发行版，本地源码改动不会保留；配置、账户、项目和虚拟机磁盘会保留，后续将持续接收官方自动更新。")}</p>}
       <p>{tr("取消可稍后安装，已下载的更新会保留。停止开始后，取消只推迟安装，环境仍会停止。")}</p>
       {stopping && <p role="status"><LoaderCircle size={16} className="spin" />{" " + tr("正在等待环境停止，完成后继续安装…")}</p>}
+      {stopping && <ProgressBar job={job?.running && job.kind === "stop" ? job : undefined} label={tr("正在停止环境…")} />}
       {error && <p className="error-message" role="alert">{localizeBackendMessage(error, tr)}</p>}
     </div>
   </Modal>;

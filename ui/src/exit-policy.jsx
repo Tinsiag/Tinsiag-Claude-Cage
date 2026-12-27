@@ -3,6 +3,7 @@ import React from "react";
 import { Globe2, LoaderCircle } from "lucide-react";
 import { canonicalExitPolicy } from "./safety-state.mjs";
 import { activeInterfaceLanguage, useTranslation } from "./interface-language.mjs";
+import { ProgressBar } from "./progress-bar";
 
 const countries =
   "US GB CA DE FR NL SE FI IE CH AU NZ JP SG KR HK MO TW IN BR".split(" ");
@@ -173,6 +174,7 @@ export function ExitPolicyFields({
           )}
         </div>
       )}
+      {showProbe && probing && <ProgressBar label={tr("正在检测…")} />}
       {showProbe && observation && (
         <div className="exit-observation">
           <strong>

@@ -239,7 +239,7 @@ cage agent job 012345abcdef
 cage agent job 012345abcdef --wait 30m
 ```
 
-`--wait` 为有限等待，范围为 0 到 24 小时；不指定时立即返回。等待或客户端断开不会自动取消作业。每个作业会通过 `initiator` 记录发起方（`agent`、`desktop` 或 `setup`）。后台只保留最近一个作业和被它替换的上一个作业，更早的记录会丢失，重启也可能失去记录。仍在运行的作业被停止或取消时，原作业返回 `job_canceled`，`canceled_by` 给出取消来源（`agent`、`desktop` 或 `setup`），`superseded_by` 给出替换它的作业 id，可据此查询停止作业的结果并决定是否重试。`job_not_found`、`outcome_unknown` 或连接中断后，先读 `status` 和相应配置，核对副作用；不要把其他任务成功当成原任务成功。`job_canceled` 单独表示取消，不能视为完成。
+`--wait` 为有限等待，范围为 0 到 24 小时；不指定时立即返回。等待或客户端断开不会自动取消作业。每个作业会通过 `initiator` 记录发起方（`agent`、`desktop` 或 `setup`）。运行中的作业在可以判断进度时带 `percent`（1 到 99）：有实际字节数或步骤进度时按实际值计算，否则按本机以往各阶段的用时估算。它只供显示，是否完成以 `running` 和 `error` 为准。后台只保留最近一个作业和被它替换的上一个作业，更早的记录会丢失，重启也可能失去记录。仍在运行的作业被停止或取消时，原作业返回 `job_canceled`，`canceled_by` 给出取消来源（`agent`、`desktop` 或 `setup`），`superseded_by` 给出替换它的作业 id，可据此查询停止作业的结果并决定是否重试。`job_not_found`、`outcome_unknown` 或连接中断后，先读 `status` 和相应配置，核对副作用；不要把其他任务成功当成原任务成功。`job_canceled` 单独表示取消，不能视为完成。
 
 账户锁定（例如用户退出了 Cage 窗口）不会取消已在运行的作业。锁定期间 `cage agent job ID`、`call status` 与 `call diagnostics.status` 仍可读取：作业保留 `id`、`kind`、`initiator`、`running`、`message`、`setup_progress` 与取消信息，并带 `account_locked: true`。`message` 显示进行中、已完成、已取消或操作失败；安装时的 `setup_progress` 返回阶段和可用的字节计数。失败作业提供通用 `error`，解锁后可查看具体原因、作业详情和日志。`status` 只返回 `account_locked`、`ready`、`vm_running`、`network_open`、`network_paused` 和当前 `job`。其他读取与所有修改仍返回 `account_locked`；解锁后再查询原作业获取完整结果。
 

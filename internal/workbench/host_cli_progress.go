@@ -66,6 +66,9 @@ func (p *cliProgress) show(job Job) {
 	now := time.Now()
 	message := strings.TrimPrefix(job.Message, "设置已保存，")
 	percent := p.percent(message, job.Log, now)
+	if job.Percent > 0 {
+		percent = job.Percent // The controller also knows the earlier runs.
+	}
 	columns, _, err := term.GetSize(int(p.out.Fd()))
 	if err != nil {
 		columns = 80

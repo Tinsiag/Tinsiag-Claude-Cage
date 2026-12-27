@@ -11,6 +11,7 @@ import { Modal } from "./modal";
 import { isWindows } from "./platform.mjs";
 import { SafetyMessage } from "./safety-message";
 import { useMaintenanceJob } from "./use-maintenance-job";
+import { ProgressBar } from "./progress-bar";
 import "./environment-package.css";
 
 // Whether an export or import can start or be cancelled, and what the last
@@ -86,6 +87,7 @@ function PackageDialog({ title, action, danger, disabled, submitting, error, onC
   </>}>
     <form id={form} className="modal-body project-form" onSubmit={event => { event.preventDefault(); if (!disabled && !submitting) void onSubmit(); }}>
       {children}
+      {submitting && <ProgressBar label={tr("正在处理…")} />}
       {error && <p role="alert" className="error-message"><SafetyMessage message={error} /></p>}
     </form>
   </Modal>, document.body);

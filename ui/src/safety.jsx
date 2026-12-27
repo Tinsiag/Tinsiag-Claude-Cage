@@ -17,6 +17,7 @@ import { DeviceChecks } from "./device-checks";
 import { canRepairShare, networkLabel, networkState, reportForSharing } from "./safety-state.mjs";
 import { activeInterfaceLanguage, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
+import { ProgressBar } from "./progress-bar";
 
 const diagnostics = [
   {
@@ -206,6 +207,7 @@ export function SafetyPanel({
             {status.network_interruption && (network.mode === "closed" || network.mode === "checking") && !status.network_paused
               ? <InterruptionDetails interruption={status.network_interruption} status={status} tr={tr} />
               : <p>{localizeBackendMessage(summary, tr)}</p>}
+            {busy && <span className="job-progress-below"><ProgressBar job={status.job?.running ? status.job : undefined} label={localizeBackendMessage(progress, tr)} /></span>}
           </div>
           <button className="text-button" onClick={() => onSettings("network")}>
             <Settings size={15} />

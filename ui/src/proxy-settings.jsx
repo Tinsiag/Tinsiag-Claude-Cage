@@ -75,6 +75,7 @@ import { useWindowVisibility } from "./window-visibility";
 import "./proxy.css";
 import { activeInterfaceLanguage, translate, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
+import { ProgressBar } from "./progress-bar";
 
 const hasURLCredentials = (text) => /^\s*https?:\/\/[^/?#]*@/i.test(text);
 
@@ -115,6 +116,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     [mode, setMode] = useState("url"),
     [error, setError] = useState(""),
     [pending, setPending] = useState(""),
+    [measured, setMeasured] = useState(null),
     [notice, setNotice] = useState(""),
     [delays, setDelays] = useState({}),
     [fastest, setFastest] = useState(""),
@@ -398,6 +400,8 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
       // A small worker pool bounds probes without changing the selected group.
       let index = 0;
       const timings = {};
+      let done = 0;
+      setMeasured({ done, total: ids.length });
       if (ids.length > 1) setFastest("");
       await Promise.all(
         Array.from({ length: Math.min(4, ids.length) }, async () => {
@@ -414,6 +418,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
               if (alive.current)
                 setDelays((old) => ({ ...old, [id]: { error: e.message, failure: e.delayFailure } }));
             }
+            if (alive.current) setMeasured({ done: ++done, total: ids.length });
           }
         }),
       );
@@ -2608,6 +2613,8 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
               : tr("正在处理…")}
         </p>
       )}
+      {pending && <ProgressBar key={pending} label={tr("正在处理…")}
+        {...(pending === "delay" && measured?.total > 1 ? measured : { job: status.job?.running ? status.job : undefined })} />}
       {error && !(tab === "nodes" && allNodes.length > 0) && (
         <div role="alert" className="error-message">
           <SafetyMessage message={error} />

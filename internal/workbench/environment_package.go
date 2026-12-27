@@ -341,7 +341,7 @@ func (s *Server) renewNetwork(ctx context.Context) func() {
 
 func (s *Server) packageProgress(step string) envpackage.Progress {
 	return func(done, total int64) {
-		s.setMessage(fmt.Sprintf("%s · %.1f / %.1f GiB", step, float64(done)/(1<<30), float64(total)/(1<<30)))
+		s.jobs.execution().amount(step, done, total)
 	}
 }
 

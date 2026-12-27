@@ -12,6 +12,7 @@ import "./host-plugins.css";
 import { activeInterfaceLanguage, translate, useTranslation } from "./interface-language.mjs";
 import { entryDownloadCount, formatDownloadCount, formatMarketAuthor, localizedPluginText } from "./plugin-i18n.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
+import { ProgressBar } from "./progress-bar";
 
 const permissions = {
   files: { title: "读写文件", text: "读取或修改这台电脑上的文件。", icon: FolderOpen },
@@ -681,6 +682,7 @@ function MarketCard({ entry, view, busy, onOpen, onInstall }) {
             {installing ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{installing ? update ? tr("正在更新") : tr("正在安装") : update ? tr("更新") : tr("安装")}
           </button>}
       </footer>
+      {installing && <ProgressBar label={update ? tr("正在更新") : tr("正在安装")} />}
     </article>
   );
 }
@@ -735,7 +737,7 @@ function Market({ model, onConfirm, onPage }) {
       <section className="plugin-market-section">
         <h3>{tr("可安装")}<em>{offers.length}</em></h3>
         {offers.length ? <div className="plugin-card-grid">{offers.map(card)}</div>
-          : market.loading ? <p className="plugin-loading" role="status"><LoaderCircle size={16} className="spin" />{tr("正在读取插件市场…")}</p>
+          : market.loading ? <p className="plugin-loading" role="status"><LoaderCircle size={16} className="spin" />{tr("正在读取插件市场…")}<ProgressBar label={tr("正在读取插件市场…")} /></p>
           : market.error && !query ? null
           : <div className="plugin-empty compact"><Store size={22} /><p>{query ? tr("没有匹配的插件。") : chosen ? tr("这个分类下没有可安装的新插件。") : current.length ? tr("市场里的插件都已安装。") : tr("没有可安装的新插件。")}</p></div>}
       </section>
@@ -1027,6 +1029,7 @@ function Detail({ model, name, onConfirm, onPage }) {
             </button>}
             {needsHostTools && <button type="button" onClick={() => onPage({ kind: "settings" })}><Settings size={15} />{tr("开启主机工具")}</button>}
           </div>
+          {(installing || removing || busy === `restore:${name}`) && <span className="job-progress-below"><ProgressBar label={removing ? tr("正在卸载…") : installing && !plugin ? tr("正在安装…") : tr("正在更新…")} /></span>}
         </div>
       </header>
       {plugin && !on && <div className="plugin-banner" role="status"><CircleAlert size={17} /><div>
@@ -1360,6 +1363,7 @@ function DraftCard({ draft, model, onConfirm, onPage }) {
           </button>
         </div>
       </div>
+      {installing && <ProgressBar label={tr("正在安装…")} />}
 
       {draft.protected && (
         <div className="plugin-banner problem" role="alert">

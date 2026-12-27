@@ -25,6 +25,8 @@ internal sealed class MainWindow : Form
     private readonly NativeInput nativeInput;
     private readonly Label message = new() { AutoSize = true, MaximumSize = new Size(720, 0), Text = InterfaceLanguage.Text("正在启动 Cage 工作台…"), Margin = new Padding(12) };
     private readonly FlowLayoutPanel status = new() { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, Padding = new Padding(48), WrapContents = false };
+    // Starting reports no amount; the bar only shows that it goes on.
+    private readonly ProgressBar activity = new() { Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 30, Size = new Size(320, 6), Margin = new Padding(12, 0, 12, 12) };
     private readonly Button retry = new() { Text = InterfaceLanguage.Text("重试连接"), AutoSize = true, Visible = false };
     private readonly Button existing = new() { Text = InterfaceLanguage.Text("打开现有环境保存文件"), AutoSize = true, Visible = false };
     private readonly Button complete = new() { Text = InterfaceLanguage.Text("保存后停止环境并完成更新"), AutoSize = true, Visible = false };
@@ -64,7 +66,7 @@ internal sealed class MainWindow : Form
         web.DefaultBackgroundColor = chrome.Background;
         message.ForeColor = chrome.Foreground;
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? SystemIcons.Application;
-        status.Controls.AddRange([message, retry, existing, complete]);
+        status.Controls.AddRange([message, activity, retry, existing, complete]);
         Controls.Add(web); Controls.Add(status);
         Controls.Add(nativeInput);
         retry.Click += async (_, _) => {
@@ -346,7 +348,7 @@ internal sealed class MainWindow : Form
 
     private void DisplayError(string text)
     {
-        message.Text = text; status.Show(); status.BringToFront(); retry.Show(); web.Hide();
+        message.Text = text; activity.Hide(); status.Show(); status.BringToFront(); retry.Show(); web.Hide();
     }
 
     private async Task Initialize(bool recreate = false, params string[] bootstrapOptions)
@@ -359,7 +361,7 @@ internal sealed class MainWindow : Form
         {
             if (recreate)
             {
-                message.Text = InterfaceLanguage.Text("正在启动 Cage 工作台…");
+                message.Text = InterfaceLanguage.Text("正在启动 Cage 工作台…"); activity.Show();
                 status.Show(); status.BringToFront();
                 retry.Hide(); existing.Hide(); complete.Hide();
                 Controls.Remove(web); web.Dispose();
@@ -540,7 +542,7 @@ internal sealed class MainWindow : Form
     {
         if (bootstrapping || web.CoreWebView2 == null || updater.Installing) return;
         bootstrapping = true;
-        message.Text = InterfaceLanguage.Text("正在连接 Cage 工作台…"); status.Show(); status.BringToFront();
+        message.Text = InterfaceLanguage.Text("正在连接 Cage 工作台…"); activity.Show(); status.Show(); status.BringToFront();
         retry.Hide(); existing.Hide(); complete.Hide();
         try
         {
@@ -559,7 +561,7 @@ internal sealed class MainWindow : Form
             controllerNeedsUpdate = data.Text("status") != "ready";
             if (data.Text("status") == "upgrade_pending")
             {
-                message.Text = data.Text("message"); existing.Show(); complete.Show(); return;
+                message.Text = data.Text("message"); activity.Hide(); existing.Show(); complete.Show(); return;
             }
             var entry = UpdatePolicy.Entry(data.Text("url")); expectedPort = entry.Port;
             smokePhase = "loading_workbench";

@@ -41,6 +41,8 @@ type jobManager struct {
 	afterSuccess func() error
 	closed       bool
 	workers      sync.WaitGroup
+	progress     *jobProgress // of state
+	times        *jobTimes
 }
 
 // prepare runs synchronously only for a new admission. Neither prepare nor
@@ -67,10 +69,10 @@ func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, targ
 			if afterSuccess != nil {
 				m.afterSuccess = afterSuccess
 			}
-			return m.state, nil
+			return m.stateLocked(), nil
 		}
 		if m.joinsNetworkCheckLocked(kind, target, pauseVersion) {
-			return m.state, nil
+			return m.stateLocked(), nil
 		}
 		if kind != "stop" {
 			return Job{}, fmt.Errorf("%w：当前正在%s。请等待完成，或先停止当前操作。", errJobBusy, jobName(m.state.Kind))
@@ -99,6 +101,7 @@ func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, targ
 	m.cancelBy = ""
 	m.state = Job{ID: randomToken()[:12], Kind: kind, Target: target, Initiator: initiator, Running: true, Message: "正在准备…"}
 	m.previous = supersededJob(previous, m.state)
+	m.progress = newJobProgress(m.times.usual(kind), time.Now())
 	execution := &jobExecution{owner: m, id: m.state.ID, ctx: ctx, pauseVersion: pauseVersion}
 	execution.log = diagnostics.NewStreamWithConsumer(diagnostics.Default(), "task/"+kind, "info", func(line string) {
 		if m.state.ID == execution.id {
@@ -111,7 +114,15 @@ func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, targ
 		if m.state.ID == execution.id {
 			if step := parseJobStep(line); step != nil {
 				m.state.Step = step
+				share := unmeasured
+				if step.Percent > 0 {
+					share = float64(step.Percent) / 100
+				}
+				m.progress.enter(step.Name, share, time.Now())
 				return true
+			}
+			if part := jobLogPart(line); part != "" {
+				m.progress.enter(part, unmeasured, time.Now())
 			}
 			if m.state.SetupProgress != nil {
 				if p := parseSetupProgress(line); p != nil {
@@ -165,11 +176,35 @@ func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, targ
 			}()
 			return run()
 		}()
+		if err == nil && ctx.Err() == nil {
+			m.learnTimes(execution)
+		}
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.finishLocked(execution, err)
 	}()
-	return m.state, nil
+	return m.stateLocked(), nil
+}
+
+// learnTimes runs before the job ends, so that nothing is written after it.
+func (m *jobManager) learnTimes(execution *jobExecution) {
+	m.mu.Lock()
+	kind := m.state.Kind
+	var run []jobPart
+	if m.state.ID == execution.id {
+		run = m.progress.finished(time.Now())
+	}
+	m.mu.Unlock()
+	m.times.learn(kind, run)
+}
+
+// stateLocked is the latest job with its position on the progress bar.
+func (m *jobManager) stateLocked() Job {
+	job := m.state
+	if job.Running {
+		job.Percent = m.progress.position(time.Now())
+	}
+	return job
 }
 
 // joinsNetworkCheckLocked reports whether a requested network check is already
@@ -343,7 +378,7 @@ func (m *jobManager) wait(ctx context.Context, id string) {
 func (m *jobManager) find(id string) (Job, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, job := range []Job{m.state, m.previous} {
+	for _, job := range []Job{m.stateLocked(), m.previous} {
 		if id != "" && job.ID == id {
 			return job, true
 		}
@@ -354,7 +389,7 @@ func (m *jobManager) find(id string) (Job, bool) {
 func (m *jobManager) snapshot() Job {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.state
+	return m.stateLocked()
 }
 
 // execution returns the operation that is actually running, including an old
@@ -416,10 +451,15 @@ type jobExecution struct {
 	proxyCheckPending bool
 }
 
-func (e *jobExecution) message(message string) {
+func (e *jobExecution) message(message string) { e.report(message, message, unmeasured) }
+
+// report names the part of the operation that runs now and, unless share is
+// unmeasured, how much of it is done.
+func (e *jobExecution) report(part, message string, share float64) {
 	e.owner.mu.Lock()
 	defer e.owner.mu.Unlock()
 	if e.id != "" && e.owner.state.ID == e.id && e.owner.state.Running {
+		e.owner.progress.enter(part, share, time.Now())
 		if e.owner.state.SettingsSaved {
 			message = "设置已保存，" + message
 		}
@@ -433,6 +473,7 @@ func (e *jobExecution) step(name string) {
 	defer e.owner.mu.Unlock()
 	if e.id != "" && e.owner.state.ID == e.id && e.owner.state.Running {
 		e.owner.state.Step = &controlapi.JobStep{Name: name}
+		e.owner.progress.enter(name, unmeasured, time.Now())
 	}
 }
 

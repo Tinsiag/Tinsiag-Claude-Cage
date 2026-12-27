@@ -28,6 +28,10 @@ type JobStep struct {
 }
 
 type Job struct {
+	// Percent places a running job on a progress bar, from 1 to 99. Parts of
+	// a job that cannot measure themselves move it by their usual time. It is
+	// absent while the usual time of the job is unknown.
+	Percent            int                `json:"percent,omitempty"`
 	ProxyImport        *ProxyImportResult `json:"proxy_import,omitempty"`
 	ProxyCheckPending  bool               `json:"proxy_check_pending,omitempty"`
 	Canceled           bool               `json:"canceled,omitempty"`

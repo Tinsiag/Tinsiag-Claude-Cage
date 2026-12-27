@@ -6,6 +6,7 @@ import "./session-account.css";
 import { useTranslation } from "./interface-language.mjs";
 import { AccountPrivacyToggle, accountCaption, useAccountPrivacy } from "./account-privacy";
 import { accountRedactor, showText } from "./account-privacy-state.mjs";
+import { ProgressBar } from "./progress-bar";
 
 const failures = {rate_limit:"请求受到限流，请核对额度后选择等待或接续",authentication_failed:"账号登录失效，请重新登录",account_on_hold:"账号受限，自动接续已停止",overloaded:"服务暂时过载，保留原账号",server_error:"服务暂时异常，保留原账号"};
 
@@ -136,6 +137,7 @@ export function SessionAccount({ id, request, onChanged, accountNumbers, account
       {switching && sw.phase!=="starting" && <button disabled={busy || occupied} onClick={()=>change({action:"switch",request_id:sw.id,source_id:view.source_id,target,confirm:true})}>{tr("重试账号交接")}</button>}
       {switching && sw.phase==="preparing" && <button disabled={busy} onClick={()=>change({action:"cancel",request_id:sw.id})}>{tr("取消交接，保留原账号")}</button>}
       {switching && sw.phase==="starting" && <p>{tr("正在等待目标账号连接。请保留当前页面，或从会话列表重新打开。")}</p>}
+      {(busy || switching && sw.phase==="starting") && <ProgressBar label={tr("正在交接…")} />}
       {error && <p role="alert">{redact(tr(error))}</p>}
     </div>}
   </section>;

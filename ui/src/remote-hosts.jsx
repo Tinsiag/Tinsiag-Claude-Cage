@@ -29,6 +29,8 @@ import "./remote-hosts.css";
 import { translate, useTranslation } from "./interface-language.mjs";
 import { LanguageSettings } from "./language-settings";
 import { createSessionBootstrapper } from "./workbench-dialog-state.mjs";
+import { ProgressBar } from "./progress-bar";
+import { phasePercent } from "./job-progress.mjs";
 
 const Navigation = createContext(null);
 export const useSSHNavigation = () => useContext(Navigation);
@@ -176,6 +178,7 @@ export function ClientRoot({ children }) {
           <div className="client-loading">
             <LoaderCircle className="spin" size={18} />
             {tr("正在连接 Cage…")}
+            <ProgressBar label={tr("正在连接 Cage…")} />
           </div>
         )
       )}
@@ -251,6 +254,9 @@ function Environment({ context, refresh, children }) {
           cloud_detect: "正在检测服务器…",
           cloud_start: "正在启动服务…",
         }[phase] || "正在验证…");
+  const connectingPercent = phasePercent(phase);
+  const connectingBar = <ProgressBar label={connectingLabel}
+    {...(connectingPercent === null ? {} : { done: connectingPercent, total: 100 })} />;
   const hostName = remote
     ? context.name || "远程主机"
     : local
@@ -856,6 +862,7 @@ function Environment({ context, refresh, children }) {
                   {tr("连接已断开。请重新连接并核对云端任务。")}
                 </p>
               )}
+              {(busy === "verify" || verifying) && connectingBar}
               {!decision && (candidate || (!gateway && verifying)) && (
                 <>
                   {candidate?.connection?.state === "connected" && !busy && (
@@ -881,7 +888,7 @@ function Environment({ context, refresh, children }) {
         {ready ? (
           <div className="client-workbench">{children}</div>
         ) : defaultLocal && !error && candidate?.connection?.state !== "failed" && !expanded ? (
-          <div className="client-loading" role="status">{tr("正在打开 Cage 工作台…")}</div>
+          <div className="client-loading" role="status">{tr("正在打开 Cage 工作台…")}<ProgressBar label={tr("正在打开 Cage 工作台…")} /></div>
         ) : (
           <main className="environment-picker">
             <div className="environment-picker-header">
@@ -936,6 +943,7 @@ function Environment({ context, refresh, children }) {
                 </div>
               )}
               {busy === "local" && <p role="status">{tr("正在连接本机工作台…")}</p>}
+              {busy === "local" && <ProgressBar label={tr("正在连接本机工作台…")} />}
               {!showHosts && candidate?.connection?.state === "failed" && (
                 <p role="alert" className="error-message">
                   {tr(candidate.connection.message)}
@@ -1063,6 +1071,7 @@ function Environment({ context, refresh, children }) {
             {busy === "commit" && (
               <p role="status">{tr("正在确认环境切换，请稍候…")}</p>
             )}
+            {busy === "commit" && <ProgressBar label={tr("正在确认环境切换，请稍候…")} />}
             {error && (
               <p role="alert" className="error-message">
                 {tr(error)}
@@ -1125,6 +1134,7 @@ function Environment({ context, refresh, children }) {
               {tr("。停止将结束本机终端任务并释放资源，未保存的内容可能丢失。云端任务继续运行。")}
             </p>
             {busy === "stop" && <p role="status">{tr("正在停止本机环境…")}</p>}
+            {busy === "stop" && <ProgressBar label={tr("正在停止本机环境…")} />}
             {error && (
               <p role="alert" className="error-message">
                 {tr(error)}

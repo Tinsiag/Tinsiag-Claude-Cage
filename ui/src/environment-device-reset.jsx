@@ -7,6 +7,7 @@ import { activeInterfaceLanguage, translate, useTranslation } from "./interface-
 import { useMaintenanceJob } from "./use-maintenance-job";
 import { RestoreEnvironment } from "./environment-package";
 import { formatBytes } from "./environment-package-state.mjs";
+import { ProgressBar } from "./progress-bar";
 import "./environment-device-reset.css";
 
 const customTextFields = [
@@ -540,7 +541,7 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
 
           {maintenance.job && (
             <div className="cache-result" role={maintenance.job.error ? "alert" : "status"}>
-              {maintenance.job.running && <progress aria-label={tr("正在处理…")} />}
+              {maintenance.job.running && <ProgressBar job={maintenance.job} label={tr("正在处理…")} />}
               <strong><SafetyMessage message={maintenance.job.message || (maintenance.job.running ? "正在处理…" : maintenance.job.canceled ? "操作已取消" : "已完成")} /></strong>
               {maintenance.job.error && <p><SafetyMessage message={maintenance.job.error} /></p>}
             </div>
@@ -650,6 +651,7 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
           <SafetyMessage message={maintenance.job.error || maintenance.job.message || "正在处理…"} />
         </p>
       )}
+      {!info?.supported && maintenance.job?.running && <ProgressBar job={maintenance.job} label={tr("正在处理…")} />}
       {(error || maintenance.readError) && <p role="alert" className="error-message"><SafetyMessage message={error || maintenance.readError} /></p>}
       {replaced && <RestoreEnvironment archive={replaced} onClose={() => setReplaced(null)} onStarted={job => { setReplaced(null); maintenance.accept(job); }} />}
     </section>

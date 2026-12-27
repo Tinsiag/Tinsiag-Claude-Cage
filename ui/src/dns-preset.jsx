@@ -4,6 +4,7 @@ import { SafetyMessage } from "./safety-message";
 import { InlineSelect } from "./inline-select";
 import { useTranslation } from "./interface-language.mjs";
 import { buildSettingsPayload, cleanFallbackLines, dnsPresets, dnsEndpointStatusText, showAlternativeDNSHint } from "./initialization-dns-state.mjs";
+import { ProgressBar } from "./progress-bar";
 
 export function DNSPreset({ fallback = false, draft, update, disabled }) {
   const tr = useTranslation();
@@ -72,6 +73,7 @@ export function SettingsDNSCheck({ draft, disabled }) {
     <button type="button" disabled={disabled || testing} onClick={check}>
       {testing ? tr("正在测试加密 DNS…") : tr("测试加密 DNS")}
     </button>
+    {testing && <ProgressBar label={tr("正在测试加密 DNS…")} />}
     <DNSCheckResult result={result} />
     {error && <p role="alert"><SafetyMessage message={error} /></p>}
   </>;

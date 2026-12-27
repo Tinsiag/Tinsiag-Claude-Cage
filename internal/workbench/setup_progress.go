@@ -184,6 +184,10 @@ func (e *jobExecution) setSetupProgress(p *SetupProgress) {
 	defer e.owner.mu.Unlock()
 	if e.id != "" && e.id == e.owner.state.ID && e.owner.state.Running {
 		e.owner.state.SetupProgress = p
+		if progress := e.owner.progress; progress != nil {
+			// A first installation takes far longer than any later start.
+			progress.untimed = true
+		}
 		e.progressUpdated = time.Now()
 	}
 }
