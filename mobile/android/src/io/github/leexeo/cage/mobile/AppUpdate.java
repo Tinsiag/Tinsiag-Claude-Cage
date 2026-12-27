@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 
 final class AppUpdate {
     private static final long INTERVAL = TimeUnit.HOURS.toMillis(12);
+    private static final String DEVELOPMENT = "development";
     private final Activity activity;
     private final SharedPreferences preferences;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -45,7 +46,12 @@ final class AppUpdate {
         }
     }
 
-    String currentVersion() { return "development".equals(current) ? activity.getString(R.string.development_build) : current; }
+    // "development", followed by the build number when it was built by CI.
+    private boolean development() { return current.startsWith(DEVELOPMENT); }
+
+    String currentVersion() {
+        return development() ? activity.getString(R.string.development_build) + current.substring(DEVELOPMENT.length()) : current;
+    }
 
     void saveState(Bundle state) {
         if (ready != null) {
@@ -67,7 +73,7 @@ final class AppUpdate {
     }
 
     void check(boolean requested) {
-        if ("development".equals(current)) {
+        if (development()) {
             if (requested) message(activity.getString(R.string.development_update));
             return;
         }

@@ -88,7 +88,7 @@
     <string name="camera_failed">无法打开相机，请重试或返回使用配对码。</string>
     <string name="scan_cage_qr">请扫描 Cage 配对二维码\n在电脑「设置 → 远程连接」中生成</string>
     <string name="development_build">开发版</string>
-    <string name="development_update">本地开发版请通过构建工具更新。</string>
+    <string name="development_update">开发版不检查更新，请直接安装新的安装包。</string>
     <string name="checking_updates">正在检查更新…</string>
     <string name="up_to_date">已是当前通道的最新版本。</string>
     <string name="new_version">发现新版本 %1$s</string>

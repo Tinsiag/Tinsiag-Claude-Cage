@@ -29,6 +29,12 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           name: cage-windows-amd64-test-windows-2025
           path: incoming/windows
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          name: cage-android-arm64-test
+          path: incoming/android
       - name: Verify and stage only public files
         shell: bash
         run: |
@@ -49,6 +55,7 @@ jobs:
           }
           packages = {
               'windows': {f'Cage-{version}-windows-amd64-setup-unsigned.exe', core, deps['qemuSource']['file'] + '.gz'},
+              'android': {f'Cage-{version}-android-arm64.apk'},
           }
           out = Path('dist-preview')
           out.mkdir()
@@ -96,4 +103,6 @@ jobs:
           # each verified main build as the latest release.
           gh release create "$tag" dist-preview/* --target "$BUILD_SHA" --latest \
             --title "Cage $(tr -d '[:space:]' < VERSION) test build ${BUILD_SHA:0:7}" \
-            --notes "Unsigned test package for Windows x64. Commit $BUILD_SHA. Not for automatic updates."
+            --notes "Unsigned test package for Windows x64, and an Android arm64 package signed with this repository's own key. Commit $BUILD_SHA. Not for automatic updates.
+
+          手机装有官方版 Cage 时要先卸载，再安装这里的 APK 并重新连接电脑；以后的 APK 可以直接覆盖安装。"

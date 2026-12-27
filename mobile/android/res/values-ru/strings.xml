@@ -88,7 +88,7 @@
     <string name="camera_failed">Не удалось открыть камеру. Повторите попытку или введите код вручную.</string>
     <string name="scan_cage_qr">Отсканируйте QR-код Cage\nСоздайте его в разделе «Настройки → Удалённое подключение» на компьютере</string>
     <string name="development_build">Сборка для разработки</string>
-    <string name="development_update">Сборка для разработки обновляется через инструменты сборки.</string>
+    <string name="development_update">Сборка для разработки не проверяет обновления. Установите новый пакет вручную.</string>
     <string name="checking_updates">Проверка обновлений…</string>
     <string name="up_to_date">Для вашей версии Cage обновлений пока нет.</string>
     <string name="new_version">Доступна версия %1$s</string>

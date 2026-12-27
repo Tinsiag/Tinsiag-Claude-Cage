@@ -57,6 +57,8 @@ bash mobile/build.sh android-release
 
 发行 APK 的 versionName 读取根目录 `VERSION`，输出为 `mobile/.build/android/Cage-<版本>-android-arm64.apk`。签名和 16 KiB 对齐检查通过后才写入最终文件。发布时附带 SHA-256，并核对签名证书指纹、应用版本、安装与覆盖更新行为。
 
+本仓库推送到 `main` 后，GitHub Actions 会构建并签名 APK，和 Windows 安装包一起发布到 Releases。需要两个仓库密钥：`CAGE_ANDROID_KEYSTORE_BASE64` 是别名为 `cage-mobile` 的 PKCS12 密钥库的 Base64，`CAGE_ANDROID_KEYSTORE_PASSWORD` 是它的密码。更换密钥时，同时更新 `.github/workflows/android-build.yml` 里的证书指纹，并且手机要卸载后重新安装。这样构建的包在设置里显示为“开发版”加构建号，可以互相覆盖安装，不检查官方版更新。
+
 ## 扫码连接电脑
 
 1. 选择本机或通过 SSH 连接目标云主机。解锁后，在「设置 → 远程连接」核对当前主机，点「生成配对二维码」。已有配对时，点「配对新设备」。

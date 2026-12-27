@@ -130,7 +130,7 @@ jobs:
         run: make test-vm
   macos:
     needs: workflow-checks
-    # This fork builds only the Windows package.
+    # This fork builds only the Windows and Android packages.
     if: github.repository == 'Lee-xeo/Claude-Cage'
     uses: ./.github/workflows/macos-build.yml
     with:
@@ -196,3 +196,13 @@ jobs:
       ref: ${{ github.sha }}
       release: false
       artifact_name: cage-linux-amd64-test
+  android:
+    needs: workflow-checks
+    if: github.repository == 'Tinsiag/Tinsiag-Claude-Cage'
+    uses: ./.github/workflows/android-build.yml
+    with:
+      ref: ${{ github.sha }}
+      artifact_name: cage-android-arm64-test
+    secrets:
+      keystore: ${{ secrets.CAGE_ANDROID_KEYSTORE_BASE64 }}
+      password: ${{ secrets.CAGE_ANDROID_KEYSTORE_PASSWORD }}

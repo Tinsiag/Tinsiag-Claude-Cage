@@ -35,7 +35,11 @@ case "${1:-}" in
     [[ -f "$CAGE_ANDROID_KEYSTORE" && -s "$CAGE_ANDROID_PASSWORD_FILE" ]] || { echo 'Android signing material is unavailable.' >&2; exit 1; }
     version="$(tr -d '\r\n' < "$mobile_dir/../VERSION")"
     [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo 'Invalid application VERSION.' >&2; exit 2; }
-    manifest_args+=(--replace-version --version-name "$version" --version-code "$CAGE_ANDROID_VERSION_CODE")
+    # A test build keeps the name that turns off the official update prompt,
+    # followed by what tells it apart.
+    name="$version"
+    if [[ -n "${CAGE_ANDROID_TEST_BUILD:-}" ]]; then name="development $CAGE_ANDROID_TEST_BUILD"; fi
+    manifest_args+=(--replace-version --version-name "$name" --version-code "$CAGE_ANDROID_VERSION_CODE")
     signing_args=(--ks "$CAGE_ANDROID_KEYSTORE" --ks-key-alias "$CAGE_ANDROID_KEY_ALIAS" --ks-pass "file:$(native "$CAGE_ANDROID_PASSWORD_FILE")")
     out="$build/Cage-$version-android-arm64.apk"
     ;;

@@ -1,0 +1,93 @@
+name: Reusable Android package
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Exact 40-character commit SHA to build
+        required: true
+        type: string
+      artifact_name:
+        description: Name of the package artifact
+        required: true
+        type: string
+    secrets:
+      keystore:
+        description: Base64 of the persistent PKCS12 signing keystore
+        required: false
+      password:
+        description: Password of that keystore
+        required: false
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: mobile/bindings/go.mod
+          cache-dependency-path: mobile/bindings/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install the interface dependencies and the Android SDK
+        run: |
+          npm ci --prefix ui
+          # On the hosted image already; its NDK 27 comes from ANDROID_NDK_HOME.
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;35.0.0' > /dev/null
+      - name: Test the bindings and the Android controllers
+        run: |
+          (cd mobile/bindings && go vet . && go test ./...)
+          node --test mobile/android/*.test.mjs
+      - name: Build, sign and verify
+        id: package
+        env:
+          KEYSTORE: ${{ secrets.keystore }}
+          PASSWORD: ${{ secrets.password }}
+          BUILD_SHA: ${{ inputs.ref }}
+          # Android only installs a package over another one with this signer.
+          SIGNER_SHA256: 1e8f863cefb9a83a731ff542e012121656f92841b9edec323e42794a45a2557c
+        run: |
+          if [[ -z "$KEYSTORE" || -z "$PASSWORD" ]]; then
+            # Pull requests cannot read the key: only check that it builds.
+            [[ "$GITHUB_EVENT_NAME" != push ]] || { echo '::error::The Android signing secrets are missing.'; exit 1; }
+            bash mobile/build.sh android
+            exit 0
+          fi
+          signing="$(mktemp -d "$RUNNER_TEMP/signing.XXXXXX")"
+          trap 'rm -rf "$signing"' EXIT
+          (umask 077; base64 -d <<< "$KEYSTORE" > "$signing/key.p12"; printf '%s' "$PASSWORD" > "$signing/password")
+          export CAGE_ANDROID_KEYSTORE="$signing/key.p12" CAGE_ANDROID_KEY_ALIAS=cage-mobile CAGE_ANDROID_PASSWORD_FILE="$signing/password"
+          export CAGE_ANDROID_VERSION_CODE="$GITHUB_RUN_NUMBER" CAGE_ANDROID_TEST_BUILD="$GITHUB_RUN_NUMBER (${BUILD_SHA:0:7})"
+          unset KEYSTORE PASSWORD
+          bash mobile/build.sh android-release
+          mkdir -p "$RUNNER_TEMP/android"
+          cp mobile/.build/android/Cage-*-android-arm64.apk "$RUNNER_TEMP/android/"
+          cd "$RUNNER_TEMP/android"
+          signer="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs ./*.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          [[ "$signer" == "$SIGNER_SHA256" ]] || { echo "::error::Unexpected signer $signer"; exit 1; }
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging ./*.apk | grep -E "^(package|native-code|sdkVersion|targetSdk)"
+          sha256sum -- *.apk | tee SHA256SUMS
+          echo 'signed=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.package.outputs.signed == 'true'
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/android/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
