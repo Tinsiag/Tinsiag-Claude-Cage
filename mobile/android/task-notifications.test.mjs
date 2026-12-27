@@ -7,8 +7,8 @@ import test from "node:test";
 // Run the production controller with two blocking connections, a manual main
 // queue and a synchronous service. No Android SDK, account or network needed.
 test("Android routes alerts per computer and cancels stale and disabled readers", t => {
-  const source = readFileSync(new URL("src/io/github/leexeo/cage/mobile/TaskMonitor.java", import.meta.url), "utf8")
-    .replace(/^package .*|^import (?:android|cagemobile)\..*/gm, "");
+  const source = ["TaskMonitor", "LiveTasks"].map(name => readFileSync(new URL(`src/io/github/leexeo/cage/mobile/${name}.java`, import.meta.url), "utf8")
+    .replace(/^package .*|^import .*/gm, "")).join("\n");
   const dir = mkdtempSync(join(tmpdir(), "task-alerts-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "Probe.java"), `import java.util.*;
@@ -20,15 +20,42 @@ class Handler {
     static final BlockingQueue<Runnable> ui = new LinkedBlockingQueue<>();
     Handler(Looper looper) {}
     void post(Runnable callback) { ui.add(callback); }
+    static Runnable later;
+    void postDelayed(Runnable callback, long delay) { later = callback; }
+    void removeCallbacks(Runnable callback) { if (later == callback) later = null; }
     static void dispatch() throws Exception { ui.poll(3, TimeUnit.SECONDS).run(); }
 }
 class NotificationMonitorService {
     static TaskMonitor current;
     static boolean owns(TaskMonitor m) { return m == current; }
     static void start(TaskMonitor m) { current = m; m.started(); }
+    static int drawn;
+    static void refresh(TaskMonitor m) { drawn++; }
     static void stop(TaskMonitor m) { if (owns(m)) { current = null; m.stopped(); } }
 }
+// "session,status[,approval]" per task, separated by ";".
+class LiveNotification {
+    static final String APPROVE = "task-approve", DENY = "task-deny", END = "task-stop";
+    static List<LiveTasks.Task> parse(String host, String text) {
+        List<LiveTasks.Task> tasks = new ArrayList<>();
+        for (String item : text.equals("[]") ? new String[0] : text.split(";")) {
+            String[] parts = item.split(",");
+            LiveTasks.Task task = new LiveTasks.Task();
+            task.host = host;
+            task.session = task.title = parts[0];
+            task.status = parts[1];
+            task.started = parts[0].length();
+            if (parts.length > 2) { task.approval = parts[2]; task.turn = "turn"; task.complete = true; }
+            tasks.add(task);
+        }
+        return tasks;
+    }
+}
 class TaskNotifications {
+    static final String COMPLETION = "turn_completed";
+    boolean live = true;
+    boolean live() { return live; }
+    void setLive(boolean value) { live = value; }
     boolean enabled;
     boolean enabled() { return enabled; }
     void setEnabled(boolean value) { enabled = value; }
@@ -40,6 +67,10 @@ class TaskNotifications {
 }
 class Client {
     int suspended;
+    final BlockingQueue<String> sent = new LinkedBlockingQueue<>();
+    long answer = 200;
+    long decide(String session, String turn, String approval, boolean allow) { sent.add(session + " " + turn + " " + approval + " " + allow); return answer; }
+    long stopTask(String session) { sent.add("stop " + session); return answer; }
     Notifications reader;
     void suspend() { suspended++; }
     NotificationBatch resumed;
@@ -53,19 +84,29 @@ class NotificationBatch {
     final String value;
     final long when;
     NotificationBatch(String value, long when) { this.value = value; this.when = when; }
+    String tasks = "";
+    String tasks() { return tasks; }
     long getStatus() {
         if (value.equals("old-server")) return 404;
         if (value.equals("locked")) return 423;
         return 200;
     }
     void deliver(Listener listener) {
+        if (value.equals("state")) return;
         if (value.startsWith("done:")) listener.onTask("turn_completed", value.substring(5), "completed", when);
         else listener.onTask("approval_requested", value, "", when);
     }
 }
 class Notifications {
     final BlockingQueue<NotificationBatch> replies = new LinkedBlockingQueue<>();
-    boolean closed;
+    boolean closed, follows;
+    void followTasks() { follows = true; }
+    void state(String tasks) throws Exception {
+        NotificationBatch batch = new NotificationBatch("state", 0);
+        batch.tasks = tasks;
+        replies.add(batch);
+        Handler.dispatch();
+    }
     void close() { closed = true; }
     NotificationBatch poll() throws Exception {
         NotificationBatch batch = replies.take();
@@ -162,6 +203,58 @@ public class Probe {
             assert a.resumed == null && other.resumed == null;
             other.reader.send("updated");
             assert "updated".equals(alerts.posted.get("B"));
+
+            // The ongoing status: an approval first, then the newest task.
+            LiveTasks live = monitor.tasks();
+            assert a.reader.follows && live.shown(0) == null;
+            a.reader.state("s1,running");
+            other.reader.state("longer,running");
+            assert live.count() == 2 && "longer".equals(live.shown(0).session);
+            int drawn = NotificationMonitorService.drawn;
+            other.reader.state("longer,running");
+            assert drawn == NotificationMonitorService.drawn : "redrawn without a change";
+            a.reader.state("s1,approval,one");
+            LiveTasks.Task ask = live.shown(0);
+            assert "s1".equals(ask.session) && ask.decidable();
+            // A tap on buttons drawn for an earlier request decides nothing.
+            String stale = live.token(ask);
+            a.reader.state("s1,approval,two");
+            monitor.act(LiveNotification.APPROVE, stale);
+            monitor.act(LiveNotification.APPROVE, null);
+            assert a.sent.isEmpty() && !live.sending(live.shown(0));
+            a.answer = 409;
+            monitor.act(LiveNotification.DENY, live.token(live.shown(0)));
+            assert "s1 turn two false".equals(a.sent.poll(3, TimeUnit.SECONDS));
+            assert live.sending(live.shown(0));
+            monitor.act(LiveNotification.APPROVE, live.token(live.shown(0)));
+            Handler.dispatch();
+            assert a.sent.isEmpty() && live.failed(live.shown(0)) : "one tap, one answer, refused";
+            a.answer = 200;
+            monitor.act(LiveNotification.APPROVE, live.token(live.shown(0)));
+            assert "s1 turn two true".equals(a.sent.poll(3, TimeUnit.SECONDS));
+            Handler.dispatch();
+            assert live.sending(live.shown(0)) : "answered buttons came back";
+            a.reader.state("s1,running");
+            assert "longer".equals(live.shown(0).session);
+            monitor.act(LiveNotification.END, live.token(live.shown(0)));
+            assert "stop longer".equals(other.sent.poll(3, TimeUnit.SECONDS));
+            Handler.dispatch();
+            // A finished turn stays for a moment, then the other task returns.
+            System.now = 1000;
+            other.reader.state("[]");
+            other.reader.send("done:longer");
+            assert LiveTasks.DONE.equals(live.shown(1000).status) && "longer".equals(live.shown(1000).title);
+            Runnable redraw = Handler.later;
+            System.now = 1000 + LiveTasks.DONE_MS;
+            redraw.run();
+            assert "s1".equals(live.shown(System.now).session);
+            // Lost contact: the phone no longer knows what runs.
+            a.reader.enqueue("unreachable");
+            Handler.dispatch();
+            assert live.shown(System.now) == null;
+            a.reader.state("s1,running");
+            monitor.setLive(false);
+            assert live.shown(System.now) == null && !a.reader.follows;
         } finally { monitor.close(); }
     }
 }`);

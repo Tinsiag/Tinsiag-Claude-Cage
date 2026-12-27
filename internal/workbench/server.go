@@ -102,6 +102,8 @@ type Server struct {
 	conversationMu                                   sync.Mutex
 	conversationDiscovered                           conversationDiscovery       // guarded by conversationMu
 	conversationViews                                map[string]conversationView // guarded by conversationMu
+	liveConversations                                liveConversations
+	mobileAttachments                                mobileAttachments
 	conversationGeneration                           atomic.Uint64
 	proxyStore                                       managedproxy.StoreReader // read-only monitor parses
 	monitorTimingMu                                  sync.Mutex
@@ -289,6 +291,7 @@ func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 		if err = s.restorePhone(); err != nil {
 			s.phones.status = "无法恢复手机配对，请移除旧记录后重试"
 		}
+		s.restoreTailscale()
 		defer s.stopPhone()
 	}
 	s.identity, err = l.Publish()
@@ -317,6 +320,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/mobile-pair", s.phoneStatus)
 	mux.HandleFunc("POST /api/mobile-pair", s.pairPhone)
 	mux.HandleFunc("DELETE /api/mobile-pair", s.removePhone)
+	mux.HandleFunc("POST /api/mobile-pair/tailscale", s.setTailscale)
+	mux.HandleFunc("POST /api/mobile-pair/tailscale/allow", s.allowTailscalePhone)
 	mux.HandleFunc("POST /api/mobile/device", s.reportPhoneDevice)
 	if !s.desktopEntry && !s.clientOnly {
 		mux.HandleFunc("POST /api/handoff", s.handoff)

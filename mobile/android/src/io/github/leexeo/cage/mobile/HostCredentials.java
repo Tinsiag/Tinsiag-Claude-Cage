@@ -63,7 +63,9 @@ final class HostCredentials {
             if (!item.getKey().startsWith(LABEL) || !(item.getValue() instanceof String)) continue;
             try {
                 JSONObject value = new JSONObject((String)item.getValue());
-                String relay = Invitation.relay(value.getString("relay")), pin = Invitation.pin(value.getString("pin"));
+                String relay = value.getString("relay");
+                if (!Tailscale.is(relay)) relay = Invitation.relay(relay);
+                String pin = Invitation.pin(value.getString("pin"));
                 if (item.getKey().equals(LABEL + entry(relay, pin)) && saved(relay, pin)) {
                     hosts.add(new NamedHost(relay, pin, value.getString("name")));
                 }
@@ -91,6 +93,28 @@ final class HostCredentials {
     private static byte[] context(String relay, String pin) {
         return ("Cage saved host v1\n" + relay + "\n" + pin).getBytes(StandardCharsets.UTF_8);
     }
+    private String seal(String relay, String pin, String secret) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, key(true));
+        cipher.updateAAD(context(relay, pin));
+        byte[] plain = secret.getBytes(StandardCharsets.UTF_8);
+        byte[] encrypted;
+        try { encrypted = cipher.doFinal(plain); } finally { Arrays.fill(plain, (byte) 0); }
+        return Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP) + "." + Base64.encodeToString(encrypted, Base64.NO_WRAP);
+    }
+    // A Tailscale computer never becomes the last relay host, whose address is
+    // also the default for new pairing codes.
+    synchronized void saveTailscale(String relay, String pin, String name) throws Exception {
+        String key = entry(relay, pin);
+        SharedPreferences.Editor change = prefs.edit().putString(key, seal(relay, pin, Tailscale.SAVED))
+            .putString(LABEL + key, new JSONObject().put("relay", relay).put("pin", pin).put("name", name).toString());
+        for (NamedHost host : namedHosts()) {
+            if (!host.relay.equals(relay) || host.pin.equals(pin)) continue;
+            String old = entry(relay, host.pin);
+            change.remove(old).remove(LABEL + old);
+        }
+        if (!change.commit()) throw new IOException("无法保存主机。");
+    }
     synchronized void save(String relay, String pin, String lookup) throws Exception {
         SharedPreferences.Editor change = prefs.edit().putString("relay", relay).putString("pin", pin);
         String previousRelay = prefs.getString("relay", ""), previousPin = prefs.getString("pin", "");
@@ -101,13 +125,7 @@ final class HostCredentials {
             if (!matches(relay, pin) && !prefs.contains(LABEL + old)) rememberName(previousRelay, previousPin, "");
         }
         if (lookup != null) {
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, key(true));
-            cipher.updateAAD(context(relay, pin));
-            byte[] plain = lookup.getBytes(StandardCharsets.UTF_8);
-            byte[] encrypted;
-            try { encrypted = cipher.doFinal(plain); } finally { Arrays.fill(plain, (byte) 0); }
-            String value = Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP) + "." + Base64.encodeToString(encrypted, Base64.NO_WRAP);
+            String value = seal(relay, pin, lookup);
             change.putString(SEALED, value).putString(entry(relay, pin), value);
         } else if (!matches(relay, pin)) {
             String saved = prefs.getString(entry(relay, pin), null);
@@ -125,7 +143,7 @@ final class HostCredentials {
         byte[] plain = cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP));
         try {
             String token = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(plain)).toString();
-            if (!Invitation.capability(token)) throw new IOException("重连凭据无效。");
+            if (Tailscale.is(relay) ? !Tailscale.SAVED.equals(token) : !Invitation.capability(token)) throw new IOException("重连凭据无效。");
             return token;
         } finally { Arrays.fill(plain, (byte) 0); }
     }

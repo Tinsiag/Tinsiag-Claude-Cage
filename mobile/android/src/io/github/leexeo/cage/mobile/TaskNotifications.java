@@ -15,6 +15,7 @@ final class TaskNotifications {
     static final String STATUS = "task_monitor";
     static final String COMPLETION = "turn_completed";
     static final String APPROVAL = "approval_requested";
+    static final String LIVE = "live_status";
     private static final String TOKEN = "task_notification_token";
     private static final int BASE = 6201;
     private static final int SLOTS = 16;
@@ -35,6 +36,9 @@ final class TaskNotifications {
         return (COMPLETION.equals(kind) || APPROVAL.equals(kind)) && settings.getBoolean(kind, true);
     }
 
+    boolean live() { return settings.getBoolean(LIVE, true); }
+    void setLive(boolean enabled) { settings.edit().putBoolean(LIVE, enabled).apply(); }
+
     void setEnabled(boolean enabled) {
         if (enabled) ensureChannels();
         settings.edit().putBoolean("enabled", enabled).apply();
@@ -52,6 +56,13 @@ final class TaskNotifications {
         status.setShowBadge(false);
         status.setSound(null, null);
         manager.createNotificationChannel(status);
+        // Apart from the plain service entry, which many users turn down.
+        NotificationChannel live = new NotificationChannel(LIVE,
+            context.getString(R.string.notif_channel_live), NotificationManager.IMPORTANCE_DEFAULT);
+        live.setShowBadge(false);
+        live.setSound(null, null);
+        live.enableVibration(false);
+        manager.createNotificationChannel(live);
         manager.createNotificationChannel(new NotificationChannel(COMPLETION,
             context.getString(R.string.notif_channel_completed), NotificationManager.IMPORTANCE_DEFAULT));
         manager.createNotificationChannel(new NotificationChannel(APPROVAL,
@@ -65,7 +76,7 @@ final class TaskNotifications {
     }
 
     boolean canMonitor() {
-        return enabled() && manager.areNotificationsEnabled() && (allowed(COMPLETION) || allowed(APPROVAL));
+        return enabled() && manager.areNotificationsEnabled() && (allowed(COMPLETION) || allowed(APPROVAL) || live());
     }
 
     // The exported launcher accepts only a one-use, randomly generated lookup
@@ -82,8 +93,10 @@ final class TaskNotifications {
         String hostKey() { return relay + "\n" + pin; }
     }
 
-    private Target target(int slot) {
-        String[] parts = routes.getString(Integer.toString(slot), "").split("\n", -1);
+    private Target target(int slot) { return target(Integer.toString(slot)); }
+
+    private Target target(String slot) {
+        String[] parts = routes.getString(slot, "").split("\n", -1);
         if (parts.length != 5) return null;
         return new Target(parts[0], parts[1], parts[2], parts[3], parts[4]);
     }
@@ -93,6 +106,8 @@ final class TaskNotifications {
         String token = intent.getStringExtra(TOKEN);
         if (token == null) return null;
         intent.removeExtra(TOKEN);
+        Target live = target("live");
+        if (live != null && live.token.equals(token)) return enabled() ? live : null;
         for (int slot = 0; slot < SLOTS; slot++) {
             Target item = target(slot);
             if (item == null || !item.token.equals(token)) continue;
@@ -126,6 +141,21 @@ final class TaskNotifications {
     void clearSession(String hostKey, String session) {
         int slot = sessionSlot(hostKey, session);
         if (slot >= 0) remove(slot);
+    }
+
+    // The tap target of the ongoing status, bound to one computer and session
+    // like any alert. It has its own slot and survives repeated taps.
+    PendingIntent openLive(String hostKey, String session) {
+        String value = hostKey + "\n" + session + "\n" + LIVE + "\n";
+        String saved = routes.getString("live", "");
+        if (!saved.startsWith(value)) {
+            saved = value + UUID.randomUUID();
+            routes.edit().putString("live", saved).apply();
+        }
+        Intent open = new Intent(context, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(TOKEN, saved.substring(saved.lastIndexOf('\n') + 1));
+        return PendingIntent.getActivity(context, BASE - 2, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
     void post(String hostKey, String kind, String session, String status) {

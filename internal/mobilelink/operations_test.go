@@ -20,6 +20,9 @@ func TestSnapshotPollingQuery(t *testing.T) {
 		{"after=-1&epoch=" + id, false}, {"after=0&after=1", false}, {"after=1&other=x", false},
 		{"after=1&epoch=" + id + "&epoch=" + id, false}, {"after=%31&epoch=" + id, false},
 		{"after=18446744073709551616", false},
+		{"live=1", true}, {"live=1&after=2&epoch=" + id, true}, {"live=1&after=2", true},
+		{"live=now", true}, {"live=now&after=2&epoch=" + id, true}, {"live=now1", false}, {"live=now&live=1", false}, {"live=no", false},
+		{"live=1&", false}, {"live=0", false}, {"live=10", false}, {"live=1&live=1", false}, {"after=2&live=1", false}, {"live=1&other=x", false},
 	} {
 		u := &url.URL{Path: "/api/mobile/cli/sessions/" + id, RawQuery: tc.query}
 		if got := allowed("GET", u); got != tc.want {
@@ -54,7 +57,7 @@ func TestBrowserFrameQuery(t *testing.T) {
 }
 
 func TestSessionListMutations(t *testing.T) {
-	for _, operation := range []string{"metadata", "delete", "archive", "restore", "purge"} {
+	for _, operation := range []string{"detail", "attachments", "options", "metadata", "delete", "archive", "restore", "purge"} {
 		u := &url.URL{Path: "/api/mobile/cli/sessions/12345678-1234-4321-aaaa-123456789abc/" + operation}
 		if !allowed("POST", u) || allowed("GET", u) || allowed("DELETE", u) {
 			t.Fatal("mutation method boundary", operation)
@@ -91,6 +94,12 @@ func TestNotificationPollQuery(t *testing.T) {
 		{"GET", "epoch=" + id, false},
 		{"GET", "after=-1&epoch=" + id, false},
 		{"GET", "after=1&foo=bar", false},
+		{"GET", "after=5&epoch=" + id + "&tasks=0", true},
+		{"GET", "after=5&tasks=0", false},
+		{"GET", "tasks=0", false},
+		{"GET", "after=5&epoch=" + id + "&tasks=", false},
+		{"GET", "after=5&epoch=" + id + "&tasks=1&tasks=1", false},
+		{"GET", "after=5&epoch=" + id + "&tasks=1&x=1", false},
 		{"POST", "", false},
 	} {
 		u := &url.URL{Path: "/api/mobile/cli/notifications", RawQuery: tc.query}

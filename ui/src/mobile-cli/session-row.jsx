@@ -1,7 +1,18 @@
-import { mobileText } from "./language.mjs";
+import { mobileLocale, mobileText } from "./language.mjs";
 import React, { useRef, useState } from "react";
 import { useTranslation } from "../interface-language.mjs";
-import { Archive, LoaderCircle, MoreHorizontal, Pencil, Pin, PinOff, Terminal } from "lucide-react";
+import { Archive, LoaderCircle, MoreHorizontal, Pencil, Pin, PinOff } from "lucide-react";
+
+const relative = new Intl.RelativeTimeFormat(mobileLocale, { numeric: "auto", style: "short" });
+export function relativeTime(value, now = Date.now()) {
+  const minutes = Math.round((now - new Date(value)) / 60000);
+  if (!Number.isFinite(minutes)) return "";
+  if (minutes < 1) return mobileText("刚刚");
+  if (minutes < 60) return relative.format(-minutes, "minute");
+  if (minutes < 60 * 24) return relative.format(-Math.round(minutes / 60), "hour");
+  if (minutes < 60 * 24 * 7) return relative.format(-Math.round(minutes / 60 / 24), "day");
+  return new Intl.DateTimeFormat(mobileLocale, { month: "short", day: "numeric" }).format(new Date(value));
+}
 
 export const sortSessions = (a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
   String(b.updated_at).localeCompare(String(a.updated_at));
@@ -68,10 +79,11 @@ export function SessionRow({ session, current, disabled, onSelect, onAction, det
       }}>
       <button ref={selection} type="button" className="session-select" aria-label={session.title || mobileText("新会话")} aria-description={session.paused ? tr("已暂停") : undefined} aria-current={current ? "page" : undefined} disabled={disabled}
         onClick={() => { if (revealed) setRevealed(false); else onSelect(); }}>
-        <Terminal size={15}/><span className="row-detail"><strong>{session.title || mobileText("新会话")}</strong>{detail && <small>{detail}</small>}</span>
+        <span className={"row-mark" + (session.paused ? " paused" : session.awaiting_approval ? " waiting" : session.active ? " working" : "")} aria-hidden="true"/>
+        <span className="row-detail"><strong>{session.title || mobileText("新会话")}</strong><small>{session.origin === "desktop" || session.claude_desktop ? "Desktop" : mobileText("命令行")}{detail && " · " + detail}</small></span>
         {session.pinned && <Pin size={12} aria-label={mobileText("已置顶")}/>}
         {session.paused ? <small className="session-paused-label">{tr("已暂停")}</small> :
-          session.active && <LoaderCircle size={13} className="spin" role="img" aria-label={mobileText("会话正在运行")}/>}
+          session.awaiting_approval ? <small className="session-waiting-label">{mobileText("待批准")}</small> : session.active && <LoaderCircle size={13} className="spin" role="img" aria-label={mobileText("会话正在运行")}/>}
       </button>
       <button type="button" className="session-more" aria-label={mobileText("{0}的更多操作", session.title || mobileText("新会话"))}
         aria-expanded={revealed} style={{display:reveal ? "none" : undefined}} disabled={disabled} onClick={toggle}><MoreHorizontal size={17}/></button>

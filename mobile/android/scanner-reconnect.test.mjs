@@ -51,6 +51,7 @@ class Probe extends Base {
     static class Client {
         boolean ok, closed;
         boolean resume(){return ok;} void suspend(){} void close(){assert !closed; closed=true;}
+        String hostPin(){return "T";}
         void reportDevice(String os,String model){} String startUI(String root){return "";}
     }
     static class Cagemobile {
@@ -60,7 +61,23 @@ class Probe extends Base {
             assert restored==null; return restored=new Client();
         }
         static Client open(Object... args){throw new AssertionError();}
+        static String required;
+        static Client openTailscale(String address,String own,String pin,Object device) throws Exception {
+            assert address.equals("pc") && own.equals("100.64.0.9");
+            required=pin;
+            if (refuse) throw new Exception("tailscale-account");
+            return restored=new Client();
+        }
+        static boolean refuse;
     }
+    static class Tailscale {
+        static boolean is(String relay){return relay.startsWith("tailscale:");}
+        static String address(String relay){return relay.substring(10);}
+        static String own(Object context){return "100.64.0.9";}
+        static int message(Exception e){assert e.getMessage().equals("tailscale-account"); return 7;}
+    }
+    ConnectedDevice offered; int shown;
+    void offerToRemember(ConnectedDevice d){offered=d;}
     static class Invitation { String room,token; Instant expiry; static String pin(String s){return s;} }
     static class TaskNotifications {
         static class Target { String relay="relay", pin="A", session="from-A"; }
@@ -85,7 +102,7 @@ class Probe extends Base {
             invitation_required,invitation_expired,invitation_used,verifying_computer,computer_numbered,
             reconnect,connect_workspace,reconnect_failed,invitation_connect_failed;
     } }
-    String getString(int key,Object... args){return "";}
+    String getString(int key,Object... args){shown=key; return "";}
     String preferredRelay(){return "";} String selectedRelay(){return "";}
     String extractUI(){return "";} String deviceModel(){return "";}
     Object device=new Object(),imported;
@@ -154,6 +171,29 @@ class Probe extends Base {
             assert p.activeDevice.pin.equals(enrolled?"A":"B");
             assert p.activeDevice.name.equals(enrolled?"Cloud A":"B");
             assert !b.client.closed;
+        }
+        // A Tailscale computer needs no earlier pairing the first time and may
+        // then be remembered. Afterwards its verified key is required.
+        for (boolean remembered : new boolean[]{false,true}) {
+            Cagemobile.restored=null; Cagemobile.required=null;
+            Probe p=new Probe();
+            p.connectTo("tailscale:pc",remembered?"A":null,null,false,null,null);
+            while(!p.ui.isEmpty()) p.ui.remove().run();
+            assert Cagemobile.required.equals(remembered?"A":"");
+            assert p.activeDevice.pin.equals(remembered?"A":"T") && p.activeDevice.relay.equals("tailscale:pc");
+            assert (p.offered==p.activeDevice)==!remembered;
+        }
+        {
+            Cagemobile.restored=null; Cagemobile.required=null;
+            Probe p=new Probe();
+            p.credentials.savedA=false;
+            p.connectTo("tailscale:pc","A",null,false,null,null);
+            assert p.ui.isEmpty() && Cagemobile.required==null : "used a forgotten computer";
+            Cagemobile.refuse=true;
+            p.connectTo("tailscale:pc",null,null,false,null,null);
+            while(!p.ui.isEmpty()) p.ui.remove().run();
+            Cagemobile.refuse=false;
+            assert p.activeDevice==null && p.offered==null && !p.busy && p.shown==7 : "refusal was not explained";
         }
         for (String mode : new String[]{"cold","warm","forgotten","switched"}) {
             Cagemobile.restored=null;

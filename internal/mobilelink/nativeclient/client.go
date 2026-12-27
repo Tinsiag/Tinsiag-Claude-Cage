@@ -16,6 +16,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -32,6 +33,11 @@ type DeviceSigner interface {
 	PublicKeyDER() ([]byte, error)
 	SignSHA256(digest []byte) ([]byte, error)
 }
+
+// networkCheck is how long the other end may take to answer on a new network.
+const networkCheck = 4 * time.Second
+
+var errNetworkChanged = errors.New("network changed")
 
 type signerAdapter struct {
 	device DeviceSigner
@@ -79,6 +85,7 @@ func Fingerprint(device DeviceSigner) (string, error) {
 
 type Client struct {
 	link          *mobilelink.Client
+	hostPin       string
 	recoverLink   func(context.Context) (*mobilelink.Client, error)
 	recovery      singleflight.Group
 	lifetime      context.Context
@@ -88,6 +95,7 @@ type Client struct {
 	suspended     bool
 	generation    uint64
 	recoverCancel context.CancelFunc
+	redial        context.CancelCauseFunc // the attempt now under way
 	server        *http.Server
 	listener      net.Listener
 	listenAddr    string
@@ -158,6 +166,48 @@ func OpenSaved(relayOrigin, lookupToken, trustedHostPin string, device DeviceSig
 	}
 	return &Client{link: link, recoverLink: dial, lifetime: lifetime, cancel: cancel}, nil
 }
+
+// OpenTailscale connects to a computer of the same Tailscale account. address
+// is its Tailscale name or IP, own the addresses of this phone's active VPN.
+// Without trustedHostPin the computer that Tailscale reached is accepted, and
+// HostPin returns the key that later connections must require.
+func OpenTailscale(address, own, trustedHostPin string, device DeviceSigner) (*Client, error) {
+	adapter, err := signer(device)
+	if err != nil {
+		return nil, err
+	}
+	lifetime, cancel := context.WithCancel(context.Background())
+	client := &Client{lifetime: lifetime, cancel: cancel, hostPin: trustedHostPin}
+	dial := func(parent context.Context, pin string) (*mobilelink.Client, string, error) {
+		ctx, stop := context.WithTimeout(parent, 25*time.Second)
+		defer stop()
+		target, local, err := mobilelink.DirectRoute(ctx, address, own, func(ctx context.Context, name string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", name)
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		identity, err := remotelink.IdentityFromSigner(adapter)
+		if err != nil {
+			return nil, "", err
+		}
+		return mobilelink.ConnectDirect(ctx, target, local, identity, pin)
+	}
+	link, pin, err := dial(lifetime, trustedHostPin)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	client.link, client.hostPin = link, pin
+	client.recoverLink = func(ctx context.Context) (*mobilelink.Client, error) {
+		link, _, err := dial(ctx, pin)
+		return link, err
+	}
+	return client, nil
+}
+
+// HostPin is the verified key of a computer reached through Tailscale.
+func (c *Client) HostPin() string { return c.hostPin }
 
 func lookupSaved(ctx context.Context, relayOrigin, lookupToken string) (mobilelink.ClientInvitation, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -253,7 +303,7 @@ func (c *Client) startRecovery(failed *mobilelink.Client) <-chan singleflight.Re
 		if failed != nil {
 			_ = failed.Close()
 		}
-		next, err := c.recoverLink(dialCtx)
+		next, err := c.dial(dialCtx)
 		if err != nil {
 			return nil, err
 		}
@@ -270,6 +320,26 @@ func (c *Client) startRecovery(failed *mobilelink.Client) <-chan singleflight.Re
 		}
 		return next, nil
 	})
+}
+
+// dial starts over when the network changes under an attempt. Its first packets
+// went to the old network, and waiting for them takes ten seconds.
+func (c *Client) dial(ctx context.Context) (*mobilelink.Client, error) {
+	for {
+		attempt, stop := context.WithCancelCause(ctx)
+		c.mu.Lock()
+		c.redial = stop
+		c.mu.Unlock()
+		next, err := c.recoverLink(attempt)
+		c.mu.Lock()
+		c.redial = nil
+		c.mu.Unlock()
+		changed := context.Cause(attempt) == errNetworkChanged
+		stop(nil)
+		if err == nil || !changed || ctx.Err() != nil {
+			return next, err
+		}
+	}
 }
 
 // Do keeps the local WebView and pending draft alive across transport loss.
@@ -369,6 +439,28 @@ func (c *Client) ensureUI() bool {
 	c.server, c.listener = server, rebound
 	go c.serveLoopback(server, rebound)
 	return true
+}
+
+// NetworkChanged checks the link after a change between Wi-Fi, mobile data and
+// VPN. A connection of the previous network often just falls silent; waiting
+// reads would notice only after half a minute.
+func (c *Client) NetworkChanged() {
+	c.mu.Lock()
+	link, redial, skip := c.link, c.redial, c.closed || c.suspended || c.recoverLink == nil
+	c.mu.Unlock()
+	if !skip && redial != nil {
+		redial(errNetworkChanged)
+		return
+	}
+	if skip || link == nil || link.Disconnected() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), networkCheck)
+	defer cancel()
+	if link.Alive(ctx) != nil {
+		// Reads waiting on it now open a new link.
+		_ = link.Close()
+	}
 }
 
 // Suspend closes a persistent relay tunnel cleanly when the mobile app enters

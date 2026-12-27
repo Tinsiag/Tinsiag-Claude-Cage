@@ -130,6 +130,12 @@ func ServerAfterJoin(ctx context.Context, ws *websocket.Conn, identity *Identity
 	return handshake(ctx, ws, identity, expectedPin, true, true)
 }
 
+// ValidPin reports whether a value has the exact form of an identity pin.
+func ValidPin(pin string) bool {
+	_, err := peerVerifier(pin)
+	return err == nil
+}
+
 func peerVerifier(pin string) (func(tls.ConnectionState) error, error) {
 	encoded, ok := strings.CutPrefix(pin, "sha256:")
 	digest, err := base64.StdEncoding.DecodeString(encoded)

@@ -7,6 +7,7 @@ import android.view.View;
 final class MobileTheme {
     final boolean dark;
     final int bg, panel, ink, muted, line, soft, action, onAction;
+    final int paper; // The workspace page's own background.
 
     private MobileTheme(boolean dark) {
         this.dark = dark;
@@ -18,6 +19,7 @@ final class MobileTheme {
         soft = dark ? 0xff32342f : 0xffeeeee8;
         action = ink;
         onAction = bg;
+        paper = dark ? 0xff1e201e : 0xffffffff;
     }
 
     static MobileTheme apply(Activity activity, String mode) {

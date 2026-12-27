@@ -2,6 +2,7 @@ package cagemobile
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -28,6 +29,7 @@ type NotificationBatch struct {
 	client *Client
 	cursor mobilelink.NotificationCursor
 	events []mobilelink.TaskEvent
+	tasks  []mobilelink.TaskState
 }
 
 func (c *Client) Notifications(previous *NotificationBatch) *Notifications {
@@ -35,8 +37,16 @@ func (c *Client) Notifications(previous *NotificationBatch) *Notifications {
 	n := &Notifications{ctx: ctx, cancel: cancel, client: c}
 	if previous != nil && previous.client == c {
 		n.cursor = previous.cursor
+		n.cursor.Tasks = false // Asked for again by FollowTasks.
 	}
 	return n
+}
+
+// FollowTasks also asks for what is running now, on computers that report it.
+// Call it before the first Poll.
+func (n *Notifications) FollowTasks() {
+	n.cursor.Tasks = true
+	n.cursor.ForgetTasks()
 }
 
 // Poll is called serially on one background worker. Close may run concurrently.
@@ -45,13 +55,27 @@ func (n *Notifications) Poll() (*NotificationBatch, error) {
 	defer cancel()
 	reply, err := n.client.native.Do(ctx, http.MethodGet, n.cursor.Path(), nil)
 	if err != nil {
+		n.cursor.ForgetTasks()
 		return nil, err
 	}
-	events, err := n.cursor.Read(reply)
+	return n.read(reply)
+}
+
+func (n *Notifications) read(reply *mobilelink.Reply) (*NotificationBatch, error) {
+	events, tasks, err := n.cursor.Read(reply)
 	if err != nil {
 		return nil, err
 	}
-	return &NotificationBatch{Status: reply.Status, client: n.client, cursor: n.cursor, events: events}, nil
+	return &NotificationBatch{Status: reply.Status, client: n.client, cursor: n.cursor, events: events, tasks: tasks}, nil
+}
+
+// Tasks is the JSON list of what runs now, or empty when that has not changed.
+func (b *NotificationBatch) Tasks() string {
+	if b.tasks == nil {
+		return ""
+	}
+	data, _ := json.Marshal(b.tasks)
+	return string(data)
 }
 
 // Deliver only the latest state of each session, in sequence order. In

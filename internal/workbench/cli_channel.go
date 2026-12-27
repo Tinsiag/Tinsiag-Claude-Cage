@@ -165,6 +165,14 @@ type terminalConversation struct {
 	AwaitingApproval    bool          `json:"awaiting_approval"`
 	ConnectionNotice    string        `json:"connection_notice"`
 	HistoryTruncated    bool          `json:"history_truncated"`
+	ExternalBusy        bool          `json:"external_busy"`
+	Origin              string        `json:"origin"`
+	Model               string        `json:"model"`
+	Effort              string        `json:"effort"`
+	PermissionMode      string        `json:"permission_mode"`
+	// Order and Ping belong to the follower's reports, see mobile_cli_live.go.
+	Order []string `json:"order"`
+	Ping  bool     `json:"ping"`
 	// Token identifies the guest inputs of this view; Unchanged answers a
 	// request that already held the view for that token.
 	Token     string `json:"token"`
@@ -455,7 +463,7 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 		}
 		next.Active = item.Active
 		next.Title, next.GuestConfig, next.Connection = item.Title, item.Config, item.Connection
-		next.GuestWorkspace = item.Workspace
+		next.GuestWorkspace, next.Origin = item.Workspace, item.Origin
 		if newRecord {
 			// /clear in a worktree terminal starts a new CLI session there.
 			next.Worktree = discoveredTerminalWorktree(item.Workspace, matched)
@@ -530,6 +538,10 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 		}
 		*record = next
 		m.catalog[record.ID] = record.summary()
+	}
+	m.byCLI = make(map[string]string, len(byID))
+	for id, record := range byID {
+		m.byCLI[record.CLIID] = id
 	}
 	m.running = running
 	m.desktop = desktop
@@ -618,6 +630,9 @@ func (s *Server) readTerminalConversation(ctx context.Context, id string, observ
 	if err := s.runCLIChannel(ctx, "view", input, &current); err != nil {
 		return mobileSession{}, err
 	}
+	for i := range current.Turns {
+		current.Turns[i].Items, current.Turns[i].ItemsDropped = nil, false
+	}
 	if current.Unchanged {
 		if !known || current.Token != cached.current.Token {
 			return mobileSession{}, errors.New("电脑未能读取会话状态，聊天记录已保留。")
@@ -696,7 +711,7 @@ func (s *Server) readTerminalConversation(ctx context.Context, id string, observ
 	record.Title, record.ConnectionNotice = current.Title, current.ConnectionNotice
 	record.CanSend, record.HistoryTruncated = &current.CanSend, current.HistoryTruncated
 	record.GuestConfig, record.Connection = current.Config, current.Connection
-	record.GuestWorkspace = current.Workspace
+	record.GuestWorkspace, record.Origin = current.Workspace, current.Origin
 	record.Resume = record.Resume || current.HasHistory
 	record.TerminalRunning = current.Running
 	record.Paused = current.Paused
@@ -777,6 +792,7 @@ func (s *Server) terminalConversationAction(ctx context.Context, id string, inpu
 	input["cli_id"], input["connection"] = record.CLIID, record.Connection
 	var response struct {
 		OK    bool   `json:"ok"`
+		Held  bool   `json:"held"`
 		Error string `json:"error"`
 	}
 	if err := s.runCLIChannel(ctx, "rpc", input, &response); err != nil {
@@ -801,7 +817,9 @@ func (s *Server) terminalConversationAction(ctx context.Context, id string, inpu
 		}
 		view := record.snapshot()
 		requestID, _ := input["request_id"].(string)
-		if findMobileTurn(record, requestID) == nil {
+		// A message held for the working Claude joins the current turn.
+		view.Held = response.Held
+		if !response.Held && findMobileTurn(record, requestID) == nil {
 			text, _ := input["text"].(string)
 			view.Turns = append(view.Turns, mobileTurn{ID: requestID, Prompt: text, Status: "queued"})
 		}
@@ -917,6 +935,12 @@ func (s *Server) prepareTerminalConversation(workspace string, selection claudeS
 		payload["resume"] = ""
 		payload["switch_id"] = record.Switch.ID
 		payload["continue_after_switch"] = record.Switch.Continue
+	}
+	if record.Options != (sessionOptions{}) {
+		payload["options"] = record.Options
+		// The model and effort stay with the session. A permission mode is
+		// chosen for the start at hand; later ones ask as configured.
+		record.Options.PermissionMode = ""
 	}
 	if launchWorktree != "" {
 		// A fresh launch only: the guest adds the literal pair

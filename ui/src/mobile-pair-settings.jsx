@@ -25,6 +25,58 @@ function hasNewPairing(baseline, list) {
   return false;
 }
 
+// Phones of the same Tailscale account connect without a code. The computer's
+// own Tailscale app confirms who is calling.
+function TailscaleSettings({ state, busy, onToggle, onAllow, onCopy }) {
+  const tr = useTranslation();
+  const problem = !state.enabled ? "" : {
+    missing: tr("请先在这台电脑上安装并登录 Tailscale，之后会自动生效。"),
+    stopped: tr("请先在这台电脑上安装并登录 Tailscale，之后会自动生效。"),
+    tagged: tr("这台电脑以标签身份加入 Tailscale，无法确认账号，不能使用直连。"),
+    failed: tr("无法在 Tailscale 地址上等待连接。请检查端口 {0} 是否被占用。", state.port),
+  }[state.state] || "";
+  const waiting = Array.isArray(state.waiting) ? state.waiting : [];
+  return (
+    <section className="remote-relay-settings" aria-label={tr("Tailscale 直连")}>
+      <div className="settings-card"><label className="settings-row settings-switch-row">
+        <span className="settings-row-copy">
+          <strong>{tr("Tailscale 直连")}</strong>
+          <small>{tr("手机和电脑登录同一个 Tailscale 账号时可以直接连接，不用扫码，也不经过中继。同账号的手机连上后，权限和扫码配对的手机相同。")}</small>
+        </span>
+        <input type="checkbox" role="switch" aria-label={tr("Tailscale 直连")}
+          checked={state.enabled} disabled={busy} onChange={(e) => onToggle(e.target.checked)} />
+      </label></div>
+      {problem && <p role="alert" className="field-help remote-tailscale-note">{problem}</p>}
+      {state.enabled && state.state === "ready" && (
+        <>
+          <p className="field-help remote-tailscale-note">{tr("在手机 Cage 选「通过 Tailscale 连接」，填写这个名称。系统询问时，请允许 Cage 通过防火墙。")}</p>
+          <div className="remote-pair-item">
+            <div className="remote-pair-device">
+              <strong><bdi>{state.name || state.addresses?.[0]}</bdi></strong>
+              {state.name && state.addresses?.[0] && <span><bdi>{state.addresses[0]}</bdi></span>}
+            </div>
+            <button type="button" onClick={() => onCopy(state.name || state.addresses?.[0])}>{tr("复制")}</button>
+          </div>
+        </>
+      )}
+      {waiting.length > 0 && <>
+        <p className="field-help remote-tailscale-note">{tr("未允许的手机")}</p>
+        <ul className="remote-pair-list" aria-label={tr("未允许的手机")}>
+          {waiting.map((item) => (
+            <li key={item.id} className="remote-pair-item">
+              <div className="remote-pair-device">
+                <strong><bdi>{item.device?.model || "Android / iOS"}</bdi></strong>
+                {item.removed && <span>{tr("已移除")}</span>}
+              </div>
+              <button type="button" disabled={busy} onClick={() => onAllow(item)}>{tr("允许")}</button>
+            </li>
+          ))}
+        </ul>
+      </>}
+    </section>
+  );
+}
+
 export function MobilePairSettings({ target, relay, savedRelay, onChange, onConfirm, onOpenWakeSettings }) {
   const tr = useTranslation();
   const remote = target.mode === "remote";
@@ -46,6 +98,7 @@ export function MobilePairSettings({ target, relay, savedRelay, onChange, onConf
   const [power, setPower] = useState(null);
   const [wakeMode, setWakeMode] = useState("");
   const [mobileAccessBlocked, setMobileAccessBlocked] = useState(false);
+  const [tailscale, setTailscale] = useState(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const statusRevision = useRef(0);
@@ -68,6 +121,7 @@ export function MobilePairSettings({ target, relay, savedRelay, onChange, onConf
         setWakeMode(state.keep_awake_mode || "");
         setPower(nextDevices.length > 0 ? state.keep_awake ?? null : null);
         setMobileAccessBlocked(Boolean(state.mobile_access_blocked));
+        setTailscale(remote ? null : state.tailscale ?? null);
         if (code && hasNewPairing(pairBaseline.current, nextDevices)) {
           pairBaseline.current = null;
           setCode(null);
@@ -126,11 +180,26 @@ export function MobilePairSettings({ target, relay, savedRelay, onChange, onConf
       setBusy(false);
     }
   }
+  async function changeTailscale(path, body) {
+    setBusy(true);
+    setNotice("");
+    try {
+      const reply = await api(path, body);
+      statusRevision.current++;
+      setTailscale(reply.tailscale);
+    } catch (e) {
+      setNotice(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function remove(item) {
     if (
       !(await onConfirm({
         title: remote ? `${tr("移除配对手机？")} ${destination}` : "移除配对手机？",
-        body: item?.device?.model
+        body: item?.tailscale
+          ? tr("移除后，要在这里点「允许」，这部手机才能再次连接。")
+          : item?.device?.model
           ? tr("移除 {0} 后，这部手机需要重新扫码才能访问工作台。", item.device.model)
           : "这部手机需要重新扫码才能访问工作台。",
         confirm: "移除手机",
@@ -180,7 +249,7 @@ export function MobilePairSettings({ target, relay, savedRelay, onChange, onConf
                   {item.device?.model ? (
                     <>
                       <strong>{item.device.model}</strong>
-                      <span>{item.device.platform === "ios" ? "iOS" : "Android"}</span>
+                      <span>{item.device.platform === "ios" ? "iOS" : "Android"}{item.tailscale && " · Tailscale"}</span>
                     </>
                   ) : mobileAccessBlocked ? (
                     <span>{tr("当前账户模式暂不支持手机访问，请在「设置 → 账户」设置密码或开启「记住登录」后重新连接。")}</span>
@@ -274,6 +343,22 @@ export function MobilePairSettings({ target, relay, savedRelay, onChange, onConf
         )}
         {notice && <p role="status">{localizeBackendMessage(notice, tr)}</p>}
       </section>
+      {tailscale && (
+        <TailscaleSettings
+          state={tailscale}
+          busy={busy || !loaded}
+          onToggle={(enabled) => changeTailscale("/mobile-pair/tailscale", { enabled })}
+          onAllow={(item) => changeTailscale("/mobile-pair/tailscale/allow", { id: item.id })}
+          onCopy={async (value) => {
+            try {
+              await writeClipboard(value);
+              setNotice("已复制");
+            } catch {
+              setNotice("复制失败，请选中文本手动复制。");
+            }
+          }}
+        />
+      )}
       <section className="remote-relay-settings" aria-label={tr("中继设置")}>
         <div className="remote-relay-row">
           <div>

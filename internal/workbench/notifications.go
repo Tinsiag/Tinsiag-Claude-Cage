@@ -303,7 +303,11 @@ func (s *Server) monitorTerminalNotifications(ctx context.Context) {
 		s.mu.Unlock()
 		epoch, unlocked := s.account.access()
 		connections := s.terminals.managedConnections()
-		if !ready || !unlocked || (len(connections) == 0 && !s.companion.watched()) {
+		started := time.Now()
+		if !ready || !unlocked {
+			s.mobileNotifications.clearTasks()
+		}
+		if !ready || !unlocked || (len(connections) == 0 && !s.companion.watched() && !s.mobileNotifications.followed()) {
 			select {
 			case <-ctx.Done():
 				return
@@ -326,6 +330,7 @@ func (s *Server) monitorTerminalNotifications(ctx context.Context) {
 				case <-wake:
 				case <-ticker.C:
 				}
+				s.mobileNotifications.keepTasks(s.terminals.managedConnections(), started)
 				if !sameConnections(connections, s.terminals.managedConnections()) {
 					changed.Store(true)
 					cancel()

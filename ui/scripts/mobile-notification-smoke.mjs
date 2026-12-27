@@ -16,7 +16,7 @@ try {
   const session = {id, title: "已核对的会话", workspace: "/lib", generation: id, revision: 1,
     turns: [{id, text: "可见的会话内容", status: "completed"}]};
   const projects = [{name: "第一个项目", path: "/first"}, {name: "原项目", path: "/second", folders: ["/lib"]}];
-  let inspections = 0, denied = false, reads = 0;
+  let denied = false, reads = 0;
   const invalid = [];
   await page.route("**/api/**", route => {
     const req = route.request();
@@ -28,23 +28,19 @@ try {
       reads++;
       return route.fulfill({json: session});
     }
-    if (path.endsWith("/" + id + "/account") && req.postDataJSON().action === "inspect") {
-      inspections++;
-      return route.fulfill({json: {session, supported: false, candidates: []}});
-    }
     invalid.push(path);
     return route.fulfill({status: 404});
   });
   await page.clock.install();
   await page.addInitScript(value => {window.__cagePendingSession = value;}, id);
-  const inspected = () => page.waitForResponse(response => response.url().endsWith("/account"));
-  const firstInspection = inspected();
+  const opened = () => page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/" + id));
+  const firstRead = opened();
   await page.goto((process.env.CAGE_UI_URL || "http://127.0.0.1:5399") + "/mobile.html");
-  await firstInspection;
+  await firstRead;
   await page.getByText("可见的会话内容").waitFor();
   await page.waitForFunction(() => history.state?.cageCLI?.project === "/second");
   assert.equal(await page.evaluate(() => location.search), "");
-  assert.ok(inspections > 0 && reads > 0);
+  assert.ok(reads > 0);
 
   const visible = value => page.evaluate(show => {
     Object.defineProperty(document, "hidden", {configurable: true, value: !show});
@@ -52,12 +48,12 @@ try {
   }, value);
   await visible(false);
   await page.clock.runFor(200);
-  const prior = {reads, inspections};
+  const prior = reads;
   await page.clock.fastForward(30000);
   await page.clock.runFor(200);
-  assert.deepEqual({reads, inspections}, prior, "hidden chat continued polling");
+  assert.equal(reads, prior, "hidden chat continued polling");
 
-  await Promise.all([inspected(), visible(true)]);
+  await Promise.all([opened(), visible(true)]);
   const tap = value => page.evaluate(detail => window.dispatchEvent(new CustomEvent("cage-open-session", {detail})), value);
   await tap(second);
   await page.getByText("提醒中的会话已不可用，请重新选择。").waitFor();

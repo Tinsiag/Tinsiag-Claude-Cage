@@ -1,6 +1,7 @@
 # Guest-side Claude terminal discovery and authenticated local channel bridge.
 import base64
 import contextlib
+import datetime
 import hashlib
 import json
 import mmap
@@ -96,6 +97,15 @@ HISTORY_LIMIT = 448 << 10
 # A JSONL row can contain several base64 screenshots. The row itself is
 # bounded independently of the text retained for the mobile conversation.
 HISTORY_ROW_LIMIT = 32 << 20
+# The ordered steps of a turn (reasoning, text, tool calls). A long turn keeps
+# its newest ones; dropping several at once spares the phone a full resend per
+# step. Older turns fall back to their text and tool names.
+STEPS_LIMIT, STEPS_KEEP = 256 << 10, 192 << 10
+HISTORY_STEPS_LIMIT = 768 << 10
+THINKING_LIMIT = 16 << 10
+# One step's command, output or changes, read when the user opens it.
+STEP_TEXT_LIMIT, STEP_LINES_LIMIT = 48 << 10, 1500
+FOLLOW_INTERVAL, FOLLOW_LOCATE, FOLLOW_PING = 0.08, 0.5, 15.0
 
 
 def identifier(value):
@@ -301,7 +311,7 @@ COMMAND_RECORD_TAGS = (
     "local-command-stderr",
     "local-command-caveat",
 )
-SUMMARY_CACHE_VERSION = 4
+SUMMARY_CACHE_VERSION = 5
 
 
 def is_command_record(text):
@@ -350,7 +360,12 @@ def auto_title_from_row(row):
         candidate = candidate[match.end():]
     if pasted is not None:
         candidate = " ".join((candidate.strip() or pasted).split())
+    candidate = take_attachments(candidate)[0]
     return candidate[:40] if candidate.strip() else ""
+
+
+# What Claude Code records when the user stops a turn. Nobody typed it.
+INTERRUPTED = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
 
 
 def conversation_turn(row):
@@ -358,6 +373,15 @@ def conversation_turn(row):
     # and content, including tool_use blocks that already have a tool_result.
     # Dialogue state comes only from assistant and user turns.
     return row.get("type") in ("assistant", "user")
+
+
+def tool_detail(args):
+    if isinstance(args, dict):
+        for field in ("description", "subject", "file_path", "pattern", "query", "skill", "subagent_type"):
+            value = args.get(field)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:160]
+    return ""
 
 
 def update_tools(turn, role, content):
@@ -382,13 +406,8 @@ def update_tools(turn, role, content):
         if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", name):
             continue
         tool = {"id": key, "name": name, "status": "called"}
-        args = block.get("input")
-        if isinstance(args, dict):
-            for field in ("description", "subject", "file_path", "pattern", "query", "skill", "subagent_type"):
-                value = args.get(field)
-                if isinstance(value, str) and value.strip():
-                    tool["detail"] = value.strip()[:160]
-                    break
+        if detail := tool_detail(block.get("input")):
+            tool["detail"] = detail
         by_id[key] = tool
         tools.append(tool)
     if tools:
@@ -464,9 +483,52 @@ def frozen_transcript(state):
     return None
 
 
+# A picture sent from a phone is a file of its session, outside the project.
+# The message names it for Claude; the phone shows the picture instead.
+ATTACHMENT_NAME = re.compile(r"[0-9a-f]{32}\.(?:png|jpg)")
+ATTACHMENT_TAG = re.compile(r'\s*<attached_image path="[^"\n]*/cli-attachments/([0-9a-f-]{36})/([0-9a-f]{32}\.(?:png|jpg))" />')
+
+
+def attachment_folder(session_id):
+    return ROOT.parent / "cli-attachments" / identifier(session_id)
+
+
+def store_attachment(request):
+    name = request["name"]
+    if not ATTACHMENT_NAME.fullmatch(name):
+        raise ValueError("unsupported attachment")
+    folder = attachment_folder(request["cli_id"])
+    folder.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
+        stream.write(base64.b64decode(request["data"], validate=True))
+    os.replace(stream.name, folder / name)
+    return {"path": (folder / name).as_posix()}
+
+
+def take_attachments(text):
+    images = ["a." + session + "." + name for session, name in ATTACHMENT_TAG.findall(text)]
+    return (ATTACHMENT_TAG.sub("", text).strip(), images) if images else (text, [])
+
+
+def read_attachment(reference, offset, length):
+    _, session, name = reference.split(".", 2)
+    path = attachment_folder(session) / name
+    if not ATTACHMENT_NAME.fullmatch(name) or path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+        return {}
+    with path.open("rb") as stream:
+        head, size = stream.read(512), os.fstat(stream.fileno()).st_size
+        if not 0 <= offset < size:
+            return {}
+        stream.seek(offset)
+        part = stream.read(length)
+    return {"size": size, "data": base64.b64encode(part).decode("ascii"), "head": base64.b64encode(head).decode("ascii")}
+
+
 def read_message_image(config, session_id, reference, offset, length):
     # Only the host can select the transcript, never a path from the phone.
     try:
+        if reference.startswith("a."):
+            return read_attachment(reference, offset, length)
         origin, position, index, _ = reference.split(".")
         position, index = int(position), int(index)
         path = frozen_transcript(connection_for(session_id, config)[1]) if origin == "f" else session_transcript(config, session_id)
@@ -493,69 +555,314 @@ def read_message_image(config, session_id, reference, offset, length):
         return {}
 
 
-def transcript(path, *, origin="t"):
-    turns, seen, workspace, custom_title, auto_title = [], set(), "", "", ""
-    if not path or not path.is_file() or path.is_symlink():
-        return turns, workspace, "", seen, False
-    turn, shortened = None, False
-    with path.open("rb") as stream:
-        while (line := read_history_line(stream, display=True)) != "":
-            if line is None:
-                turn, shortened = None, True
+def shown_path(path, workspace):
+    path = path.replace("\\", "/")
+    root = workspace.replace("\\", "/").rstrip("/") + "/"
+    return path[len(root):] if len(root) > 1 and path.startswith(root) else path
+
+
+def recorded_changes(result):
+    """The file changes Claude Code stored with a tool result, as
+    (path, hunks). Commands can change files it did not notice."""
+    if not isinstance(result, dict):
+        return []
+    files = []
+    path, patch = result.get("filePath"), result.get("structuredPatch")
+    if isinstance(path, str) and isinstance(patch, list):
+        content = result.get("content")
+        if not patch and result.get("type") == "create" and isinstance(content, str):
+            patch = [{"oldStart": 0, "newStart": 1, "lines": ["+" + line for line in content.splitlines()]}]
+        files.append((path, patch))
+    edited = result.get("bashEditDiff")
+    for file in edited.get("files") or () if isinstance(edited, dict) else ():
+        if isinstance(file, dict) and isinstance(file.get("filePath"), str) and isinstance(file.get("hunks"), list):
+            files.append((file["filePath"], file["hunks"]))
+    kept = []
+    for path, hunks in files:
+        hunks = [{"oldStart": hunk.get("oldStart") or 0, "newStart": hunk.get("newStart") or 0,
+                  "lines": [line for line in hunk["lines"] if isinstance(line, str)]}
+                 for hunk in hunks if isinstance(hunk, dict) and isinstance(hunk.get("lines"), list)]
+        if hunks:
+            kept.append((path, hunks))
+    return kept
+
+
+def row_time(row):
+    try:
+        return int(datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp() * 1000)
+    except (KeyError, ValueError, AttributeError, OverflowError):
+        return 0
+
+
+def supplements(attachment):
+    """Messages the user sent while Claude was working, as (id, text)."""
+    if not isinstance(attachment, dict):
+        return []
+    if attachment.get("type") == "queued_command":
+        text = attachment.get("prompt")
+        return [("", text)] if attachment.get("commandMode") == "prompt" and isinstance(text, str) and text.strip() else []
+    found = []
+    if attachment.get("type") == "hook_additional_context":
+        for content in attachment.get("content") or () if isinstance(attachment.get("content"), list) else ():
+            if isinstance(content, str) and content.startswith(NOTE_INTRODUCTIONS):
+                parts = NOTE_MARK.split(content)
+                found.extend(zip(parts[1::2], parts[2::2]))
+    return found
+
+
+class Transcript:
+    """The turns of one JSONL conversation. advance() continues where the last
+    call stopped, so a followed conversation is not parsed again."""
+
+    def __init__(self, path, origin="t"):
+        self.path, self.origin = path, origin
+        self.turns, self.seen = [], set()
+        self.workspace = self.custom_title = self.auto_title = self.entrypoint = ""
+        self.model = self.effort = self.permission_mode = ""
+        self.turn, self.shortened, self.size = None, False, 0
+        self.position, self.tail, self.inode = 0, b"", None
+
+    @property
+    def title(self):
+        return self.custom_title or self.auto_title
+
+    def readable(self):
+        return bool(self.path) and self.path.is_file() and not self.path.is_symlink()
+
+    def continues(self):
+        """Whether the file still begins with what was already read."""
+        try:
+            with self.path.open("rb") as stream:
+                info = os.fstat(stream.fileno())
+                if info.st_size < self.position or self.inode not in (None, info.st_ino):
+                    return False
+                stream.seek(self.position - len(self.tail))
+                return stream.read(len(self.tail)) == self.tail
+        except (OSError, AttributeError):
+            return False
+
+    def advance(self, follow=False):
+        if not self.readable():
+            return self
+        with self.path.open("rb") as stream:
+            self.inode = os.fstat(stream.fileno()).st_ino
+            stream.seek(self.position)
+            while (line := read_history_line(stream, display=True)) != "":
+                if follow and line is not None and not line.endswith("\n"):
+                    break  # Still being written: read it as a whole next time.
+                if line is None:
+                    self.turn, self.shortened = None, True
+                elif row := history_row(line):
+                    self.read(row, line, stream)
+                if follow:
+                    self.position = stream.tell()
+            if follow:
+                stream.seek(max(0, self.position - 64))
+                self.tail = stream.read(min(64, self.position))
+        return self
+
+    def add(self, item):
+        items = self.turn.setdefault("items", [])
+        items.append(item)
+        self.size += sum(len(value) for value in item.values() if isinstance(value, str)) + 40
+        if self.size > STEPS_LIMIT:
+            while len(items) > 1 and self.size > STEPS_KEEP:
+                self.size -= sum(len(value) for value in items.pop(0).values() if isinstance(value, str)) + 40
+            self.turn["items_dropped"] = True
+
+    def steps(self, row, content, reference):
+        if isinstance(content, str):
+            content = [{"type": "text", "text": content}]
+        if self.turn is None or not isinstance(content, list):
+            return
+        items = self.turn.setdefault("items", [])
+        for index, block in enumerate(content):
+            if not isinstance(block, dict):
                 continue
-            row = history_row(line)
-            if not row:
-                continue
-            workspace = row.get("cwd") or workspace
-            if row.get("type") == "custom-title":
-                custom_title = row.get("customTitle") or custom_title
-            if not auto_title:
-                auto_title = auto_title_from_row(row)
-            key = row.get("uuid")
-            if not key or key in seen:
-                continue
-            seen.add(key)
-            if not conversation_turn(row):
-                continue
-            message = row.get("message") or {}
-            if turn is not None:
-                update_tools(turn, row.get("type"), message.get("content"))
-            text, images = message_content(message)
-            if images:
-                # The binary reader preserves CRLF. Seek only for rows with
-                # images so text-only transcripts need no per-line syscall.
+            kind = block.get("type")
+            if row["type"] == "user":
+                if kind != "tool_result":
+                    continue
+                position = next((n for n in range(len(items) - 1, -1, -1) if items[n].get("id") == block.get("tool_use_id") and items[n]["type"] == "tool"), None)
+                if position is None:
+                    continue
+                item = {**items[position], "status": "failed" if block.get("is_error") else "completed"}
+                item["ref"] = item["ref"].partition("-")[0] + "-" + reference(index)
+                changes = [{"path": shown_path(path, self.workspace), "added": sum(line.startswith("+") for hunk in hunks for line in hunk["lines"]),
+                            "removed": sum(line.startswith("-") for hunk in hunks for line in hunk["lines"])}
+                           for path, hunks in recorded_changes(row.get("toolUseResult"))]
+                if changes:
+                    item["changes"] = changes[:50]
+                items[position] = item  # A new object: followers compare identities.
+            elif kind == "thinking" and isinstance(block.get("thinking"), str) and block["thinking"].strip():
+                self.add({"type": "thinking", "text": clip_text(block["thinking"].strip(), THINKING_LIMIT)})
+            elif kind == "text" and isinstance(block.get("text"), str) and block["text"].strip():
+                self.add({"type": "text", "text": clip_text(block["text"], REPLY_LIMIT)})
+            elif kind in ("tool_use", "server_tool_use"):
+                key, name, args = block.get("id"), block.get("name"), block.get("input")
+                if not isinstance(key, str) or not 0 < len(key.encode()) <= 128 or not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", name):
+                    continue
+                item = {"type": "tool", "id": key, "name": name, "status": "called", "ref": self.origin + "." + reference(index)}
+                detail = tool_detail(args)
+                if isinstance(args, dict) and not detail and isinstance(args.get("command") or args.get("url") or args.get("path"), str):
+                    detail = " ".join((args.get("command") or args.get("url") or args["path"]).split())[:160]
+                if detail:
+                    item["detail"] = shown_path(detail, self.workspace)
+                self.add(item)
+
+    def read(self, row, line, stream):
+        self.workspace = row.get("cwd") or self.workspace
+        if isinstance(row.get("entrypoint"), str):
+            self.entrypoint = row["entrypoint"]
+        if isinstance(row.get("permissionMode"), str) and not row.get("isSidechain"):
+            self.permission_mode = row["permissionMode"]
+        if row.get("type") == "custom-title":
+            self.custom_title = row.get("customTitle") or self.custom_title
+        if not self.auto_title:
+            self.auto_title = auto_title_from_row(row)
+        key = row.get("uuid")
+        if not key or key in self.seen:
+            return
+        self.seen.add(key)
+        if row.get("type") == "attachment" and self.turn is not None:
+            for note, text in supplements(row.get("attachment")):
+                self.add({"type": "user", "text": clip_text(text, PROMPT_LIMIT), **({"id": note} if note else {})})
+        if not conversation_turn(row):
+            return
+        message = row.get("message") or {}
+        content = message.get("content")
+        position = None
+
+        def start():
+            # The binary reader preserves CRLF. Seek only for rows with images
+            # or tools so text-only transcripts need no per-line syscall.
+            nonlocal position
+            if position is None:
                 position = stream.tell() - len(line.encode("utf-8"))
-                images = [image_reference(origin, position, i, data) for i, data in images]
-            if not text and not images:
+            return position
+
+        digest = ""
+
+        def reference(index):
+            # As with images: a hint to the place, checked against the row.
+            nonlocal digest
+            digest = digest or hashlib.sha256(line.encode("utf-8")).hexdigest()[:24]
+            return f"{start()}.{index}.{digest}"
+
+        text, images = message_content(message)
+        if row["type"] == "assistant" and message.get("model") == "<synthetic>" and text == "No response requested.":
+            return
+        if row["type"] == "assistant" and isinstance(message.get("model"), str) and message["model"] != "<synthetic>":
+            self.model, self.effort = message["model"], row["effort"] if isinstance(row.get("effort"), str) else ""
+        if self.turn is not None:
+            update_tools(self.turn, row["type"], content)
+            self.steps(row, content, reference)
+        if images:
+            images = [image_reference(self.origin, start(), i, data) for i, data in images]
+        if not text and not images:
+            return
+        if row["type"] == "user" and text.strip() in INTERRUPTED:
+            if self.turn is not None:
+                self.turn["status"] = "stopped"
+            return
+        if row["type"] == "user":
+            channel = channel_message(text) if row.get("isMeta") else None
+            if channel:
+                key, text = channel
+                self.seen.add(key)
+            elif row.get("isCompactSummary") or (row.get("isMeta") and not text.lstrip().startswith("<task-notification>")):
+                return
+            self.turn = {"id": key, "prompt": clip_text(text, PROMPT_LIMIT), "prompt_truncated": len(text.encode()) > PROMPT_LIMIT, "text": "", "status": "completed"}
+            self.size = 0
+            if started := row_time(row):
+                self.turn["started_at"] = started
+            if images:
+                self.turn["prompt_images"] = images
+            self.turns.append(self.turn)
+            if len(self.turns) > 256:
+                self.turns.pop(0)
+                self.shortened = True
+        elif self.turn is not None:
+            if images:
+                self.turn.setdefault("images", []).extend(images)
+            if not text:
+                return
+            value = self.turn["text"] + ("\n\n" if self.turn["text"] else "") + text
+            self.turn["text"], self.turn["truncated"] = clip_text(value, REPLY_LIMIT), len(value.encode()) > REPLY_LIMIT
+
+
+def clip_middle(text):
+    """The beginning and the end of long output: errors tend to be last."""
+    data = text.encode("utf-8", errors="replace")
+    if len(data) <= STEP_TEXT_LIMIT:
+        return text, False
+    head, tail = STEP_TEXT_LIMIT * 2 // 3, STEP_TEXT_LIMIT // 3
+    return data[:head].decode("utf-8", errors="ignore") + "\n…\n" + data[-tail:].decode("utf-8", errors="ignore"), True
+
+
+def read_step(config, session_id, reference):
+    """The command, output and changes of one step. Only the host selects the
+    conversation; a row that changed since is refused."""
+    try:
+        origin, _, places = reference.partition(".")
+        path = frozen_transcript(connection_for(session_id, config)[1]) if origin == "f" else session_transcript(config, session_id)
+        if origin not in ("t", "f") or not path or path.is_symlink() or not path.is_file():
+            return {}
+        blocks = []
+        with path.open("rb") as stream:
+            for place in places.split("-"):
+                position, index, digest = place.split(".")
+                stream.seek(int(position))
+                line = read_history_line(stream, display=True)
+                row = history_row(line) if line else None
+                if not row or not conversation_turn(row) or hashlib.sha256(line.encode("utf-8")).hexdigest()[:24] != digest:
+                    return {}
+                blocks.append((row, row["message"]["content"][int(index)]))
+        call = blocks[0][1]
+        if len(blocks) > 2 or call.get("type") not in ("tool_use", "server_tool_use"):
+            return {}
+        result, truncated = {"name": call.get("name", "")}, False
+        if len(blocks) == 2:
+            row, answer = blocks[1]
+            if answer.get("type") != "tool_result" or answer.get("tool_use_id") != call.get("id"):
+                return {}
+            content = answer.get("content")
+            text = content if isinstance(content, str) else "\n".join(
+                part.get("text", "") for part in content or () if isinstance(part, dict) and part.get("type") == "text")
+            patch, left = [], STEP_LINES_LIMIT
+            for file, hunks in recorded_changes(row.get("toolUseResult")):
+                kept, cut = [], False
+                for hunk in hunks:
+                    lines = [clip_text(value, 2000) for value in hunk["lines"][:max(0, left)]]
+                    cut = cut or len(lines) < len(hunk["lines"])
+                    left -= len(lines)
+                    if lines:
+                        kept.append({**hunk, "lines": lines})
+                patch.append({"path": shown_path(file, row.get("cwd") or ""), "hunks": kept, **({"truncated": True} if cut else {})})
+            if patch:
+                result["patch"] = patch
+            if text and not (patch and call.get("name") not in ("Bash", "PowerShell")):
+                result["output"], truncated = clip_middle(text)
+        arguments = {}
+        for key, value in (call.get("input") or {}).items():
+            if result.get("patch") and key in ("old_string", "new_string", "content", "edits"):
                 continue
-            if row.get("type") == "assistant" and message.get("model") == "<synthetic>" and text == "No response requested.":
-                continue
-            if row.get("type") == "user":
-                channel = channel_message(text) if row.get("isMeta") else None
-                if channel:
-                    key, text = channel
-                    seen.add(key)
-                elif row.get("isCompactSummary") or (row.get("isMeta") and not text.lstrip().startswith("<task-notification>")):
-                    continue
-                turn = {"id": key, "prompt": clip_text(text, PROMPT_LIMIT), "prompt_truncated": len(text.encode()) > PROMPT_LIMIT, "text": "", "status": "completed"}
-                if images:
-                    turn["prompt_images"] = images
-                turns.append(turn)
-                if len(turns) > 256:
-                    turns.pop(0)
-                    shortened = True
-            elif row.get("type") == "assistant" and turn is not None:
-                if images:
-                    turn.setdefault("images", []).extend(images)
-                if not text:
-                    continue
-                value = turn["text"] + ("\n\n" if turn["text"] else "") + text
-                turn["text"], turn["truncated"] = clip_text(value, REPLY_LIMIT), len(value.encode()) > REPLY_LIMIT
-    return turns, workspace, custom_title or auto_title, seen, shortened
+            text, cut = clip_middle(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
+            arguments[key] = text if cut or isinstance(value, str) else value
+            truncated = truncated or cut
+        result["input"] = arguments
+        if truncated:
+            result["truncated"] = True
+        return result
+    except (OSError, KeyError, ValueError, IndexError, TypeError, AttributeError, OverflowError):
+        return {}
 
 
 def connection_states():
     return [(path.parent.name, read_json(path, {})) for path in ROOT.glob("*/state.json")]
+
+
+DESKTOP_ENTRYPOINTS = ("claude-desktop", "claude-desktop-3p", "local-agent", "local_agent", "remote_desktop")
 
 
 def config_key(config):
@@ -586,16 +893,79 @@ def observed_status(config, session_id, status):
     return "running" if "running" in statuses else "exited"
 
 
-def view(config, session_id, path=None):
+def registered_session(config, session_id):
+    """The live process Claude Code itself registered for a session."""
+    for path in (config / "sessions").glob("*.json"):
+        try:
+            row = read_json(path, {})
+        except (OSError, ValueError):
+            continue  # Replaced or removed while being read.
+        if isinstance(row, dict) and row.get("sessionId") == session_id and live(row.get("pid")):
+            return row
+    return {}
+
+
+def shortened(shown, full):
+    """Whether shown may be full with its long texts cut off."""
+    if isinstance(shown, str) and isinstance(full, str):
+        head = re.sub(r"(…|\.\.\.).{0,40}\Z", "", shown, flags=re.S)
+        return shown == full or head != shown and full.startswith(head)
+    if isinstance(shown, dict) and isinstance(full, dict):
+        return set(shown) <= set(full) and all(shortened(value, full[key]) for key, value in shown.items())
+    return shown == full
+
+
+def complete_request(approval, calls):
+    """Claude Code shortens the arguments it sends with a permission request.
+    Take them from the call it recorded, where that is certainly the same."""
+    arguments = approval.get("input")
+    if not approval.get("preview") or not isinstance(arguments, dict):
+        return approval
+    same = [call for call in calls if call == arguments]
+    # Several calls of one tool can look alike once shortened.
+    if not same and len(calls) == 1:
+        texts = (json.dumps(calls[0], ensure_ascii=False), json.dumps(calls[0], ensure_ascii=False, separators=(",", ":")))
+        cut = arguments["preview"] if set(arguments) == {"preview"} else None
+        if shortened(arguments, calls[0]) or isinstance(cut, str) and len(cut) > 1 and any(text.startswith(cut) or shortened(cut, text) for text in texts):
+            same = calls
+    return {**approval, "input": same[0], "preview": False} if same else approval
+
+
+def pending_calls(reader, turn, tool):
+    """The arguments of this turn's calls of one tool that have no result yet."""
+    calls = []
+    waiting = [item for item in turn.get("items", []) if item["type"] == "tool" and item.get("name") == tool and item.get("status") == "called"]
+    try:
+        with reader.path.open("rb") as stream:
+            for item in waiting:
+                position, index, digest = item["ref"].partition(".")[2].split(".")
+                stream.seek(int(position))
+                line = read_history_line(stream, display=True)
+                if not line or hashlib.sha256(line.encode("utf-8")).hexdigest()[:24] != digest:
+                    return []
+                calls.append(history_row(line)["message"]["content"][int(index)]["input"])
+    except (OSError, KeyError, TypeError, ValueError, IndexError, AttributeError):
+        return []
+    return [call for call in calls if isinstance(call, dict)]
+
+
+def view(config, session_id, path=None, reader=None):
     connection, state = connection_for(session_id, config)
-    path = path or session_transcript(config, session_id)
-    turns, workspace, title, received, shortened = transcript(path)
-    native_history = bool(turns)
+    # A follower keeps its reader; its answer about processes must not start one.
+    registered = registered_session(config, session_id)
+    followed = reader is not None
+    if reader is None:
+        reader = Transcript(path or session_transcript(config, session_id)).advance()
+    path = reader.path
+    native_history = bool(reader.turns)
     # The target creates a JSONL header before writing the resumed history.
     # Keep showing the frozen source until that first target turn is readable.
     if not native_history and (frozen := frozen_transcript(state)):
         path = frozen
-        turns, workspace, title, received, shortened = transcript(path, origin="f")
+        reader = Transcript(path, origin="f").advance()
+    # The reader keeps its turns for the next call: change only copies.
+    turns = [{key: list(value) if isinstance(value, list) else value for key, value in turn.items()} for turn in reader.turns]
+    workspace, title, received, shortened = reader.workspace, reader.title, reader.seen, reader.shortened
     has_history = bool(turns)
     if connection and any(sent["id"] in received for sent in state.get("sent", [])):
         # The hook holding this lock may be stopped with the rest of the
@@ -607,7 +977,10 @@ def view(config, session_id, path=None):
         except BlockingIOError:
             pass
     managed_status = terminal_status(state)
-    status = observed_status(config, session_id, managed_status)
+    if not followed:
+        status = observed_status(config, session_id, managed_status)
+    else:
+        status = managed_status if managed_status != "exited" or os.name == "nt" or not registered else process_status(registered.get("pid"))
     running = status != "exited"
     external = running and managed_status == "exited"
     managed = managed_status == "running"
@@ -618,12 +991,13 @@ def view(config, session_id, path=None):
         if sent["id"] not in known:
             turns.append({"id": sent["id"], "prompt": sent["text"], "text": "", "status": "interrupted" if sent.get("interrupted") else "queued"})
             if not queued_title and isinstance(sent.get("text"), str) and sent["text"].strip():
-                queued_title = sent["text"][:40]
+                queued_title = take_attachments(sent["text"])[0][:40]
     display = state.get("display")
     if turns and display and state.get("busy") and display.get("text"):
         text = display["text"]
         if not turns[-1]["text"].endswith(text):
             turns[-1]["text"] = clip_text((turns[-1]["text"] + "\n\n" + text).strip(), REPLY_LIMIT)
+            turns[-1]["items"] = [*turns[-1].get("items", []), {"type": "text", "text": text}]
     if turns:
         if state.get("account_failure"):
             turns[-1]["status"] = "failed"
@@ -636,8 +1010,23 @@ def view(config, session_id, path=None):
         approvals = state.get("approvals", [])
         if managed and approvals:
             turns[-1]["status"] = "running"
-            turns[-1]["approval"] = {key: value for key, value in approvals[0].items() if key != "relay_id"}
+            approval = {key: value for key, value in approvals[0].items() if key != "relay_id"}
+            turns[-1]["approval"] = complete_request(approval, pending_calls(reader, turns[-1], approval.get("tool")))
+        waiting = [item for key in ("handed", "notes") for item in note_records(state, key)]
+        shown = {item.get("id") for item in turns[-1].get("items", []) if item["type"] == "user"}
+        if waiting := [item for item in waiting if item.get("id") not in shown and isinstance(item.get("text"), str)]:
+            turns[-1]["items"] = [*turns[-1].get("items", []), *({"type": "user", "id": item["id"], "text": item["text"], "waiting": True} for item in waiting)]
+    for turn in turns:
+        turn["prompt"], images = take_attachments(turn["prompt"])
+        if images:
+            turn["prompt_images"] = [*turn.get("prompt_images", []), *images]
+        for index, item in enumerate(turn.get("items", [])):
+            if item["type"] == "user" and (taken := take_attachments(item["text"]))[1]:
+                turn["items"][index] = {**item, "text": taken[0], "images": taken[1]}
     shortened = shortened or any(turn.get("prompt_truncated") for turn in turns)
+    # Steps have a budget of their own, so that they never cost a phone
+    # without the live view any of its history.
+    steps = [turn.pop("items", None) for turn in turns]
     if len(turns) > 1 and len(json.dumps(turns, ensure_ascii=False).encode()) > HISTORY_LIMIT:
         # Count the newest complete turns without repeatedly encoding the
         # entire list. Its brackets and ", " separators add two bytes per turn.
@@ -645,9 +1034,17 @@ def view(config, session_id, path=None):
         for index in range(len(turns) - 1, -1, -1):
             remaining -= len(json.dumps(turns[index], ensure_ascii=False).encode()) + 2
             if remaining < 0:
-                del turns[:min(index + 1, len(turns) - 1)]  # Always keep the newest.
+                removed = min(index + 1, len(turns) - 1)  # Always keep the newest.
+                del turns[:removed], steps[:removed]
                 shortened = True
                 break
+    remaining = HISTORY_STEPS_LIMIT
+    for index in range(len(turns) - 1, -1, -1):
+        if steps[index]:
+            remaining -= sum(len(value) for item in steps[index] for value in item.values() if isinstance(value, str)) + 80 * len(steps[index])
+            if remaining < 0 and index < len(turns) - 1:
+                break
+            turns[index]["items"] = steps[index]
     modified = max(path.stat().st_mtime if path else 0, float(state.get("updated_at", 0)))
     notice = state.get("native_ccs_notice", "")
     if state.get("blocked"):
@@ -658,7 +1055,90 @@ def view(config, session_id, path=None):
             "workspace": workspace or state.get("workspace", ""), "title": title or queued_title or "Claude Code",
             "updated_at": modified, "turns": turns, "running": running, "paused": status == "paused", **session_activity(state, managed_status), "channel_ready": bool(channel), "can_send": bool(channel and not state.get("resume_task")), "has_history": has_history, "history_truncated": shortened,
             "connection_notice": "" if channel else notice, "account_failure": state.get("account_failure", ""),
-            "resume_pending": bool(state.get("resume_task")), "native_history": native_history}
+            "resume_pending": bool(state.get("resume_task")), "native_history": native_history,
+            "claude_desktop": external and registered.get("entrypoint") in DESKTOP_ENTRYPOINTS,
+            "external_busy": external and registered.get("status") == "busy",
+            "model": reader.model, "effort": reader.effort, "permission_mode": reader.permission_mode,
+            "origin": "desktop" if reader.entrypoint in DESKTOP_ENTRYPOINTS else ""}
+
+
+def view_target(request):
+    config = Path(request["config"]) if request.get("config") else config_directory(request.get("account") or "default")
+    state = read_json(ROOT / identifier(request.get("connection") or request["cli_id"]) / "state.json", {})
+    if state.get("cli_id") == request["cli_id"] and state.get("config"):
+        config = Path(state["config"])
+    return config, identifier(request["cli_id"])
+
+
+def view_delta(previous, current):
+    """What changed since the view the host already has. Within a turn only the
+    steps from the first change are repeated."""
+    known = {turn["id"]: turn for turn in previous["turns"]} if previous else {}
+    changed = []
+    for turn in current["turns"]:
+        old = known.get(turn["id"])
+        if old == turn:
+            continue
+        items, before, same = turn.get("items", []), (old or {}).get("items", []), 0
+        while same < min(len(items), len(before)) and items[same] == before[same]:
+            same += 1
+        changed.append({**turn, "items": items[same:], "items_from": same})
+    order = [turn["id"] for turn in current["turns"]]
+    facts = {key: value for key, value in current.items() if key != "turns"}
+    if previous and not changed and order == [turn["id"] for turn in previous["turns"]] and all(
+            previous[key] == value for key, value in facts.items() if key != "updated_at"):
+        return None
+    return {**facts, "order": order, "turns": changed}
+
+
+def follow(request):
+    """Writes the view of one session, then each change, until the host hangs
+    up. New transcript rows are read as they arrive."""
+    config, session_id = view_target(request)
+
+    def emit(value):
+        print(json.dumps(value, ensure_ascii=False, separators=(",", ":")), flush=True)
+
+    def hang_up():
+        try:
+            while sys.stdin.readline():
+                pass
+        finally:
+            os._exit(0)
+
+    def signature(path):
+        try:
+            return stamp(path.stat())
+        except (OSError, AttributeError):
+            return None
+
+    threading.Thread(target=hang_up, daemon=True).start()
+    reader, previous, last, path, state_path, processes = None, None, None, None, None, None
+    located = pinged = -FOLLOW_PING
+    while True:
+        now = time.monotonic()
+        if now - located >= FOLLOW_LOCATE:
+            located = now
+            path = session_transcript(config, session_id)
+            connection, state = connection_for(session_id, config)
+            state_path = ROOT / connection / "state.json" if connection else None
+            registered = registered_session(config, session_id)
+            processes = [connection, terminal_status(state), live(state.get("channel_pid")), registered.get("pid"),
+                         registered.get("status"), process_status(registered.get("pid"))]
+        current = [str(path), signature(path), signature(state_path), processes]
+        if current != last:
+            last = current
+            if reader is None or reader.path != path or not reader.continues():
+                reader = Transcript(path)
+            shown = view(config, session_id, reader=reader.advance(follow=True))
+            if (delta := view_delta(previous, shown)) is not None:
+                emit(delta)
+                pinged = now
+            previous = shown
+        elif now - pinged >= FOLLOW_PING:
+            emit({"ping": True})
+            pinged = now
+        time.sleep(FOLLOW_INTERVAL)
 
 
 def stamp(info):
@@ -721,6 +1201,17 @@ def history_summary(path, *, display=False):
     return workspace, title
 
 
+def history_origin(path):
+    """Where a conversation last ran: "desktop" for Claude Desktop, else ""."""
+    with path.open("rb") as stream:
+        stream.seek(max(0, path.stat().st_size - (64 << 10)))
+        tail = stream.read()
+    for line in reversed(tail.splitlines()):
+        if b'"entrypoint"' in line and (entrypoint := (history_row(line) or {}).get("entrypoint")):
+            return "desktop" if entrypoint in DESKTOP_ENTRYPOINTS else ""
+    return ""
+
+
 def cache_path(kind, config):
     return ROOT.parent / "cli-channel-cache" / (kind + "-" + hashlib.sha256(str(config).encode()).hexdigest()[:24] + ".json")
 
@@ -780,7 +1271,7 @@ def discover(request):
         def process_state(session_id):
             rows = [row for row in observed_running() if row.get("sessionId") == session_id]
             return {"running": bool(rows), "paused": any_paused(rows), "claude_desktop": any(
-                session_entrypoint(row, config) in ("claude-desktop", "claude-desktop-3p", "local-agent", "local_agent", "remote_desktop")
+                session_entrypoint(row, config) in DESKTOP_ENTRYPOINTS
                 for row in rows)}
         summary_path = cache_path("summaries", config_name)
         summaries = read_cache(summary_path)
@@ -804,11 +1295,12 @@ def discover(request):
             key, sig = str(path), stamp(info)
             current.add(key)
             entry = summaries.get(key)
-            if isinstance(entry, list) and len(entry) == 4 and entry[0] == sig and entry[3] == SUMMARY_CACHE_VERSION:
-                workspace, title = entry[1], entry[2]
+            if isinstance(entry, list) and len(entry) == 5 and entry[0] == sig and entry[4] == SUMMARY_CACHE_VERSION:
+                workspace, title, origin = entry[1:4]
             else:
                 workspace, title = history_summary(source, display=True)
-                summaries[key] = [sig, workspace, title, SUMMARY_CACHE_VERSION]
+                origin = history_origin(source)
+                summaries[key] = [sig, workspace, title, origin, SUMMARY_CACHE_VERSION]
                 changed = True
             if not any(workspace_within(workspace, root) for root in allowed):
                 continue
@@ -818,7 +1310,7 @@ def discover(request):
             external = os.name != "nt" and status == "exited" and process["running"]
             sessions.append({"cli_id": session_id, "config": config_name, "connection": "" if external else connection, "external_running": external,
                              "workspace": workspace, "title": title or "Claude Code", "updated_at": info.st_mtime,
-                             "running": process["running"] or status != "exited", "paused": status == "paused" or (external and process["paused"]), "claude_desktop": process["claude_desktop"],
+                             "running": process["running"] or status != "exited", "paused": status == "paused" or (external and process["paused"]), "claude_desktop": process["claude_desktop"], "origin": origin,
                              **session_activity(state, status)})
             found.add(session_id)
         stale = set(summaries) - current
@@ -883,7 +1375,10 @@ def delivered(payload, request_id):
 # tool call took is sent through the channel once the turn is over. Nothing
 # here touches the terminal or the running turn.
 NOTE_LIMIT, NOTES_LIMIT, CONTEXT_LIMIT = 6000, 20, 9500
-NOTE_INTRODUCTION = "用户在工作期间通过桌宠输入框发来补充消息，这是用户本人的要求，请从下一步开始按它执行："
+NOTE_INTRODUCTION = "用户在工作期间发来补充消息，这是用户本人的要求，请从下一步开始按它执行："
+# Earlier versions named the companion; conversations still contain that text.
+NOTE_INTRODUCTIONS = (NOTE_INTRODUCTION, "用户在工作期间通过桌宠输入框发来补充消息，这是用户本人的要求，请从下一步开始按它执行：")
+NOTE_MARK = re.compile(r"\n\n\[消息 ([0-9a-f-]{36})\]\n")
 
 
 def note_records(state, key):
@@ -988,6 +1483,7 @@ def hook(connection):
             state.pop("stopped", None)
             state.pop("pending_send", None)
             state.pop("pending_also", None)
+            state.pop("display", None)
         if event in TOOL_PHASES:
             state["tool"] = tool_activity(payload, event)
         # A subagent's tools carry agent_id; the note is for the main conversation.
@@ -1020,7 +1516,9 @@ def hook(connection):
         if event == "SessionEnd":
             state["closed"] = True
             drop_notes(state)
-        if event == "MessageDisplay":
+        # The last delta can arrive after Stop. By then the reply is in the
+        # transcript, and the next turn must not open with it.
+        if event == "MessageDisplay" and state.get("busy") is not False:
             current = state.get("display") or {}
             if current.get("id") != payload.get("message_id"):
                 current = {"id": payload.get("message_id"), "text": "", "index": -1}
@@ -1162,7 +1660,8 @@ def handoff_session(request):
         # A waiting CLI has no executing tool. Resume its task on the shared
         # channel so any permission decision is requested again on the phone.
         if row.get("status") not in ("idle", "waiting") or row.get("kind") != "interactive":
-            return {"running": True}
+            desktop = session_entrypoint(row, Path(config)) in DESKTOP_ENTRYPOINTS
+            return {"running": True, **({"claude_desktop": True} if desktop else {})}
     for row in rows:
         # Refresh the supported CLI registry immediately before signalling so
         # stale discovery data cannot select a different process or workspace.
@@ -1186,6 +1685,45 @@ def handoff_session(request):
             return {"running": False}
         time.sleep(0.05)
     return {"running": True}
+
+
+def release_session(request):
+    """Stops an idle CLI of ours, so that the conversation can continue with
+    other options. Anything still under way keeps it running."""
+    session_id, config = identifier(request["cli_id"]), request["config"]
+    connection, state = connection_for(session_id, Path(config))
+    rows = active_sessions(session_id, config)
+    if terminal_status(state) == "paused" or any_paused(rows):
+        raise ValueError("Claude 已暂停，请先继续对话")
+    if terminal_status(state) == "exited":
+        if rows:
+            raise ValueError("会话正在其他窗口运行，请先发消息转到手机继续")
+        return {"stopped": False}
+    pid = state.get("pid")
+    with state_file(connection) as current:
+        if current.get("busy") or any(current.get(key) for key in ("approvals", "pending_send", "sent", "notes", "handed", "account_switch")):
+            raise ValueError("请等这一轮结束后再切换")
+        if [(row.get("pid"), row.get("status"), row.get("kind")) for row in rows] != [(pid, "idle", "interactive")]:
+            raise ValueError("请等这一轮结束后再切换")
+        current["account_switch"] = "options"  # No message is accepted from here on.
+    fingerprint = process_fingerprint(pid)
+    try:
+        for force in (False, True):
+            # The CLI can finish its SessionEnd hook but hang while it shuts
+            # down its MCP child. Only that same, closed CLI is then forced.
+            if force and (not read_json(ROOT / connection / "state.json", {}).get("closed") or process_fingerprint(pid) != fingerprint):
+                break
+            terminate_cli(pid, force)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if not live(pid):
+                    return {"stopped": True}
+                time.sleep(0.05)
+    except ProcessLookupError:
+        return {"stopped": True}
+    with state_file(connection) as current:
+        current.pop("account_switch", None)
+    raise ValueError("原进程尚未退出，请稍后重试")
 
 
 def handoff_receipt(config, session_id):
@@ -1443,6 +1981,11 @@ def purge_session(request):
             if terminal_status(state) != "exited":
                 raise ValueError("会话通道尚未退出，请稍后重试")
             shutil.rmtree(path.parent)
+    attachments = attachment_folder(session_id)
+    if attachments.is_symlink():
+        attachments.unlink()
+    elif attachments.exists():
+        shutil.rmtree(attachments)
     identity = ROOT.parent / "mobile-cli-identities" / session_id
     identity.unlink(missing_ok=True)
     handoff_receipt(config, session_id).unlink(missing_ok=True)
@@ -1594,6 +2137,13 @@ def launch(request):
         argv = _runtime["command"](__file__, ["hook", connection])
         handler = {"type": "command", "command": argv[0], "args": argv[1:], "timeout": 5}
     settings = {"hooks": {event: [{"hooks": [handler.copy()]}] for event in events}}
+    # Without this an interactive session stores its reasoning blocks empty and
+    # the phone has nothing to show. An explicit choice of the user stands.
+    if "showThinkingSummaries" not in read_json(config_directory("default") / "settings.json", {}):
+        settings["showThinkingSummaries"] = True
+    if os.name == "posix":
+        # Pictures the user sends to this session can be read without asking.
+        settings["permissions"] = {"allow": ["Read(/" + attachment_folder(session_id).as_posix() + "/**)"]}
     prefix = request["prefix"]
     if os.name == "nt":
         account = runpy.run_path(_controller_context["CAGE_CLI_ACCOUNT_HELPER"])
@@ -1658,8 +2208,15 @@ def launch(request):
     else:
         args += ["--resume", session_id] if request.get("resume") else ["--session-id", session_id]
     args += worktree
+    options = request.get("options") or {}
+    if re.fullmatch(r"[a-z][a-z0-9.-]{0,63}", options.get("model") or ""):
+        args += ["--model", options["model"]]
+    if options.get("effort") in ("low", "medium", "high", "xhigh", "max"):
+        args += ["--effort", options["effort"]]
     if state.get("handoff_permission_mode") == "manual":
         args += ["--permission-mode", "manual"]
+    elif options.get("permission_mode") in ("manual", "acceptEdits", "plan", "auto"):
+        args += ["--permission-mode", options["permission_mode"]]
     if os.name == "nt":
         return _platform["launch_cli"](args, request, connection, state_file)
     # Managed account wrappers need their private launch state until they reach
@@ -1907,6 +2464,9 @@ def main():
     if mode == "hook":
         result = hook(argument)
     else:
+        if mode == "follow":
+            # The input stays open: its end tells the follower to leave.
+            return follow(json.loads(sys.stdin.readline()))
         request = json.load(sys.stdin) if argument == "-" else json.loads(argument)
         if mode == "launch":
             return launch(request)
@@ -1915,11 +2475,7 @@ def main():
         if mode == "discover":
             result = discover(request)
         elif mode == "view":
-            config = Path(request["config"]) if request.get("config") else config_directory(request.get("account") or "default")
-            state = read_json(ROOT / identifier(request.get("connection") or request["cli_id"]) / "state.json", {})
-            if state.get("cli_id") == request["cli_id"] and state.get("config"):
-                config = Path(state["config"])
-            session_id = identifier(request["cli_id"])
+            config, session_id = view_target(request)
             token, running = view_token(config, session_id)
             if request.get("known") == token:
                 # The caller holds this exact view; skip reading the transcript.
@@ -1934,6 +2490,10 @@ def main():
         elif mode == "message-image":
             result = read_message_image(Path(request["config"]), identifier(request["cli_id"]),
                                         request["image"], request["offset"], request["length"])
+        elif mode == "attach":
+            result = store_attachment(request)
+        elif mode == "step":
+            result = read_step(Path(request["config"]), identifier(request["cli_id"]), request["reference"])
         elif mode == "account-binding":
             with state_file(request["connection"]) as state:
                 ok = state.get("cli_id") == request["cli_id"] and re.fullmatch("[a-f0-9]{64}", request["subject"])
@@ -1954,6 +2514,11 @@ def main():
             try:
                 result = handoff_session(request)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
+                result = {"error": str(error)}
+        elif mode == "release":
+            try:
+                result = release_session(request)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 result = {"error": str(error)}
         elif mode == "purge":
             try:

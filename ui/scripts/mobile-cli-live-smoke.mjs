@@ -63,10 +63,9 @@ try {
   await assert.rejects(readFile(process.env.CAGE_TEST_MOBILE_MARKER), {code:"ENOENT"});
   await approve.click();
   await page.getByText("isolated tool completed", {exact:true}).waitFor();
-  const tools = page.locator(".tool-history");
-  await tools.locator("summary").click();
-  await tools.getByText("Bash", {exact:true}).waitFor();
-  await tools.getByText("已完成", {exact:true}).waitFor();
+  const steps = page.locator(".steps");
+  await steps.getByRole("button", {name:/运行 1 条命令/, expanded:false}).click();
+  await steps.locator(".step.tool:not(.failed)").getByText("已运行", {exact:true}).waitFor();
   assert.equal(await readFile(process.env.CAGE_TEST_MOBILE_MARKER,"utf8"),"approved");
   await message.fill("follow-up");
   await page.getByRole("button", {name:"发送",exact:true}).click();

@@ -20,6 +20,9 @@ final class TaskMonitor {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<String, Host> hosts = new HashMap<>();
     private boolean background, running;
+    private final LiveTasks tasks = new LiveTasks();
+    private final Runnable redraw = this::showTasks;
+    private String drawn = "";
 
     TaskMonitor(TaskNotifications alerts, Executor lifecycle) {
         this.alerts = alerts;
@@ -31,6 +34,7 @@ final class TaskMonitor {
             if (clients.get(key) != hosts.get(key).client) {
                 hosts.remove(key).stop();
                 alerts.clear(key, null);
+                tasks.set(key, null);
             }
         }
         for (Map.Entry<String, Client> entry : clients.entrySet()) {
@@ -69,6 +73,50 @@ final class TaskMonitor {
         update();
     }
 
+    // The computer sends its state again to a new reader.
+    void setLive(boolean enabled) {
+        alerts.setLive(enabled);
+        tasks.clear();
+        for (Host host : hosts.values()) host.stop();
+        update();
+        showTasks();
+    }
+
+    LiveTasks tasks() { return tasks; }
+
+    private void showTasks() {
+        main.removeCallbacks(redraw);
+        long now = System.currentTimeMillis();
+        LiveTasks.Task task = tasks.shown(now);
+        String drawing = tasks.describe(task);
+        if (!drawing.equals(drawn)) {
+            drawn = drawing;
+            NotificationMonitorService.refresh(this);
+        }
+        if (task != null && LiveTasks.DONE.equals(task.status)) main.postDelayed(redraw, LiveTasks.DONE_MS);
+    }
+
+    // A button of the ongoing notification. The system has unlocked the phone.
+    void act(String action, String token) {
+        LiveTasks.Task task = tasks.take(token, System.currentTimeMillis());
+        Host host = task == null ? null : hosts.get(task.host);
+        if (host == null) return;
+        boolean stop = LiveNotification.END.equals(action), allow = LiveNotification.APPROVE.equals(action);
+        if (!stop && !task.decidable()) { tasks.answered(token, false); return; }
+        showTasks();
+        new Thread(() -> {
+            long status = 0;
+            try {
+                status = stop ? host.client.stopTask(task.session) : host.client.decide(task.session, task.turn, task.approval, allow);
+            } catch (Exception offline) { /* Reported as not confirmed. */ }
+            final boolean accepted = status == 200;
+            main.post(() -> {
+                tasks.answered(token, accepted);
+                showTasks();
+            });
+        }, "task-action").start();
+    }
+
     void update() {
         boolean supported = false;
         for (Host host : hosts.values()) if (!host.unsupported) supported = true;
@@ -89,6 +137,9 @@ final class TaskMonitor {
 
     void stopped() {
         running = false;
+        main.removeCallbacks(redraw);
+        tasks.clear();
+        drawn = "";
         for (Host host : hosts.values()) {
             host.stop();
             if (background && !host.unsupported) lifecycle.execute(host.client::suspend);
@@ -139,6 +190,7 @@ final class TaskMonitor {
             if (visibility.isEmpty()) visibility.put(System.currentTimeMillis(), visible);
             if (reader != null) return;
             Notifications current = client.notifications(delivered);
+            if (alerts.live()) current.followTasks();
             reader = current;
             worker = new Thread(() -> poll(current), "task-notifications");
             worker.start();
@@ -167,18 +219,26 @@ final class TaskMonitor {
                 main.post(() -> {
                     if (reader != current) return;
                     if (code == 200) {
+                        String now = batch.tasks();
                         batch.deliver((kind, session, result, when) -> {
+                            if (alerts.live() && TaskNotifications.COMPLETION.equals(kind))
+                                tasks.finished(key, session, System.currentTimeMillis());
                             if (visibleAt(when)) alerts.clearSession(key, session);
                             else alerts.post(key, kind, session, result);
                         });
                         delivered = batch;
+                        if (!now.isEmpty()) tasks.set(key, LiveNotification.parse(key, now));
                     } else if (code == 401 || code == 403 || code == 404 || code == 423) {
                         forget();
                     }
                     // Removing a paired phone can close its transport before
                     // a rejection arrives. Retire old taps on lost contact,
                     // but allow a temporary network outage to recover.
-                    if (code != 200) alerts.clear(key, null);
+                    if (code != 200) {
+                        alerts.clear(key, null);
+                        tasks.set(key, null);
+                    }
+                    showTasks();
                     if (code == 401 || code == 403 || code == 404) {
                         unsupported = true;
                         stop();

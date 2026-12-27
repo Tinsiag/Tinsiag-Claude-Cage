@@ -41,6 +41,9 @@ type phoneRecord struct {
 	Admin    string                 `json:"Admin"`
 	Device   *mobilelink.DeviceInfo `json:"device,omitempty"`
 	PairedAt time.Time              `json:"paired_at,omitempty"`
+	// Node is the Tailscale node of a phone that joined without a pairing
+	// code. Such a record has no relay fields and is stored separately.
+	Node string `json:"node,omitempty"`
 }
 
 type phoneStore struct {
@@ -49,10 +52,11 @@ type phoneStore struct {
 }
 
 type pairedPhoneView struct {
-	ID       string                 `json:"id"`
-	Device   *mobilelink.DeviceInfo `json:"device"`
-	Relay    string                 `json:"relay,omitempty"`
-	PairedAt time.Time              `json:"paired_at,omitempty"`
+	ID        string                 `json:"id"`
+	Device    *mobilelink.DeviceInfo `json:"device"`
+	Relay     string                 `json:"relay,omitempty"`
+	PairedAt  time.Time              `json:"paired_at,omitempty"`
+	Tailscale bool                   `json:"tailscale,omitempty"`
 }
 
 type phoneSlot struct {
@@ -61,9 +65,17 @@ type phoneSlot struct {
 	roomProof string
 	roomCtx   context.Context
 	browser   phoneSurfaceState
+	// Only a phone that joined through Tailscale: the end of its trust, and
+	// what ends its current connection.
+	life  context.Context
+	leave context.CancelFunc
 }
 
 func (slot *phoneSlot) peer() string {
+	if slot != nil && slot.record.Node != "" {
+		digest := sha256.Sum256([]byte("tailscale:" + slot.record.Pin))
+		return hex.EncodeToString(digest[:])
+	}
 	if slot == nil || len(slot.record.Seed) == 0 {
 		return ""
 	}
@@ -83,6 +95,7 @@ type mobilePairing struct {
 	powerCancel  context.CancelFunc
 	powerDone    <-chan struct{}
 	power        keepawake.State
+	direct       tailscaleDirect
 }
 
 func newPhoneID() string {
@@ -133,7 +146,18 @@ func (p *mobilePairing) recordsLocked() []phoneRecord {
 	return records
 }
 
-func (s *Server) savePhones(records []phoneRecord) error {
+func (s *Server) savePhones(all []phoneRecord) error {
+	var records, direct []phoneRecord
+	for _, record := range all {
+		if record.Node != "" {
+			direct = append(direct, record)
+		} else {
+			records = append(records, record)
+		}
+	}
+	if err := s.saveDirectPhonesLocked(direct); err != nil {
+		return err
+	}
 	if len(records) == 0 {
 		if err := os.Remove(s.phoneFile()); err != nil && !os.IsNotExist(err) {
 			return err
@@ -336,6 +360,7 @@ func (s *Server) phoneRoom(ctx context.Context, slot *phoneSlot) error {
 }
 
 func (s *Server) stopPhone() {
+	s.stopTailscale()
 	p := &s.phones
 	p.mu.Lock()
 	p.closed = true
@@ -367,10 +392,11 @@ func (p *mobilePairing) viewsLocked() []pairedPhoneView {
 			info = &copyInfo
 		}
 		devices = append(devices, pairedPhoneView{
-			ID:       slot.record.ID,
-			Device:   info,
-			Relay:    slot.record.Relay,
-			PairedAt: slot.record.PairedAt,
+			ID:        slot.record.ID,
+			Device:    info,
+			Relay:     slot.record.Relay,
+			PairedAt:  slot.record.PairedAt,
+			Tailscale: slot.record.Node != "",
 		})
 	}
 	return devices
@@ -405,6 +431,7 @@ func (s *Server) phoneStatus(w http.ResponseWriter, r *http.Request) {
 		"max_devices":     maxPairedPhones,
 		"keep_awake":      power,
 		"keep_awake_mode": mode,
+		"tailscale":       s.tailscaleView(),
 	}
 	if s.endpoint().HasRemoteDesktopView(r) {
 		reply["host"] = mobileHostName()
@@ -490,6 +517,9 @@ func (s *Server) removePhone(w http.ResponseWriter, r *http.Request) {
 			p.pending()
 			p.pending = nil
 		}
+		for _, slot := range p.slots {
+			p.holdPhoneLocked(slot.record, true)
+		}
 		if err := s.savePhones(nil); err != nil {
 			requestError(w, err)
 			return
@@ -523,6 +553,8 @@ func (s *Server) removePhone(w http.ResponseWriter, r *http.Request) {
 	for i, slot := range p.slots {
 		if i != idx {
 			remaining = append(remaining, slot.record)
+		} else {
+			p.holdPhoneLocked(slot.record, true)
 		}
 	}
 	if err := s.savePhones(remaining); err != nil {

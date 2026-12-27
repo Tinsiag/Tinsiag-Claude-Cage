@@ -22,7 +22,7 @@ const (
 	linkOrigin  = "https://cage-mobile.invalid"
 )
 
-var sessionPath = regexp.MustCompile(`^/api/mobile/cli/sessions/[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}(/messages|/media|/stop|/approval|/open|/continue|/metadata|/account|/delete|/archive|/restore|/purge)?$`)
+var sessionPath = regexp.MustCompile(`^/api/mobile/cli/sessions/[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}(/messages|/media|/detail|/attachments|/options|/stop|/approval|/open|/continue|/metadata|/account|/delete|/archive|/restore|/purge)?$`)
 
 var surfacePath = regexp.MustCompile(`^/api/mobile/(?:browser|desktop)/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/(frame|action|close|upload)$`)
 
@@ -83,7 +83,7 @@ func allowed(method string, u *url.URL) bool {
 		return false
 	}
 	if u.Path == NotificationPath {
-		return method == http.MethodGet && validCursorQuery(u.RawQuery)
+		return method == http.MethodGet && validNotificationQuery(u.RawQuery)
 	}
 	if u.Path == "/api/mobile/cli/sessions" && u.RawQuery == "archived=true" {
 		return method == http.MethodGet
@@ -117,6 +117,14 @@ func allowed(method string, u *url.URL) bool {
 	}
 	if method != http.MethodGet {
 		return false
+	}
+	// The live view takes the same cursor behind its own mark: 1 waits for a
+	// change, now answers at once.
+	for _, mark := range []string{"live=1", "live=now"} {
+		if rest, live := strings.CutPrefix(u.RawQuery, mark); live {
+			rest, more := strings.CutPrefix(rest, "&")
+			return rest == "" && !more || more && rest != "" && validCursorQuery(rest)
+		}
 	}
 	return validCursorQuery(u.RawQuery)
 }

@@ -203,19 +203,20 @@ try {
   const folder = drawer.getByRole("button", { name: "项目 .claude-cage-workspace", exact: true });
   if (await folder.getAttribute("aria-expanded") === "false") await folder.click();
   await phone.getByRole("button", { name: "隐私验证", exact: true }).click();
-  await phone.getByRole("button", { name: "Personal alias · 正在交接", exact: true }).click();
+  await phone.locator(".topbar").getByRole("button", { name: "会话选项", exact: true }).click();
   const options = phone.locator(".session-account-options");
+  await options.getByText("当前账号：Personal alias。会话重连会保持此账号。", { exact: true }).waitFor();
   const status = options.getByRole("status").filter({ hasText: "接续目标：" });
   assert.equal(await status.textContent(), `接续目标：Work alias · ${failure}`);
   await options.getByRole("button", { name: "隐藏 Claude 账号名和邮箱", exact: true }).click();
-  await phone.getByRole("button", { name: "Claude 账号 · 正在交接", exact: true }).waitFor();
+  await options.getByText("当前账号：Claude 账号。会话重连会保持此账号。", { exact: true }).waitFor();
   // Still reported as a failed, unfinished switch, with the names masked.
   assert.equal(await status.textContent(), "接续目标：Claude 账号 · guest: Claude 账号 (Claude 账号) 登录已变化");
   await options.getByRole("button", { name: "重试账号交接", exact: true }).waitFor();
   assert.equal(await options.getByText("已接续至").count(), 0);
   assertHidden(await phone.locator(".session-account").first().innerHTML(), ["Personal alias", "Work alias", "work@example.invalid", source, target], "phone session account");
   await options.getByRole("button", { name: "隐藏 Claude 账号名和邮箱", exact: true }).click();
-  await phone.getByRole("button", { name: "Personal alias · 正在交接", exact: true }).waitFor();
+  await options.getByText("当前账号：Personal alias。会话重连会保持此账号。", { exact: true }).waitFor();
   assert.equal(await status.textContent(), `接续目标：Work alias · ${failure}`);
   assert.ok(inspections.length > 0);
   assert.deepEqual(phoneWrites, []);

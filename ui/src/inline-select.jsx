@@ -180,7 +180,8 @@ export function InlineSelect({
           <ChevronDown size={14} aria-hidden="true" />
         </button>
       )}
-      {visible && (inline ? listbox : createPortal(listbox, document.body))}
+      {/* A modal dialog covers the rest of the page, including a list placed in it. */}
+      {visible && (inline ? listbox : createPortal(listbox, control.current?.closest("dialog") ?? document.body))}
     </span>
   );
 }

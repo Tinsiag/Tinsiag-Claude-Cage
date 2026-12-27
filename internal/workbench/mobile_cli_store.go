@@ -39,6 +39,7 @@ type mobileSummary struct {
 	Running       bool      `json:"running"`
 	Paused        bool      `json:"paused,omitempty"`
 	ClaudeDesktop bool      `json:"claude_desktop,omitempty"`
+	Origin        string    `json:"origin,omitempty"` // "desktop" when last run by Claude Desktop
 	MetadataSet   bool      `json:"metadata_set"`
 	Deleted       bool      `json:"deleted,omitempty"`
 	Archived      bool      `json:"archived,omitempty"`
@@ -62,6 +63,15 @@ type mobileTurn struct {
 
 	PromptImages []string `json:"prompt_images,omitempty"`
 	Images       []string `json:"images,omitempty"`
+
+	StartedAt int64 `json:"started_at,omitempty"`
+	// Items are the turn's reasoning, text and tool calls in order. Only the
+	// live view carries them; saved records and older phones do not.
+	Items        []json.RawMessage `json:"items,omitempty"`
+	ItemsFrom    int               `json:"items_from,omitempty"`
+	ItemsDropped bool              `json:"items_dropped,omitempty"`
+	seq          uint64
+	itemSeq      []uint64
 }
 type mobileApproval struct {
 	ID      string          `json:"id"`
@@ -88,6 +98,7 @@ type mobileSession struct {
 	ConnectionWaiting     bool         `json:"connection_waiting,omitempty"`
 	HistoryTruncated      bool         `json:"history_truncated,omitempty"`
 	AcknowledgedRequestID string       `json:"acknowledged_request_id,omitempty"`
+	Held                  bool         `json:"held,omitempty"`
 	TerminalAvailable     bool         `json:"terminal_available,omitempty"`
 	DesktopTerminalID     string       `json:"desktop_terminal_id,omitempty"`
 }
@@ -109,6 +120,7 @@ type mobileRecord struct {
 	Switch           *claudeAccountSwitch `json:"switch,omitempty"`
 	Executions       []claudeExecution    `json:"executions,omitempty"`
 	ResumeTranscript string               `json:"resume_transcript,omitempty"`
+	Options          sessionOptions       `json:"options,omitzero"`
 }
 
 type claudeExecution struct {
@@ -148,9 +160,10 @@ type mobileCLIStore struct {
 	mu         sync.Mutex
 	active     map[string]*mobileRun
 	catalog    map[string]mobileSummary
-	running    map[string]bool // Fresh guest process observation, never restored from disk.
-	desktop    map[string]bool // Claude Desktop ownership from the same live observation.
-	waiting    map[string]bool // Live approvals are never restored from disk.
+	running    map[string]bool   // Fresh guest process observation, never restored from disk.
+	desktop    map[string]bool   // Claude Desktop ownership from the same live observation.
+	waiting    map[string]bool   // Live approvals are never restored from disk.
+	byCLI      map[string]string // Sessions by the CLI session that continues them.
 	generation string
 }
 

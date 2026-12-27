@@ -1545,6 +1545,8 @@ button.large {
 .remote-relay-options button { min-height: 40px; }
 .remote-relay-settings label { margin-top: 24px; }
 .remote-relay-settings > small { display: block; margin-top: 16px; }
+.remote-relay-settings .remote-tailscale-note { margin: 16px 0 8px; }
+.remote-relay-settings .remote-pair-list { max-width: none; margin: 0; }
 .remote-link-settings button[aria-pressed="true"] {
   background: var(--selected);
   border-color: var(--strong);

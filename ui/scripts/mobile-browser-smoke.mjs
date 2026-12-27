@@ -201,8 +201,17 @@ try {
   await page.goto(origin);
   const drawer = page.getByRole("dialog",{name:"工作区侧栏"});
   await drawer.waitFor();
-  for (const name of ["浏览器","Claude.ai","Claude Desktop"]) assert.equal(await drawer.getByRole("button",{name,exact:true}).count(),1);
-  await drawer.getByRole("heading",{name:"Claude Code",exact:true}).waitFor();
+  // Pictures of the computer are a fallback under "更多"; the text conversations come first.
+  const section = name => drawer.getByRole("button",{name,exact:true}).click();
+  const openTool = async name => {
+    await section("更多");
+    await drawer.getByRole("navigation",{name:"远程工具",exact:true}).getByRole("button",{name:new RegExp("^" + name.replace(".","\\."))}).click();
+  };
+  for (const name of ["浏览器","Claude.ai","Claude Desktop"]) assert.equal(await drawer.getByRole("button",{name:new RegExp("^" + name)}).count(),0);
+  await section("更多");
+  assert.equal(await drawer.getByRole("navigation",{name:"远程工具",exact:true}).getByRole("button").count(),3);
+  await section("会话");
+  await drawer.getByRole("heading",{name:"项目",exact:true}).waitFor();
   assert.equal(await drawer.getByRole("button",{name:"Claude Code",exact:true}).count(),0);
   assert.equal(await drawer.getByRole("combobox").count(),0);
   const menu = page.getByRole("button",{name:"展开侧栏",exact:true});
@@ -259,24 +268,27 @@ try {
   await page.setViewportSize({width:390,height:300});
   const scroll = drawer.locator(".drawer-content");
   await page.waitForFunction(() => {const el = document.querySelector(".drawer-content"); return el.scrollHeight > el.clientHeight;});
-  const footerTop = (await exit.boundingBox()).y;
+  // The heading and the sections stay in place while the list scrolls.
+  const sections = drawer.getByRole("navigation",{name:"分区",exact:true});
+  const footerTop = (await sections.boundingBox()).y, exitTop = (await exit.boundingBox()).y;
   await scroll.evaluate(el => {el.scrollTop = el.scrollHeight;});
   assert.ok(await scroll.evaluate(el => el.scrollTop > 0));
-  assert.equal((await exit.boundingBox()).y,footerTop);
+  assert.equal((await sections.boundingBox()).y,footerTop);
+  assert.equal((await exit.boundingBox()).y,exitTop);
   assert.ok(footerTop > 200 && footerTop < 300);
   await page.setViewportSize({width:390,height:844});
   assert.equal(await drawer.getByRole("button",{name:"收起侧栏"}).count(),0);
   await page.touchscreen.tap(380, 400);
   await drawer.waitFor({state:"hidden"});
   assert.equal(await page.locator(".topbar button").count(),1);
-  assert.ok(await menu.getByRole("img",{name:"Cage"}).count());
+  assert.equal(await menu.locator("svg").count(),1);
   await page.locator(".topbar").getByText("Claude Code",{exact:true}).waitFor();
   await menu.click();
   await page.waitForFunction(() => document.querySelector(".workspace-drawer")?.getAnimations().some(animation => animation.transitionProperty === "transform"));
   await page.keyboard.press("Escape");
   await drawer.waitFor({state:"hidden"});
   await menu.click();
-  await drawer.getByRole("button", {name:"浏览器",exact:true}).click();
+  await openTool("浏览器");
   await drawer.waitFor({state:"hidden"});
   await page.getByRole("region",{name:"远程浏览器",exact:true}).waitFor();
   await page.getByText("请先在电脑上允许远程浏览器。").waitFor();
@@ -431,7 +443,7 @@ try {
   const abandoned = "https://abandoned.example.org/";
   const afterClose = await duringResize(777, abandoned);
   await page.getByRole("button",{name:"关闭远程浏览器",exact:true}).click();
-  await page.getByRole("button",{name:"浏览器",exact:true}).waitFor();
+  await sections.waitFor();
   afterClose();
   const count = reads;
   await page.waitForTimeout(900);
@@ -439,6 +451,7 @@ try {
   assert.equal(closes,1);
   assert.equal(actions.filter(action => action.type === "navigate" && action.url === abandoned).length,0);
   await drawer.waitFor();
+  await section("会话");
   assert.equal(await firstFolder.getAttribute("aria-expanded"),"true");
   assert.equal(await secondFolder.getAttribute("aria-expanded"),"false");
   await secondFolder.click();
@@ -453,7 +466,7 @@ try {
   const composer = page.getByRole("textbox",{name:"消息"});
   await composer.fill("尚未发送的草稿");
   assert.equal(sessionList.at(-1).workspace,"/work/web");
-  await menu.click(); await drawer.getByRole("button",{name:"Claude.ai",exact:true}).click();
+  await menu.click(); await openTool("Claude.ai");
   await ready();
   await page.getByRole("region",{name:"Claude.ai",exact:true}).waitFor();
   assert.equal(await address.count(),0);
@@ -465,6 +478,7 @@ try {
   assert.equal((await imageView.boundingBox()).height,claudeBox.height);
   assert.equal(graphicCalls.filter(call => call.tool === "browser" && call.op === "open").at(-1).body.url, "https://claude.ai/");
   await menu.click();
+  await section("会话");
   await firstFolder.click();
   assert.equal(await firstFolder.getAttribute("aria-expanded"),"true");
   assert.equal(await secondFolder.getAttribute("aria-expanded"),"true");
@@ -472,7 +486,7 @@ try {
   await drawer.getByRole("button",{name:"测试会话",exact:true}).click();
   await composer.waitFor();
   assert.equal(await composer.inputValue(), "尚未发送的草稿");
-  await menu.click(); await drawer.getByRole("button",{name:"Claude Desktop",exact:true}).click();
+  await menu.click(); await openTool("Claude Desktop");
   await page.locator(".topbar").getByText("Claude Desktop",{exact:true}).waitFor();
   await page.getByText("请在电脑上允许 Claude Desktop。").waitFor();
   desktopEnabled = true;
@@ -557,7 +571,7 @@ try {
   assert.equal(graphicCalls.filter(c => c.tool === "desktop" && c.op === "close").length,1);
   assert.ok(await page.evaluate(() => window.deviceCommands.every(m => m.action !== "disconnect" && m.action !== "select")));
   modern = true;
-  await drawer.getByRole("button",{name:"浏览器",exact:true}).click();
+  await openTool("浏览器");
   await drawer.waitFor({state:"hidden"});
   await ready();
   await page.getByText(homeNotice).waitFor();

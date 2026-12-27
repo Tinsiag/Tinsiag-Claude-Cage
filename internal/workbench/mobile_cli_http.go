@@ -31,6 +31,9 @@ func (s *Server) mobileCLIRoutes(mux desktopclient.RouteRegistrar) {
 	mux.HandleFunc("POST /api/mobile/cli/sessions", s.mobileNewSession)
 	mux.HandleFunc("GET /api/mobile/cli/sessions/{id}", s.mobileSessionView)
 	mux.HandleFunc("POST /api/mobile/cli/sessions/{id}/media", s.mobileSessionMedia)
+	mux.HandleFunc("POST /api/mobile/cli/sessions/{id}/detail", s.mobileSessionDetail)
+	mux.HandleFunc("POST /api/mobile/cli/sessions/{id}/attachments", s.mobileSessionAttachment)
+	mux.HandleFunc("POST /api/mobile/cli/sessions/{id}/options", s.mobileSessionOptions)
 	mux.HandleFunc("POST /api/mobile/cli/sessions/{id}/messages", s.mobileMessage)
 	mux.HandleFunc("POST /api/mobile/cli/sessions/{id}/stop", s.mobileStop)
 	mux.HandleFunc("POST /api/mobile/cli/sessions/{id}/approval", s.mobileApprovalResponse)
@@ -109,10 +112,11 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 	}
 	if (record.Resume || record.Connection != "") && needsTerminal {
 		var state struct {
-			Running      bool   `json:"running"`
-			Paused       bool   `json:"paused"`
-			ChannelReady bool   `json:"channel_ready"`
-			Error        string `json:"error"`
+			Running       bool   `json:"running"`
+			Paused        bool   `json:"paused"`
+			ChannelReady  bool   `json:"channel_ready"`
+			ClaudeDesktop bool   `json:"claude_desktop"`
+			Error         string `json:"error"`
 		}
 		mode := "active"
 		if automatic {
@@ -156,6 +160,9 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 					}
 				} else {
 					view.ConnectionNotice = "其他窗口占用中，退出原会话后可接续"
+					if state.ClaudeDesktop {
+						view.ConnectionNotice = "Claude Desktop 正在运行这段会话，这一轮结束后会自动接续。"
+					}
 				}
 				view.ConnectionWaiting = true
 				jsonReply(w, view)
@@ -308,7 +315,7 @@ func (s *Server) mobileProjects(w http.ResponseWriter, r *http.Request) {
 	ready := s.ready && !s.closing
 	shared := sharedCLILauncher(claudeTerminalCommand(s.preferences))
 	s.mu.Unlock()
-	jsonReply(w, map[string]any{"projects": projects, "ready": ready, "host": mobileHostName(), "shared_sessions": shared})
+	jsonReply(w, map[string]any{"projects": projects, "ready": ready, "host": mobileHostName(), "shared_sessions": shared, "features": mobileFeatures})
 }
 func (s *Server) mobileSessions(w http.ResponseWriter, r *http.Request) {
 	paths, err := s.projectPaths()
@@ -451,6 +458,10 @@ func (s *Server) authorizedMobileSessionRecord(w http.ResponseWriter, r *http.Re
 	return view, record.Terminal, true
 }
 func (s *Server) mobileSessionView(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("live") != "" {
+		s.mobileSessionLive(w, r)
+		return
+	}
 	view, ok := s.authorizedMobileSession(w, r)
 	if !ok {
 		return
@@ -481,6 +492,8 @@ func (s *Server) mobileMessage(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		ID   string `json:"request_id"`
 		Text string `json:"text"`
+		// Note asks to hand the message to a working Claude at its next step.
+		Note bool `json:"note"`
 	}
 	if !readJSON(w, r, &input, 72<<10) {
 		return
@@ -490,7 +503,7 @@ func (s *Server) mobileMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.isTerminalConversation(view.ID) {
-		result, err := s.terminalConversationAction(r.Context(), view.ID, map[string]any{"action": "send", "request_id": input.ID, "text": input.Text})
+		result, err := s.terminalConversationAction(r.Context(), view.ID, map[string]any{"action": "send", "request_id": input.ID, "text": input.Text, "note": input.Note})
 		if err != nil {
 			http.Error(w, err.Error(), 409)
 			return
@@ -520,15 +533,28 @@ func (s *Server) mobileStop(w http.ResponseWriter, r *http.Request) {
 	}
 	var input struct {
 		ID string `json:"request_id"`
+		// Task stops whatever runs now: a notification does not know its turn.
+		Task bool `json:"task"`
 	}
 	if !readJSON(w, r, &input) {
 		return
+	}
+	terminal := s.isTerminalConversation(view.ID)
+	if input.Task && terminal {
+		current, err := s.terminalConversationView(r.Context(), view.ID)
+		if err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+		if view = current; len(view.Turns) > 0 {
+			input.ID = view.Turns[len(view.Turns)-1].ID
+		}
 	}
 	if !mobileID(input.ID) {
 		http.Error(w, "执行编号无效", 400)
 		return
 	}
-	if s.isTerminalConversation(view.ID) {
+	if terminal {
 		result, err := s.stopTerminalConversation(r.Context(), view, input.ID)
 		if err != nil {
 			http.Error(w, err.Error(), 409)

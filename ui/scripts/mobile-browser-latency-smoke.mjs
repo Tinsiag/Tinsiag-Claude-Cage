@@ -68,7 +68,8 @@ async function measure(directory, baseline) {
   try {
     const page = await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:1,isMobile:true,hasTouch:true,userAgent:"CageMobile/1"});
     await page.goto("http://127.0.0.1:"+host.address().port);
-    await page.getByRole("button",{name:"浏览器",exact:true}).click();
+    if (!baseline) await page.getByRole("button",{name:"更多",exact:true}).click();
+    await page.getByRole("button",{name:baseline ? "浏览器" : /^浏览器/,exact:baseline}).click();
     const address = page.getByRole("textbox",{name:"远程网页地址"});
     await address.fill("http://scroll.example:"+site.address().port);
     await address.press("Enter");

@@ -146,10 +146,6 @@
 }
 .claude-record summary small,
 .claude-record dt,
-.tool-history li small {
-  color: var(--muted);
-  font-size: 12px;
-}
 .task-record summary small,
 .task-record strong {
   display: block;
@@ -162,11 +158,6 @@
 }
 .claude-record dl,
 .claude-record pre,
-.tool-history ul {
-  margin: 0;
-  padding: 9px 12px;
-  border-top: 1px solid var(--line);
-}
 .claude-record dd {
   margin: 2px 0 8px;
   font:
@@ -178,24 +169,6 @@
   white-space: pre-wrap;
   max-height: 40vh;
   overflow: auto;
-}
-.tool-history {
-  margin-bottom: 10px;
-}
-.tool-history ul {
-  list-style: none;
-}
-.tool-history li {
-  display: grid;
-  grid-template-columns: 1fr auto;
-}
-.tool-history li + li {
-  margin-top: 7px;
-}
-.tool-history li p {
-  grid-column: 1/-1;
-  font-size: 13px;
-  color: var(--muted);
 }
 .project-media {
   display: block;

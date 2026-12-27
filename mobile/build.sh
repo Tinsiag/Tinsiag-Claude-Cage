@@ -41,11 +41,15 @@ if [[ "$platform" == android ]]; then bash android/fetch-webkit.sh "$mobile_dir/
 bash scripts/licenses.sh
 (
   cd bindings
-  go build -o ../.build/bin/gomobile golang.org/x/mobile/cmd/gomobile
-  go build -o ../.build/bin/gobind golang.org/x/mobile/cmd/gobind
+  go build -o "../.build/bin/gomobile$(go env GOEXE)" golang.org/x/mobile/cmd/gomobile
+  go build -o "../.build/bin/gobind$(go env GOEXE)" golang.org/x/mobile/cmd/gobind
 )
 export PATH="$mobile_dir/.build/bin:$PATH"
-if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
+# A Windows path has a colon of its own, which would split PATH.
+if [[ -n "${JAVA_HOME:-}" ]]; then
+  if command -v cygpath >/dev/null; then JAVA_HOME="$(cygpath -u "$JAVA_HOME")"; fi
+  export PATH="$JAVA_HOME/bin:$PATH"
+fi
 if [[ "$platform" == ios ]]; then
   brand=".build/ios/Assets.xcassets/CageMark.imageset"
   mkdir -p "$brand"

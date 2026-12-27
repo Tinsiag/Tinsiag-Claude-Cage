@@ -1,6 +1,7 @@
 package io.github.leexeo.cage.mobile;
 
 import android.app.Notification;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
@@ -14,7 +15,22 @@ public final class NotificationMonitorService extends Service {
     private static final String STOP = "stop-notifications";
     private static final int STATUS_ID = 6200;
     private static TaskMonitor owner;
+    private static NotificationMonitorService current;
     private TaskMonitor serving;
+
+    // Redraws the ongoing notification after a task changed.
+    static void refresh(TaskMonitor monitor) {
+        NotificationMonitorService service = current;
+        if (service == null || service.serving != monitor || !owns(monitor)) return;
+        try { service.getSystemService(NotificationManager.class).notify(STATUS_ID, service.buildNotification()); }
+        catch (SecurityException revoked) { /* The user withdrew the permission. */ }
+    }
+
+    private Notification buildNotification() {
+        LiveTasks.Task task = serving.tasks().shown(System.currentTimeMillis());
+        if (task == null) return buildStatusNotification();
+        return LiveNotification.build(this, serving.tasks(), task, serving.alerts.openLive(task.host, task.session), STATUS_ID);
+    }
 
     static boolean owns(TaskMonitor monitor) { return owner == monitor; }
 
@@ -47,9 +63,15 @@ public final class NotificationMonitorService extends Service {
             monitor.setEnabled(false);
             return START_NOT_STICKY;
         }
+        String action = intent == null ? null : intent.getAction();
+        if (serving == monitor && (LiveNotification.APPROVE.equals(action) || LiveNotification.DENY.equals(action) || LiveNotification.END.equals(action))) {
+            monitor.act(action, intent.getStringExtra(LiveNotification.TOKEN));
+            return START_NOT_STICKY;
+        }
         serving = monitor;
+        current = this;
         try {
-            Notification status = buildStatusNotification();
+            Notification status = buildNotification();
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(STATUS_ID, status, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
             } else {
@@ -80,6 +102,7 @@ public final class NotificationMonitorService extends Service {
     }
 
     @Override public void onDestroy() {
+        if (current == this) current = null;
         if (serving != null && serving == owner) {
             owner = null;
             serving.stopped();

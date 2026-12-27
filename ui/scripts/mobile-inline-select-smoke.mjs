@@ -82,7 +82,9 @@ try {
     return route.fulfill({ json: { id: frame?.id } });
   });
   await phone.goto(origin + "/mobile.html");
-  await phone.getByRole("dialog", { name: "工作区侧栏" }).getByRole("button", { name: "浏览器", exact: true }).click();
+  const sidebar = phone.getByRole("dialog", { name: "工作区侧栏" });
+  await sidebar.getByRole("button", { name: "更多", exact: true }).click();
+  await sidebar.getByRole("button", { name: /^浏览器/ }).click();
   await phone.getByRole("img", { name: "远程浏览器画面" }).waitFor();
   await phone.getByRole("button", { name: "收藏夹", exact: true }).tap();
   await phone.getByRole("button", { name: "收藏此页", exact: true }).tap();

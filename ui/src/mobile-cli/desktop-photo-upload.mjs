@@ -16,13 +16,13 @@ export function encodeBase64(bytes) {
   return btoa(binary);
 }
 
-function isPNGHeader(bytes) {
+export function isPNGHeader(bytes) {
   return bytes.length >= 8 &&
     bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
     bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
 }
 
-async function decodeImageSource(file) {
+export async function decodeImageSource(file) {
   if (typeof createImageBitmap === "function") {
     try {
       const bitmap = await createImageBitmap(file);
@@ -52,18 +52,20 @@ async function decodeImageSource(file) {
   }
 }
 
-async function renderCanvasPNG(source, width, height) {
+export function encodeCanvas(source, width, height, type, quality) {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error(mobileText("当前浏览器无法转换图片格式。"));
   ctx.drawImage(source, 0, 0, width, height);
-  const blob = await new Promise((resolve, reject) => {
-    canvas.toBlob(result => result ? resolve(result) : reject(new Error(mobileText("图片转换失败。"))), "image/png");
-  });
-  return new Uint8Array(await blob.arrayBuffer());
+  // Not toBlob: Chromium leaves that to idle time and Android's WebView has
+  // none to give, so each picture waited for its four second limit.
+  const encoded = canvas.toDataURL(type, quality).split(";base64,")[1];
+  if (!encoded) throw new Error(mobileText("图片转换失败。"));
+  return Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
 }
+const renderCanvasPNG = (source, width, height) => encodeCanvas(source, width, height, "image/png");
 
 export async function preparePhotoPNG(file) {
   if (!file || typeof file.arrayBuffer !== "function") {
@@ -81,7 +83,7 @@ export async function preparePhotoPNG(file) {
     for (let attempt = 0; attempt < 4; attempt++) {
       const width = Math.max(1, Math.round(decoded.width * scale));
       const height = Math.max(1, Math.round(decoded.height * scale));
-      const png = await renderCanvasPNG(decoded.source, width, height);
+      const png = renderCanvasPNG(decoded.source, width, height);
       if (png.length <= MAX_PNG_BYTES) return png;
       scale *= 0.72;
     }
@@ -93,6 +95,7 @@ export async function preparePhotoPNG(file) {
 
 export async function uploadDesktopPhoto({
   sessionId,
+  endpoint = "/" + sessionId + "/upload",
   bytes,
   request = desktopRequest,
   signal,
@@ -104,7 +107,6 @@ export async function uploadDesktopPhoto({
   if (bytes.length > MAX_PNG_BYTES) {
     throw new Error(mobileText("单张图片不能超过 20 MB。"));
   }
-  const endpoint = "/" + sessionId + "/upload";
   const started = await request(endpoint, {
     body: { op: "start", size: bytes.length },
     signal,
@@ -132,12 +134,13 @@ export async function uploadDesktopPhoto({
       onProgress?.(Math.min(1, received / bytes.length));
     }
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    await request(endpoint, {
+    const reply = await request(endpoint, {
       body: { op: "finish", upload_id: uploadId },
       signal,
     });
     finished = true;
     onProgress?.(1);
+    return reply;
   } catch (error) {
     if (!finished) {
       void request(endpoint, { body: { op: "cancel", upload_id: uploadId } }).catch(() => {});

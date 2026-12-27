@@ -184,7 +184,7 @@ test("RequestCodes initialization rejects the old 43/43 collision", () => {
       join(here, "test/io/github/leexeo/cage/mobile/RequestCodesTest.java"),
     ], { stdio: "pipe" });
     const output = execFileSync("java", ["-cp", out, "io.github.leexeo.cage.mobile.RequestCodesTest"], { encoding: "utf8" });
-    assert.match(output, /^ok\n?$/);
+    assert.match(output, /^ok\r?\n?$/);
   } finally {
     rmSync(out, { recursive: true, force: true });
   }

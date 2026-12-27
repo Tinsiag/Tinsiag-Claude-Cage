@@ -399,7 +399,7 @@ func TestMobileCLIThroughRelayAndSSH(t *testing.T) {
 		if err != nil || reply.Status != http.StatusOK {
 			t.Fatalf("notification poll failed: %v %v", reply, err)
 		}
-		events, err := cursor.Read(reply)
+		events, _, err := cursor.Read(reply)
 		if err != nil {
 			t.Fatal(err)
 		}

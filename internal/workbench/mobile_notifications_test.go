@@ -201,21 +201,21 @@ func TestMobileNotificationClientResyncAndRetry(t *testing.T) {
 		return batch, &mobilelink.Reply{Status: rec.Code, Body: rec.Body.Bytes()}
 	}
 	cursor, reply := read(mobilelink.TaskEvents{})
-	if events, err := phone.Read(reply); err != nil || len(events) != 0 {
+	if events, _, err := phone.Read(reply); err != nil || len(events) != 0 {
 		t.Fatalf("unexpected initial sync: %v %v", events, err)
 	}
 	for i := range mobileNotificationCapacity + 3 {
 		p.emit(fmt.Sprint(i), "turn_completed")
 	}
 	next, reply := read(cursor)
-	events, err := phone.Read(reply)
+	events, _, err := phone.Read(reply)
 	if err != nil || len(events) != mobileNotificationCapacity || events[0].Seq != 4 || events[len(events)-1].Seq != next.Seq {
 		t.Fatalf("missed recent events: %d %v", len(events), err)
 	}
-	if events, err = phone.Read(reply); err != nil || len(events) != 0 {
+	if events, _, err = phone.Read(reply); err != nil || len(events) != 0 {
 		t.Fatalf("replayed on retry %v %v", events, err)
 	}
-	_, _ = phone.Read(&mobilelink.Reply{Status: http.StatusLocked})
+	_, _, _ = phone.Read(&mobilelink.Reply{Status: http.StatusLocked})
 	if phone.Path() != mobilelink.NotificationPath {
 		t.Fatal("retained cursor on account lock")
 	}
@@ -240,7 +240,7 @@ func TestMobileNotificationRetainsCompletionTimeOnDelayedRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			time.Sleep(delay)
-			events, err := phone.Read(&mobilelink.Reply{Status: http.StatusOK, Body: body})
+			events, _, err := phone.Read(&mobilelink.Reply{Status: http.StatusOK, Body: body})
 			if err != nil {
 				t.Fatal(err)
 			}

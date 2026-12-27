@@ -4271,5 +4271,15 @@
   "无法保存远程主机配置": "No se pudo guardar la configuración de hosts remotos",
   "远程主机配置未能保存，现有文件保持不变": "No se guardó la configuración de hosts remotos; el archivo no ha cambiado",
   "远程主机配置已不存在": "La configuración del host remoto ya no existe",
-  "最多保存 100 台远程主机": "Se pueden guardar 100 hosts remotos como máximo"
+  "最多保存 100 台远程主机": "Se pueden guardar 100 hosts remotos como máximo",
+  "Tailscale 直连": "Conexión directa por Tailscale",
+  "手机和电脑登录同一个 Tailscale 账号时可以直接连接，不用扫码，也不经过中继。同账号的手机连上后，权限和扫码配对的手机相同。": "Si el teléfono y el ordenador usan la misma cuenta de Tailscale, se conectan directamente, sin código QR ni relé. Un teléfono de esa cuenta obtiene los mismos permisos que uno vinculado por código QR.",
+  "请先在这台电脑上安装并登录 Tailscale，之后会自动生效。": "Primero instala Tailscale en este ordenador e inicia sesión. Después se activará automáticamente.",
+  "这台电脑以标签身份加入 Tailscale，无法确认账号，不能使用直连。": "Este ordenador está en Tailscale como dispositivo etiquetado. No se puede comprobar su cuenta, así que la conexión directa no está disponible.",
+  "无法在 Tailscale 地址上等待连接。请检查端口 {0} 是否被占用。": "No se pueden esperar conexiones en la dirección de Tailscale. Comprueba si el puerto {0} está ocupado.",
+  "在手机 Cage 选「通过 Tailscale 连接」，填写这个名称。系统询问时，请允许 Cage 通过防火墙。": "En Cage del teléfono, elige la conexión por Tailscale e introduce este nombre. Si el sistema lo pregunta, permite Cage en el cortafuegos.",
+  "未允许的手机": "Teléfonos no permitidos",
+  "已移除": "Eliminado",
+  "允许": "Permitir",
+  "移除后，要在这里点「允许」，这部手机才能再次连接。": "Tras eliminarlo, este teléfono solo podrá volver a conectarse si pulsas «Permitir» aquí."
 }

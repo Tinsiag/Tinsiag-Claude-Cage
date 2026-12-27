@@ -127,3 +127,63 @@ try {
     console.log("PASS selected SSH host, name, scoped pairing and revocation");
   } finally { await remote.browser.close(); }
 }
+
+// Phones of the same Tailscale account: off until asked for, one clear address,
+// and phones the user has to let in.
+{
+  const requests = [];
+  let tailscale = { enabled: false, state: "off", name: "", addresses: [], port: 47823, waiting: [] };
+  let refuse = false;
+  const local = await createWorkbench({
+    beforeNavigate: async page => page.route("**/api/mobile-pair**", async route => {
+      const request = route.request(), path = new URL(request.url()).pathname, body = request.postDataJSON();
+      if (request.method() === "GET") return route.fulfill({ json: {
+        paired: true, status: "", tailscale,
+        devices: [{ id: "direct", tailscale: true, device: { platform: "android", model: "OnePlus 13" } }],
+      } });
+      requests.push([request.method(), path, body]);
+      if (refuse) return route.fulfill({ status: 500, contentType: "text/plain; charset=utf-8", body: "移除失败，请重试" });
+      if (path.endsWith("/allow")) tailscale = { ...tailscale, waiting: [] };
+      else tailscale = body.enabled ? { ...tailscale, enabled: true, state: "missing" } : { ...tailscale, enabled: false, state: "off" };
+      return route.fulfill({ json: { tailscale } });
+    }),
+  });
+  try {
+    const { page } = local;
+    page.setDefaultTimeout(7000);
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: "远程连接", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Tailscale 直连", exact: true });
+    const toggle = panel.getByRole("switch", { name: "Tailscale 直连", exact: true });
+    await page.getByText("Android · Tailscale", { exact: true }).waitFor();
+    assert.equal(await toggle.isChecked(), false);
+    refuse = true;
+    await toggle.click();
+    await page.getByText("移除失败，请重试", { exact: true }).waitFor();
+    assert.equal(await toggle.isChecked(), false);
+    refuse = false;
+    await toggle.click();
+    await panel.getByRole("alert").filter({ hasText: "安装并登录 Tailscale" }).waitFor();
+    assert.equal(await toggle.isChecked(), true);
+    tailscale = { ...tailscale, state: "ready", name: "my-pc.tail1234.ts.net", addresses: ["100.101.102.103"],
+      waiting: [{ id: "new", device: { platform: "android", model: "pixel-9" } }, { id: "old", removed: true, device: { platform: "ios", model: "iphone" } }] };
+    await panel.getByText("my-pc.tail1234.ts.net", { exact: true }).waitFor();
+    await panel.getByText("100.101.102.103", { exact: true }).waitFor();
+    assert.equal(await panel.getByRole("alert").count(), 0);
+    const waiting = panel.getByRole("list", { name: "未允许的手机", exact: true });
+    await waiting.getByText("已移除", { exact: true }).waitFor();
+    if (process.env.CAGE_TAILSCALE_CAPTURE) await page.locator(".remote-link-settings").screenshot({ path: process.env.CAGE_TAILSCALE_CAPTURE });
+    await waiting.getByRole("listitem").filter({ hasText: "pixel-9" }).getByRole("button", { name: "允许", exact: true }).click();
+    await waiting.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "移除", exact: true }).click();
+    await page.getByText("移除后，要在这里点「允许」，这部手机才能再次连接。", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "取消", exact: true }).click();
+    assert.deepEqual(requests, [
+      ["POST", "/api/mobile-pair/tailscale", { enabled: true }],
+      ["POST", "/api/mobile-pair/tailscale", { enabled: true }],
+      ["POST", "/api/mobile-pair/tailscale/allow", { id: "new" }],
+    ]);
+    assert.deepEqual(local.errors, []);
+    console.log("PASS Tailscale switch, missing app, address, waiting and removed phones");
+  } finally { await local.browser.close(); }
+}

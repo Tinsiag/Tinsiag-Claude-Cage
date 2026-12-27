@@ -226,6 +226,16 @@ func ServeHost(ctx context.Context, base, roomID, hostToken string, identity *re
 		}
 		return retryableError{errors.New("room expired, disconnected, or peer authentication failed")}
 	}
+	return serveConnection(ctx, conn, b)
+}
+
+const (
+	phoneSilence = 12 * time.Second
+	phoneAnswer  = 8 * time.Second
+)
+
+// serveConnection answers one authenticated phone until it disconnects.
+func serveConnection(ctx context.Context, conn *tls.Conn, b *Workbench) error {
 	stop := context.AfterFunc(ctx, func() { _ = conn.NetConn().Close() })
 	defer stop()
 	defer conn.NetConn().Close()
@@ -233,6 +243,9 @@ func ServeHost(ctx context.Context, base, roomID, hostToken string, identity *re
 	server := &http2.Server{MaxConcurrentStreams: 16}
 	server.ServeConn(conn, &http2.ServeConnOpts{Context: ctx, BaseConfig: &http.Server{
 		MaxHeaderBytes: 16 << 10, IdleTimeout: 5 * time.Minute, ErrorLog: log.New(io.Discard, "", 0),
+		// A phone that walks out of Wi-Fi says nothing. The relay keeps its room
+		// until this end leaves, and the phone cannot return before that.
+		HTTP2: &http.HTTP2Config{SendPingTimeout: phoneSilence, PingTimeout: phoneAnswer},
 	}, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != "cage-mobile.invalid" {
 			http.Error(w, "invalid mobile authority", http.StatusForbidden)
@@ -259,6 +272,10 @@ func ConnectClient(ctx context.Context, base, roomID, clientToken string, identi
 	if err != nil {
 		return nil, errors.New("paired host authentication failed")
 	}
+	return newClient(conn)
+}
+
+func newClient(conn *tls.Conn) (*Client, error) {
 	transport := &http2.Transport{MaxHeaderListSize: 16 << 10, ReadIdleTimeout: 20 * time.Second, PingTimeout: 15 * time.Second}
 	session, err := transport.NewClientConn(conn)
 	if err != nil {
@@ -271,6 +288,9 @@ func ConnectClient(ctx context.Context, base, roomID, clientToken string, identi
 func (c *Client) Do(ctx context.Context, method, path string, body []byte) (*Reply, error) {
 	return request(ctx, c.session, linkOrigin, method, path, body, false)
 }
+
+// Alive asks the other end for a sign of life.
+func (c *Client) Alive(ctx context.Context) error { return c.session.Ping(ctx) }
 
 // Disconnected reports a retired transport, including a peer that sent GOAWAY.
 func (c *Client) Disconnected() bool {

@@ -22,13 +22,13 @@ func TestResumeNotificationsFromLastDeliveredBatch(t *testing.T) {
 		return &mobilelink.Reply{Status: http.StatusOK, Body: []byte(body)}
 	}
 	const epoch = "11111111-1111-4111-8111-111111111111"
-	_, err := n.cursor.Read(reply(`{"epoch":"` + epoch + `","seq":0,"events":[]}`))
+	_, _, err := n.cursor.Read(reply(`{"epoch":"` + epoch + `","seq":0,"events":[]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	const first = "22222222-2222-4222-8222-222222222222"
 	const second = "33333333-3333-4333-8333-333333333333"
-	events, err := n.cursor.Read(reply(`{"epoch":"` + epoch + `","seq":3,"events":[
+	events, _, err := n.cursor.Read(reply(`{"epoch":"` + epoch + `","seq":3,"events":[
 		{"session_id":"` + first + `","seq":1,"kind":"approval_requested"},
 		{"session_id":"` + second + `","seq":2,"kind":"approval_requested"},
 		{"session_id":"` + first + `","seq":3,"kind":"turn_completed","status":"completed"}]}`))
@@ -43,7 +43,7 @@ func TestResumeNotificationsFromLastDeliveredBatch(t *testing.T) {
 		t.Fatalf("repeated or obsolete notifications: %v", log)
 	}
 	// The service stopped after the next read but before Android accepted it.
-	_, _ = n.cursor.Read(reply(`{"epoch":"` + epoch + `","seq":4,"events":[]}`))
+	_, _, _ = n.cursor.Read(reply(`{"epoch":"` + epoch + `","seq":4,"events":[]}`))
 	resumed := client.Notifications(batch)
 	defer resumed.Close()
 	if got := resumed.cursor.Path(); got != mobilelink.NotificationPath+"?after=3&epoch="+epoch {
@@ -53,5 +53,42 @@ func TestResumeNotificationsFromLastDeliveredBatch(t *testing.T) {
 	defer replaced.Close()
 	if got := replaced.cursor.Path(); got != mobilelink.NotificationPath {
 		t.Fatalf("reused progress from another connection: %s", got)
+	}
+}
+
+func TestTasksAreAskedForOnlyWhereOffered(t *testing.T) {
+	const epoch = "11111111-1111-4111-8111-111111111111"
+	read := func(n *Notifications, body string) *NotificationBatch {
+		t.Helper()
+		batch, err := n.read(&mobilelink.Reply{Status: http.StatusOK, Body: []byte(body)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return batch
+	}
+	const base = mobilelink.NotificationPath + "?after=0&epoch=" + epoch
+	older := (&Client{}).Notifications(nil)
+	older.FollowTasks()
+	if read(older, `{"epoch":"`+epoch+`","seq":0,"events":[]}`); older.cursor.Path() != base {
+		t.Fatal("an older computer would refuse", older.cursor.Path())
+	}
+	n := (&Client{}).Notifications(nil)
+	read(n, `{"epoch":"`+epoch+`","seq":0,"events":[],"task_seq":4}`)
+	if n.cursor.Path() != base {
+		t.Fatal("asked without being told to", n.cursor.Path())
+	}
+	n.FollowTasks()
+	if got := n.cursor.Path(); got != base+"&tasks=0" {
+		t.Fatal(got)
+	}
+	batch := read(n, `{"epoch":"`+epoch+`","seq":0,"events":[],"task_seq":4,"tasks":[{"session_id":"x","status":"running"},{"session_id":"`+epoch+`","status":"running","title":"t"}]}`)
+	if got := batch.Tasks(); got != `[{"session_id":"`+epoch+`","status":"running","title":"t"}]` || n.cursor.Path() != base+"&tasks=4" {
+		t.Fatal(got, n.cursor.Path())
+	}
+	if got := read(n, `{"epoch":"`+epoch+`","seq":0,"events":[],"task_seq":4}`).Tasks(); got != "" {
+		t.Fatal("unchanged tasks were repeated", got)
+	}
+	if got := read(n, `{"epoch":"`+epoch+`","seq":0,"events":[],"task_seq":5,"tasks":[]}`).Tasks(); got != "[]" {
+		t.Fatal("the end of all tasks was lost", got)
 	}
 }

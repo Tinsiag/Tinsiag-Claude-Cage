@@ -22,6 +22,7 @@ type mobileNotificationHub struct {
 	seq     uint64
 	events  []mobilelink.TaskEvent
 	changed chan struct{}
+	tasks   mobileTasks
 }
 
 // Desktop events have already passed notificationHub's duplicate check.
@@ -42,6 +43,10 @@ func (h *mobileNotificationHub) publish(ev mobilelink.TaskEvent) {
 		h.events = h.events[1:]
 	}
 	h.events = append(h.events, ev)
+	h.signalLocked()
+}
+
+func (h *mobileNotificationHub) signalLocked() {
 	if h.changed != nil {
 		close(h.changed)
 		h.changed = nil
@@ -50,7 +55,9 @@ func (h *mobileNotificationHub) publish(ev mobilelink.TaskEvent) {
 
 // Read and subscribe under one lock so an event cannot get lost between them.
 // A new installation, restart or unlock establishes a cursor without replay.
-func (h *mobileNotificationHub) read(account context.Context, epoch string, after uint64) (mobilelink.TaskEvents, <-chan struct{}) {
+// A phone that follows what is running names the last state it holds; nil
+// leaves the state out, for phones that do not know it.
+func (h *mobileNotificationHub) read(account context.Context, epoch string, after uint64, tasks *uint64) (mobilelink.TaskEvents, <-chan struct{}) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if account.Err() != nil {
@@ -59,11 +66,17 @@ func (h *mobileNotificationHub) read(account context.Context, epoch string, afte
 	if h.account != account {
 		h.account, h.epoch, h.seq, h.events, h.changed = account, uuid.NewString(), 0, nil, nil
 	}
-	reply := mobilelink.TaskEvents{Epoch: h.epoch, Seq: h.seq, Events: []mobilelink.TaskEvent{}}
+	reply := mobilelink.TaskEvents{Epoch: h.epoch, Seq: h.seq, Events: []mobilelink.TaskEvent{}, TaskSeq: h.tasks.seq + 1}
+	if tasks != nil {
+		h.tasks.asked = time.Now()
+	}
+	if tasks != nil && (epoch != h.epoch || *tasks != reply.TaskSeq) {
+		reply.Tasks = h.tasks.list()
+	}
 	if epoch != h.epoch || after > h.seq {
 		return reply, nil
 	}
-	if after == h.seq {
+	if after == h.seq && reply.Tasks == nil {
 		if h.changed == nil {
 			h.changed = make(chan struct{})
 		}
@@ -119,24 +132,44 @@ func (s *Server) mobileNotificationPoll(w http.ResponseWriter, r *http.Request) 
 	} else {
 		epoch = ""
 	}
-	reply, changed := s.mobileNotifications.read(account, epoch, after)
-	if changed != nil {
+	var tasks *uint64
+	if raw := q.Get("tasks"); raw != "" {
+		n, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil {
+			http.Error(w, "通知游标无效", http.StatusBadRequest)
+			return
+		}
+		tasks = &n
+	}
+	deadline := time.NewTimer(25 * time.Second)
+	defer deadline.Stop()
+	reply, changed := s.mobileNotifications.read(account, epoch, after, tasks)
+	// The state of tasks also wakes phones that did not ask for it.
+	for waiting := true; changed != nil && waiting; {
 		select {
 		case <-changed:
-			reply, _ = s.mobileNotifications.read(account, epoch, after)
+			reply, changed = s.mobileNotifications.read(account, epoch, after, tasks)
 		case <-account.Done():
+			waiting = false
 		case <-room.Done():
+			waiting = false
 		case <-ctx.Done():
 			return
 		case <-s.lifetimeContext().Done():
 			return
-		case <-time.After(25 * time.Second):
+		case <-deadline.C:
+			waiting = false
 		}
 	}
 	// Keep advancing the cursor even if every event has since lost access.
 	reply.Events = slices.DeleteFunc(reply.Events, func(ev mobilelink.TaskEvent) bool {
 		return !s.visibleMobileNotification(ev)
 	})
+	if reply.Tasks != nil {
+		reply.Tasks = slices.DeleteFunc(reply.Tasks, func(task mobilelink.TaskState) bool {
+			return !s.visibleMobileNotification(mobilelink.TaskEvent{SessionID: task.SessionID, Workspace: task.Workspace})
+		})
+	}
 	if account.Err() != nil {
 		http.Error(w, errMobileLocked.Error(), http.StatusLocked)
 		return

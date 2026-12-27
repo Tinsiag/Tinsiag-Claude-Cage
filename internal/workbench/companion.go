@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
+	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 )
 
 // The desktop companion (the Windows desktop pet) follows Claude's work
@@ -383,6 +384,17 @@ func (s *Server) dispatchCompanionActivity(raw guestChannelEvent) {
 		if title == "" {
 			title = "Claude Desktop"
 		}
+		m := &s.mobileCLI
+		m.mu.Lock()
+		sessionID := m.byCLI[raw.CLIID]
+		session := m.catalog[sessionID]
+		m.mu.Unlock()
+		// The guest reads every transcript, also those of Cage's terminals.
+		if session.Origin == "desktop" {
+			s.observeMobileTask(raw.Connection, sessionID, session.Workspace, raw.Activity, true)
+		} else {
+			s.mobileNotifications.setTask(raw.Connection, func(*mobilelink.TaskState) bool { return false })
+		}
 		s.companion.publish(companionEvent{Kind: "activity", TerminalID: raw.Connection, CLISessionID: raw.CLIID,
 			Connection: raw.Connection, TerminalTitle: title, WorkspaceName: meta.Workspace, Activity: raw.Activity})
 		return
@@ -407,6 +419,7 @@ func (s *Server) dispatchCompanionActivity(raw guestChannelEvent) {
 			workspaceName = base
 		}
 	}
+	s.observeMobileTask(raw.Connection, sharedID, workspace, raw.Activity, false)
 	s.companion.publish(companionEvent{Kind: "activity", TerminalID: terminalID, SessionID: sharedID, CLISessionID: raw.CLIID,
 		Connection: raw.Connection, TerminalTitle: title, WorkspaceName: workspaceName, Activity: raw.Activity})
 }

@@ -273,30 +273,3 @@ export const MessageBody = memo(function MessageBody({ text }) {
     </div>
   );
 });
-
-export function ToolActivity({ tools }) {
-  if (!tools?.length) return null;
-  const failures = tools.filter((t) => t.status === "failed").length;
-  return (
-    <details className="claude-record tool-history">
-      <summary>
-        <Terminal size={16} />
-        <span>
-          {mobileText("{0} 次工具调用", tools.length)}{failures > 0 && <small className="bad">{mobileText(" · {0} 次失败", failures)}</small>}
-        </span>
-        <ChevronRight size={15} />
-      </summary>
-      <ul>
-        {tools.map((tool) => (
-          <li key={tool.id}>
-            <strong>{tool.name}</strong>
-            <small className={tool.status === "failed" ? "bad" : ""}>
-              {statuses[tool.status] || mobileText("已调用")}
-            </small>
-            {tool.detail && <p>{tool.detail}</p>}
-          </li>
-        ))}
-      </ul>
-    </details>
-  );
-}

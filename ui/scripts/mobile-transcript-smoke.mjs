@@ -30,7 +30,9 @@ try {
   assert.equal(await page.getByRole("checkbox", { checked: true }).count(), 1);
   const transcript = page.getByRole("region", { name: "会话消息" });
   assert(await transcript.evaluate((el) => el.scrollWidth <= el.clientWidth));
-  const call = page.locator("summary").filter({ hasText: "2 次工具调用" });
+  const call = page.getByRole("button", {
+    name: /运行 1 条命令 · 读取 1 个文件.*1 次失败/,
+  });
   await call.click();
   await page.getByText("检查帧率", { exact: true }).waitFor();
   await call.click();

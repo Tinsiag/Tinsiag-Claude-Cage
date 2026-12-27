@@ -50,6 +50,16 @@ import androidx.webkit.ScriptHandler;
 
 public final class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final android.net.ConnectivityManager.NetworkCallback networkWatch = new android.net.ConnectivityManager.NetworkCallback() {
+        private android.net.Network current;
+        @Override public void onAvailable(android.net.Network next) {
+            boolean changed = current != null && !current.equals(next);
+            current = next;
+            if (!changed) return;
+            // A silent connection takes seconds to give up, so not on a shared thread.
+            runOnUiThread(() -> { for (ConnectedDevice connected : connections.values()) new Thread(connected.client::networkChanged).start(); });
+        }
+    };
     private SharedPreferences trust;
     private HostCredentials credentials;
     private AppUpdate updates;
@@ -81,7 +91,7 @@ public final class MainActivity extends Activity {
             this.client=client; this.launch=launch; this.name=name;
         }
     }
-    private enum Page { HOME, SETTINGS, NOTIFICATIONS, HOST, RELAY, PAIR, CODE }
+    private enum Page { HOME, SETTINGS, NOTIFICATIONS, HOST, RELAY, PAIR, CODE, TAILSCALE }
     private Page page = Page.HOME;
     private FrameLayout root;
     private LinearLayout form;
@@ -100,13 +110,40 @@ public final class MainActivity extends Activity {
     private MobileTheme palette;
     private SharedPreferences appearance;
     private ValueCallback<Uri[]> webFileChooser;
+    private Uri webPhoto;
     private static final int PERMISSION_NOTIFICATIONS = 51;
+    private static final int PERMISSION_CAMERA = 52;
     private TaskNotifications alerts;
     private TaskMonitor monitor;
     private TaskNotifications.Target pendingNotification;
     private boolean resuming;
     private Switch notifMasterSwitch;
     private Runnable refreshNotificationSubRows;
+
+    // The camera app writes into a folder that only holds the latest photo.
+    private boolean takeWebPhoto() {
+        // An app that declares the camera must hold it to ask the camera app.
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] { android.Manifest.permission.CAMERA }, PERMISSION_CAMERA);
+            return true;
+        }
+        try {
+            java.io.File folder = new java.io.File(getCacheDir(), "photos");
+            folder.mkdirs();
+            java.io.File[] old = folder.listFiles();
+            if (old != null) for (java.io.File file : old) file.delete();
+            webPhoto = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".updates",
+                new java.io.File(folder, java.util.UUID.randomUUID() + ".jpg"));
+            startActivityForResult(new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+                .putExtra(android.provider.MediaStore.EXTRA_OUTPUT, webPhoto)
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION), RequestCodes.TAKE_WEB_PHOTO);
+            return true;
+        } catch (RuntimeException unavailable) {
+            clearWebFileChooser();
+            Toast.makeText(this, R.string.camera_unavailable, Toast.LENGTH_LONG).show();
+            return true;
+        }
+    }
 
     private void clearWebFileChooser() {
         if (webFileChooser != null) {
@@ -176,14 +213,11 @@ public final class MainActivity extends Activity {
         alerts = new TaskNotifications(this);
         monitor = new TaskMonitor(alerts, worker);
         updates = new AppUpdate(this, state);
+        getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(networkWatch);
         showSetup();
         if (state != null) {
             String restoredPage = state.getString("page", Page.HOME.name());
-            Page restored = "ENVIRONMENT".equals(restoredPage) ? Page.HOME : Page.valueOf(restoredPage);
-            if (restored == Page.PAIR || restored == Page.CODE) showPair(restored == Page.CODE);
-            if (restored == Page.SETTINGS) showSettings(false);
-            if (restored == Page.NOTIFICATIONS) showNotificationSettings();
-            if (restored == Page.HOST || restored == Page.RELAY) showAdvanced(restored);
+            showPage("ENVIRONMENT".equals(restoredPage) ? Page.HOME : Page.valueOf(restoredPage));
         }
         pendingNotification = alerts.consume(getIntent());
         worker.execute(() -> {
@@ -203,6 +237,28 @@ public final class MainActivity extends Activity {
                 });
             }
         });
+    }
+    private void showPage(Page next) {
+        if (next == Page.PAIR || next == Page.CODE || next == Page.TAILSCALE) showPair(next);
+        if (next == Page.SETTINGS) showSettings(false);
+        if (next == Page.NOTIFICATIONS) showNotificationSettings();
+        if (next == Page.HOST || next == Page.RELAY) showAdvanced(next);
+    }
+    // Many phones turn dark at sunset. Starting the activity again for that
+    // would close the open conversation and its connection.
+    @Override public void onConfigurationChanged(android.content.res.Configuration next) {
+        boolean dark = palette.dark;
+        palette = MobileTheme.apply(this, themeMode());
+        super.onConfigurationChanged(next);
+        if (palette.dark == dark) return;
+        if (viewingWorkspace && browser != null) {
+            if (browser.getParent() instanceof View) ((View)browser.getParent()).setBackgroundColor(palette.paper);
+            return;
+        }
+        if (busy) return; // The page is drawn again when the connection attempt ends.
+        Page shown = page;
+        if (shown == Page.HOME || shown == Page.PAIR || shown == Page.CODE || shown == Page.TAILSCALE) showSetup();
+        showPage(shown);
     }
     @Override protected void onSaveInstanceState(Bundle saved) {
         super.onSaveInstanceState(saved);
@@ -425,10 +481,11 @@ public final class MainActivity extends Activity {
         if (busy) return;
         showSetup();
     }
-    private void showPair(boolean code) {
-        boolean opening = overlay == null;
+    private void showPair(boolean code) { showPair(code ? Page.CODE : Page.PAIR); }
+    private void showPair(Page next) {
+        boolean opening = overlay == null, options = next == Page.PAIR;
         if (overlay != null) root.removeView(overlay);
-        page = code ? Page.CODE : Page.PAIR;
+        page = next;
         home.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         home.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         FrameLayout layer = new FrameLayout(this);
@@ -457,14 +514,26 @@ public final class MainActivity extends Activity {
         scroll.addView(form);
         FrameLayout heading = new FrameLayout(this);
         form.addView(heading, -1, dp(48));
-        TextView title = text(code ? getString(R.string.pair_code) : getString(R.string.connect_computer), 24, palette.ink);
+        TextView title = text(getString(next == Page.CODE ? R.string.pair_code : options ? R.string.connect_computer : R.string.tailscale_title), 24, palette.ink);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         heading.addView(title, new FrameLayout.LayoutParams(-2, -2, Gravity.LEFT | Gravity.CENTER_VERTICAL));
-        if (!code) {
+        if (options) {
             form.addView(image("pair_devices"), -1, dp(112));
             label(getString(R.string.pair_on_computer), 14);
             button(form, getString(R.string.scan_to_connect), true, v -> startActivityForResult(new Intent(this, ScanActivity.class), RequestCodes.SCAN));
             button(form, getString(R.string.use_pair_code), false, v -> showPair(true));
+            button(form, getString(R.string.use_tailscale), false, v -> showPair(Page.TAILSCALE));
+        } else if (next == Page.TAILSCALE) {
+            label(getString(R.string.tailscale_hint), 15);
+            EditText computer = field(getString(R.string.tailscale_computer), "");
+            computer.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+            button(form, getString(R.string.connect_computer), true, v -> {
+                if (computer.getText().toString().trim().isEmpty()) { status.setText(getString(R.string.tailscale_address)); return; }
+                android.view.inputmethod.InputMethodManager ime = (android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+                ime.hideSoftInputFromWindow(computer.getWindowToken(), 0);
+                connectTailscale(computer.getText().toString());
+            });
+            button(form, getString(R.string.back_to_pair_options), false, v -> showPair(false));
         } else {
             label(getString(R.string.paste_code_hint), 15);
             EditText manualCode = field(getString(R.string.one_time_pair_code), "");
@@ -478,7 +547,7 @@ public final class MainActivity extends Activity {
             });
             button(form, getString(R.string.back_to_pair_options), false, v -> showPair(false));
         }
-        if (!code && !connections.isEmpty()) {
+        if (options && !connections.isEmpty()) {
             label(getString(R.string.connected_devices), 15);
             label(getString(R.string.disconnect_hint), 14);
             for (ConnectedDevice connected : connections.values()) {
@@ -486,16 +555,17 @@ public final class MainActivity extends Activity {
                 entry.setOnLongClickListener(v -> {confirmDisconnect(connected); return true;});
             }
         }
-        if (!code) {
+        if (options) {
             List<HostCredentials.NamedHost> hosts = credentials.namedHosts();
             boolean showLast = credentials.saved();
             for (HostCredentials.NamedHost host : hosts) {
                 if (credentials.matches(host.relay, host.pin)) showLast = false;
                 if (connections.containsKey(host.relay + "\n" + host.pin)) continue;
-                boolean duplicate = hosts.stream().anyMatch(h -> h != host && h.name.equals(host.name));
+                boolean duplicate = hosts.stream().anyMatch(h -> h != host && h.name.equals(host.name) && Tailscale.is(h.relay) == Tailscale.is(host.relay));
                 String name = host.name.isEmpty() ? host.pin.substring(7, 15)
                     : duplicate ? host.name + " · " + host.pin.substring(7, 15) : host.name;
-                Button row = button(form, getString(R.string.reconnect) + " · " + name, false,
+                String kind = Tailscale.is(host.relay) ? " · Tailscale" : "";
+                Button row = button(form, getString(R.string.reconnect) + " · " + name + kind, false,
                     v -> connectTo(host.relay, host.pin, name, false, null, null));
                 row.setOnLongClickListener(v -> { confirmForget(host.relay, host.pin, name); return true; });
             }
@@ -640,6 +710,13 @@ public final class MainActivity extends Activity {
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
 
+    private void openLiveSystemSettings() {
+        try {
+            startActivity(new Intent("android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS")
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        } catch (RuntimeException unavailable) { openNotificationSystemSettings(); }
+    }
+
     private void openNotificationSystemSettings() {
         try {
             Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -666,10 +743,20 @@ public final class MainActivity extends Activity {
         View approvalRow = (View) approval.getParent();
         approval.setOnCheckedChangeListener((view, checked) -> selectNotification(TaskNotifications.APPROVAL, checked));
 
+        Switch live = switchRow(getString(R.string.notif_live_toggle), alerts.live());
+        View liveRow = (View) live.getParent();
+        live.setOnCheckedChangeListener((view, checked) -> {
+            monitor.setLive(checked);
+            notificationStatus();
+        });
+
         refreshNotificationSubRows = () -> {
             boolean enabled = notifMasterSwitch != null && notifMasterSwitch.isChecked();
             completion.setEnabled(enabled);
             approval.setEnabled(enabled);
+            live.setEnabled(enabled);
+            liveRow.setEnabled(enabled);
+            liveRow.setAlpha(enabled ? 1f : 0.48f);
             completionRow.setEnabled(enabled);
             approvalRow.setEnabled(enabled);
             completionRow.setAlpha(enabled ? 1f : 0.48f);
@@ -678,6 +765,10 @@ public final class MainActivity extends Activity {
         refreshNotificationSubRows.run();
 
         label(getString(R.string.notif_description), 14);
+        if (Build.VERSION.SDK_INT >= 36 && !LiveNotification.promotable(this)) {
+            label(getString(R.string.notif_live_denied), 14);
+            button(form, getString(R.string.notif_live_settings), false, v -> openLiveSystemSettings());
+        }
         button(form, getString(R.string.notif_open_system_settings), false, v -> openNotificationSystemSettings());
         statusView();
 
@@ -702,7 +793,7 @@ public final class MainActivity extends Activity {
 
     private void notificationStatus() {
         if (page != Page.NOTIFICATIONS || status == null) return;
-        if (alerts.enabled() && !alerts.selected(TaskNotifications.COMPLETION) && !alerts.selected(TaskNotifications.APPROVAL))
+        if (alerts.enabled() && !alerts.live() && !alerts.selected(TaskNotifications.COMPLETION) && !alerts.selected(TaskNotifications.APPROVAL))
             status.setText(R.string.notif_choose_type);
         else if (alerts.enabled() && !alerts.canMonitor()) status.setText(R.string.notif_permission_denied);
         else if (alerts.enabled() && monitor.hasUnsupportedHost()) status.setText(R.string.notif_host_unavailable);
@@ -711,6 +802,15 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == PERMISSION_CAMERA) {
+            if (webFileChooser == null) return;
+            if (grantResults.length > 0 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) takeWebPhoto();
+            else {
+                clearWebFileChooser();
+                Toast.makeText(this, R.string.camera_unavailable, Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         if (requestCode != PERMISSION_NOTIFICATIONS || notifMasterSwitch == null) return;
         if (grantResults.length > 0 && hasNotificationPermission()) notifMasterSwitch.setChecked(true);
         else status.setText(R.string.notif_permission_denied);
@@ -855,6 +955,12 @@ public final class MainActivity extends Activity {
             else if(data!=null && data.hasExtra("error"))status.setText(data.getStringExtra("error"));
             return;
         }
+        if (code == RequestCodes.TAKE_WEB_PHOTO) {
+            ValueCallback<Uri[]> callback = webFileChooser;
+            webFileChooser = null;
+            if (callback != null) callback.onReceiveValue(result == RESULT_OK && webPhoto != null ? new Uri[]{ webPhoto } : null);
+            return;
+        }
         if (code == RequestCodes.PICK_WEB_MEDIA) {
             ValueCallback<Uri[]> callback = webFileChooser;
             webFileChooser = null;
@@ -921,6 +1027,7 @@ public final class MainActivity extends Activity {
         }
         connectTo(relay, pin, restoring == null ? null : restoring.name, archivedEntry, restoring, notification);
     }
+    // A null pin is a computer reached through Tailscale for the first time.
     private void connectTo(String relay, String pin, String savedName, boolean archivedEntry, ConnectedDevice restoring, TaskNotifications.Target notification) {
         if (busy) return;
         openArchivedAfterConnect = archivedEntry;
@@ -937,7 +1044,7 @@ public final class MainActivity extends Activity {
         }
         if (device == null) { status.setText(getString(R.string.device_key_loading)); return; }
         Invitation item = (notification == null && restoring == null && page == Page.HOST) ? invitation : null;
-        if (item == null && !credentials.saved(relay, pin)) {
+        if (item == null && pin != null && !credentials.saved(relay, pin)) {
             status.setText(restoring == null ? R.string.invitation_required : R.string.some_connections_expired);
             return;
         }
@@ -950,14 +1057,18 @@ public final class MainActivity extends Activity {
             Client opened = null;
             try {
                 String directory = extractUI();
-                opened = item == null
-                    ? Cagemobile.openSaved(relay, credentials.lookup(relay, pin), pin, device)
+                String secret = item == null && pin != null ? credentials.lookup(relay, pin) : null;
+                opened = Tailscale.is(relay)
+                    ? Cagemobile.openTailscale(Tailscale.address(relay), Tailscale.own(this), pin == null ? "" : pin, device)
+                    : item == null
+                    ? Cagemobile.openSaved(relay, secret, pin, device)
                     : Cagemobile.open(relay, item.room, item.token, pin, device);
                 if (item == null) opened.reportDevice("android", deviceModel());
                 String launch = opened.startUI(directory);
                 Uri url = Uri.parse(launch);
                 if (!"http".equals(url.getScheme()) || !"127.0.0.1".equals(url.getHost()) || url.getPort()<1 || url.getUserInfo()!=null) throw new IOException();
                 Client connected = opened;
+                String verified = pin == null ? opened.hostPin() : pin;
                 runOnUiThread(() -> {
                     if (attempt != generation || isDestroyed()) { close(connected); return; }
                     setConnecting(false);
@@ -966,12 +1077,13 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     if (didBackground) worker.execute(connected::suspend);
-                    ConnectedDevice next = new ConnectedDevice(relay, pin, connected, url,
+                    ConnectedDevice next = new ConnectedDevice(relay, verified, connected, url,
                         savedName != null ? savedName : getString(R.string.computer_numbered, connections.size() + 1));
                     if (notification != null) next.pendingSession = notification.session;
                     connections.put(next.hostKey, next);
                     createBrowser(next);
                     enterDevice(next);
+                    if (pin == null) offerToRemember(next);
                 });
             } catch (Exception e) {
                 close(opened);
@@ -983,7 +1095,7 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     if (page == Page.HOST) connect.setText(credentials.saved() ? getString(R.string.reconnect) : getString(R.string.connect_workspace));
-                    status.setText(item == null ? getString(R.string.reconnect_failed) : getString(R.string.invitation_connect_failed));
+                    status.setText(Tailscale.is(relay) ? getString(Tailscale.message(e)) : item == null ? getString(R.string.reconnect_failed) : getString(R.string.invitation_connect_failed));
                 } });
             }
         });
@@ -992,6 +1104,37 @@ public final class MainActivity extends Activity {
         busy = connecting;
         enableActions(root, !connecting);
         if (!connecting && pendingNotification != null) root.post(this::openPendingNotification);
+    }
+    private void connectTailscale(String input) {
+        final String address;
+        try { address = Cagemobile.tailscaleAddress(input); }
+        catch (Exception e) { status.setText(getString(Tailscale.message(e))); return; }
+        String relay = Tailscale.relay(address);
+        for (ConnectedDevice connected : connections.values()) {
+            if (relay.equals(connected.relay)) { enterDevice(connected); return; }
+        }
+        for (HostCredentials.NamedHost host : credentials.namedHosts()) {
+            if (relay.equals(host.relay)) { connectTo(relay, host.pin, host.name, false, null, null); return; }
+        }
+        connectTo(relay, null, null, false, null, null);
+    }
+    private void offerToRemember(ConnectedDevice connected) {
+        new AlertDialog.Builder(this).setTitle(getString(R.string.tailscale_remember))
+            .setMessage(getString(R.string.tailscale_remember_hint))
+            .setNegativeButton(getString(R.string.tailscale_only_now), null)
+            .setPositiveButton(getString(R.string.tailscale_remember_yes), (dialog, which) -> worker.execute(() -> {
+                try {
+                    credentials.saveTailscale(connected.relay, connected.pin, connected.name);
+                    runOnUiThread(() -> {
+                        Toast.makeText(this, R.string.tailscale_remembered, Toast.LENGTH_SHORT).show();
+                        // Its name may have arrived while this question was open.
+                        credentials.rememberName(connected.relay, connected.pin, connected.name);
+                        syncNotifications();
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> Toast.makeText(this, R.string.tailscale_not_remembered, Toast.LENGTH_LONG).show());
+                }
+            })).show();
     }
     private static void enableActions(View view, boolean enabled) {
         if (view instanceof android.view.ViewGroup) {
@@ -1101,6 +1244,7 @@ public final class MainActivity extends Activity {
                 if (w.getUrl() == null || !allowed(Uri.parse(w.getUrl()), port)) return false;
                 clearWebFileChooser();
                 webFileChooser = callback;
+                if (params != null && params.isCaptureEnabled()) return takeWebPhoto();
                 Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("image/*");
@@ -1159,6 +1303,7 @@ public final class MainActivity extends Activity {
         if (browser != null && browser != selected.view) browser.onPause();
         activeDevice = selected; browser = selected.view; viewingWorkspace = true;
         LinearLayout pane = column();
+        pane.setBackgroundColor(palette.paper);
         if (browser.getParent() instanceof android.view.ViewGroup)
             ((android.view.ViewGroup)browser.getParent()).removeView(browser);
         pane.addView(browser, new LinearLayout.LayoutParams(-1,0,1));
@@ -1296,13 +1441,14 @@ public final class MainActivity extends Activity {
         if (busy) return;
         if (viewingWorkspace && browser != null && browser.canGoBack()) browser.goBack();
         else if (viewingWorkspace) showSetup();
-        else if (page == Page.CODE) showPair(false);
+        else if (page == Page.CODE || page == Page.TAILSCALE) showPair(false);
         else if (page == Page.RELAY || page == Page.HOST || page == Page.NOTIFICATIONS) showSettings(false);
         else if (page == Page.SETTINGS) leaveSettings();
         else if (page != Page.HOME) showSetup();
         else super.onBackPressed();
     }
     @Override public void onDestroy() {
+        getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(networkWatch);
         monitor.close();
         updates.close();
         endSession();

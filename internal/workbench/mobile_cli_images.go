@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"net/http"
 	"slices"
+	"strings"
 
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
@@ -17,6 +18,10 @@ import (
 func (v mobileSession) hasMessageImage(key string) bool {
 	if !v.TerminalAvailable || v.Archived || v.mediaConfig == "" {
 		return false
+	}
+	// Pictures sent to this session from a phone have a folder of its own.
+	if strings.HasPrefix(key, "a."+v.mediaCLI+".") {
+		return true
 	}
 	for _, turn := range v.Turns {
 		if slices.Contains(turn.PromptImages, key) || slices.Contains(turn.Images, key) {

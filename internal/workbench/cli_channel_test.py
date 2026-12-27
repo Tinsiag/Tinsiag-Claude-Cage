@@ -1,7 +1,9 @@
 import concurrent.futures
 import importlib.util
 import io
+import base64
 import json
+import stat
 import os
 from pathlib import Path
 import select
@@ -44,6 +46,36 @@ class ChannelTests(unittest.TestCase):
         rows = [{"cwd": workspace, "uuid": str(uuid.uuid4()), **message} for message in messages]
         path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
         return path
+
+    def test_permission_request_is_complete_only_when_the_record_confirms_it(self):
+        long = "echo " + "x" * 400
+        ask = lambda shown, *calls: channel.complete_request({"id": "a", "tool": "Bash", "input": shown, "preview": True}, list(calls))
+        full = lambda shown, *calls: (lambda result: None if result["preview"] else result["input"])(ask(shown, *calls))
+        self.assertIsNone(full({"command": "ls"}))
+        self.assertEqual(full({"command": "ls"}, {"command": "ls"}), {"command": "ls"})
+        # What the preview left out is shown; another command is not taken for it.
+        self.assertEqual(full({"command": "ls"}, {"command": "ls", "description": "d"}), {"command": "ls", "description": "d"})
+        self.assertIsNone(full({"command": "rm x"}, {"command": "ls"}))
+        self.assertEqual(ask({"command": "rm x"}, {"command": "ls"})["input"], {"command": "rm x"})
+        for shown in ({"command": long[:200] + "…"}, {"command": long[:200] + "… (205 more)"}, {"preview": '{"command":"' + long[:150]}, {"preview": '{"command": "' + long[:150] + "…"}):
+            self.assertEqual(full(shown, {"command": long}), {"command": long}, shown)
+        for shown in ({"command": long[:200]}, {"preview": '{"command":"rm'}, {"preview": ""}, {"command": 1}):
+            self.assertIsNone(full(shown, {"command": long}), shown)
+        # Two calls that look alike once shortened are not told apart.
+        two = {"command": long}, {"command": long + "; rm x"}
+        self.assertIsNone(full({"command": long[:200] + "…"}, *two))
+        self.assertEqual(full(two[1], *two), two[1])
+        # The recorded calls: only those without a result.
+        path = self.root / "pending.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        use = lambda key, data: {"type": "tool_use", "id": key, "name": "Bash", "input": data}
+        rows = [{"type": "user", "uuid": "u1", "message": {"role": "user", "content": "go"}},
+                {"type": "assistant", "uuid": "a1", "message": {"role": "assistant", "content": [use("t1", {"command": "done"}), use("t2", {"command": long})]}},
+                {"type": "user", "uuid": "u2", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}]
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        reader = channel.Transcript(path).advance()
+        self.assertEqual(channel.pending_calls(reader, reader.turns[-1], "Bash"), [{"command": long}])
+        self.assertEqual(channel.pending_calls(reader, reader.turns[-1], "Edit"), [])
 
     def test_codex_receipt_belongs_to_one_terminal(self):
         factory = channel.client_runtime()["CodexMailbox"]
@@ -258,6 +290,18 @@ class ChannelTests(unittest.TestCase):
         with patch.object(channel.sys,"stdin",io.StringIO(json.dumps(payload))):
             channel.hook(self.session)
         self.assertEqual(channel.read_json(self.root / self.session / "state.json")["display"]["text"],"hello")
+
+    def test_a_late_display_delta_does_not_open_the_next_turn(self):
+        def fire(event, **fields):
+            with patch.object(channel.sys, "stdin", io.StringIO(json.dumps({"hook_event_name": event, "session_id": self.session, **fields}))):
+                channel.hook(self.session)
+            return channel.read_json(self.root / self.session / "state.json").get("display")
+        fire("UserPromptSubmit", prompt="first")
+        self.assertEqual(fire("MessageDisplay", message_id="a", index=0, delta="old reply")["text"], "old reply")
+        fire("Stop")
+        self.assertIsNone(fire("MessageDisplay", message_id="a", index=1, delta=" ends"))
+        self.assertIsNone(fire("UserPromptSubmit", prompt="second"))
+        self.assertEqual(fire("MessageDisplay", message_id="b", index=0, delta="new")["text"], "new")
 
     def test_ready_channel_wins_over_a_newer_unready_duplicate(self):
         config = str(channel.config_directory("default"))
@@ -589,6 +633,24 @@ class ChannelTests(unittest.TestCase):
             with patch.object(channel, "active_sessions", return_value=rows), patch.object(channel.os, "kill") as kill:
                 self.assertTrue(channel.handoff_session(request)["running"])
                 kill.assert_not_called()
+
+    def test_handoff_names_a_busy_claude_desktop(self):
+        request = {"cli_id":self.session, "config":str(self.home / ".claude"), "workspace":self.project}
+        row = {"sessionId":self.session, "pid":1234, "cwd":self.project, "status":"busy", "kind":"interactive"}
+        for entrypoint, expected in (("claude-desktop", {"running":True, "claude_desktop":True}), ("cli", {"running":True})):
+            with patch.object(channel, "active_sessions", return_value=[{**row, "entrypoint":entrypoint}]), patch.object(channel.os, "kill") as kill:
+                self.assertEqual(channel.handoff_session(request), expected)
+                kill.assert_not_called()
+
+    def test_discovery_reports_where_a_session_last_ran(self):
+        path = self.history(self.session, self.project, [{"type":"user", "entrypoint":"claude-desktop", "message":{"content":"title"}}])
+        request = {"accounts":["default"], "workspaces":{self.project:self.project}}
+        with patch.object(channel, "running_sessions", return_value=[]):
+            self.assertEqual([channel.discover(request)[0]["origin"] for _ in range(2)], ["desktop", "desktop"])
+            with path.open("a") as stream:
+                # Tool output that mentions the field is not the row's own.
+                stream.write(json.dumps({"type":"user", "entrypoint":"cli", "message":{"content":'{"entrypoint":"claude-desktop"}'}}) + "\n")
+            self.assertEqual(channel.discover(request)[0]["origin"], "")
 
     def test_handoff_rechecks_idle_identity_and_waits_for_exit(self):
         request = {"cli_id":self.session, "config":str(self.home / ".claude"), "workspace":self.project}
@@ -1392,7 +1454,10 @@ class ChannelTests(unittest.TestCase):
         self.assertFalse(full["history_truncated"])
         turns = full["turns"]
         self.assertEqual(len(turns), 3)
-        recent = len(json.dumps(turns[-2:], ensure_ascii=False).encode("utf-8"))
+        # The steps have their own budget and take none of this one.
+        self.assertTrue(all(turn["items"] for turn in turns))
+        plain = [{key: value for key, value in turn.items() if key != "items"} for turn in turns[-2:]]
+        recent = len(json.dumps(plain, ensure_ascii=False).encode("utf-8"))
         for limit, count in [(recent, 2), (recent - 1, 1), (1, 1)]:
             with self.subTest(limit=limit), patch.object(channel, "HISTORY_LIMIT", limit):
                 result = channel.view(config, self.session, path)
@@ -1419,6 +1484,215 @@ class ChannelTests(unittest.TestCase):
                          [("Bash", "failed", "检查结果"), ("Read", "completed", "result.md")])
         self.assertTrue(view["turns"][1]["prompt"].startswith("<task-notification>"))
         self.assertNotIn("private-", json.dumps(view))
+
+    def worked(self):
+        patch = [{"oldStart": 3, "oldLines": 2, "newStart": 3, "newLines": 3, "lines": [" a", "-b", "+c", "+d"]}]
+        return [
+            {"type": "user", "timestamp": "2026-12-26T08:00:00.500Z", "message": {"content": "修一下"}},
+            {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "先看代码", "signature": "x"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "", "signature": "x"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "我先看看"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "e", "name": "Edit", "input": {"file_path": self.project + "/src/a.js", "old_string": "b", "new_string": "c\nd"}}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "b", "name": "Bash", "input": {"command": "npm  test"}}]}},
+            {"type": "user", "toolUseResult": {"filePath": self.project + "/src/a.js", "structuredPatch": patch}, "message": {"content": [{"type": "tool_result", "tool_use_id": "e", "content": "updated"}]}},
+            {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [channel.NOTE_INTRODUCTION + "\n\n[消息 " + self.session + "]\n也看看 b.js"]}},
+            {"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "task-notification", "prompt": "internal"}},
+            {"type": "user", "toolUseResult": {"stdout": "ok", "bashEditDiff": {"files": [{"filePath": self.project + "/lock", "hunks": patch, "created": False}]}},
+             "message": {"content": [{"type": "tool_result", "tool_use_id": "b", "is_error": True, "content": [{"type": "text", "text": "1 failed"}]}]}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "好了"}]}},
+        ]
+
+    def test_steps_keep_the_order_of_reasoning_answers_and_tools(self):
+        self.history(self.session, self.project, self.worked())
+        config = self.home / ".claude"
+        turn, = channel.view(config, self.session)["turns"]
+        items = turn["items"]
+        self.assertEqual([(i["type"], i.get("text") or i["name"]) for i in items], [
+            ("thinking", "先看代码"), ("text", "我先看看"), ("tool", "Edit"), ("tool", "Bash"), ("user", "也看看 b.js"), ("text", "好了")])
+        edit, bash = items[2:4]
+        self.assertEqual((edit["status"], edit["detail"], edit["changes"]), ("completed", "src/a.js", [{"path": "src/a.js", "added": 2, "removed": 1}]))
+        self.assertEqual((bash["status"], bash["detail"], bash["changes"][0]["path"]), ("failed", "npm test", "lock"))
+        self.assertEqual((turn["text"], turn["started_at"]), ("我先看看\n\n好了", 1798272000500))
+        # Details are read one step at a time and only while the row is unchanged.
+        detail = channel.read_step(config, self.session, edit["ref"])
+        self.assertEqual(detail["patch"][0]["path"], "src/a.js")
+        self.assertEqual(detail["patch"][0]["hunks"][0]["lines"], [" a", "-b", "+c", "+d"])
+        self.assertNotIn("old_string", detail["input"])
+        self.assertNotIn("output", detail)
+        self.assertEqual((channel.read_step(config, self.session, bash["ref"])["input"], channel.read_step(config, self.session, bash["ref"])["output"]),
+                         ({"command": "npm  test"}, "1 failed"))
+        for wrong in (edit["ref"].replace("t.", "x."), edit["ref"][:-1] + ("0" if edit["ref"][-1] != "0" else "1"), "t.0.0.x", "", "t.-1.0.x-1"):
+            self.assertEqual(channel.read_step(config, self.session, wrong), {}, wrong)
+
+    def test_long_step_output_keeps_its_beginning_and_end(self):
+        output = "begin\n" + "中" * 40000 + "\nlast error"
+        self.history(self.session, self.project, [
+            {"type": "user", "message": {"content": "run"}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "b", "name": "Bash", "input": {"command": "x"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b", "content": output}]}},
+        ])
+        item, = channel.view(self.home / ".claude", self.session)["turns"][0]["items"]
+        detail = channel.read_step(self.home / ".claude", self.session, item["ref"])
+        self.assertTrue(detail["truncated"])
+        self.assertTrue(detail["output"].startswith("begin\n中") and detail["output"].endswith("中\nlast error"))
+        self.assertLess(len(detail["output"].encode()), channel.STEP_TEXT_LIMIT + 16)
+
+    def test_long_turn_keeps_its_newest_steps(self):
+        rows = [{"type": "user", "message": {"content": "go"}}] + [
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": f"{index:04d}" + "x" * 996}]}} for index in range(400)]
+        self.history(self.session, self.project, rows)
+        turn, = channel.view(self.home / ".claude", self.session)["turns"]
+        self.assertTrue(turn["items_dropped"])
+        self.assertTrue(turn["items"][-1]["text"].startswith("0399"))
+        self.assertLess(sum(len(item["text"]) for item in turn["items"]), channel.STEPS_LIMIT + 1)
+        self.assertGreater(len(turn["items"]), 150)
+
+    def test_reader_continues_where_it_stopped_even_inside_a_character(self):
+        path = self.history(self.session, self.project, self.worked())
+        path.write_text("".join(json.dumps(json.loads(line), ensure_ascii=False) + "\n" for line in path.read_text().splitlines()), encoding="utf-8")
+        data, whole = path.read_bytes(), channel.Transcript(path).advance().turns
+        for cut in (len(data) // 3, data.index("好了".encode()) + 1, len(data) - 1):
+            path.write_bytes(data[:cut])
+            reader = channel.Transcript(path).advance(follow=True)
+            self.assertTrue(reader.continues())
+            with path.open("ab") as stream:
+                stream.write(data[cut:])
+            self.assertTrue(reader.continues())
+            self.assertEqual(reader.advance(follow=True).turns, whole, cut)
+        path.write_bytes(data.replace("好了".encode(), "变了".encode()))
+        self.assertFalse(reader.continues(), "a rewritten conversation must be read again")
+
+    def test_view_delta_repeats_only_the_changed_steps(self):
+        path = self.history(self.session, self.project, self.worked())
+        config = self.home / ".claude"
+        reader = channel.Transcript(path)
+        first = channel.view(config, self.session, reader=reader.advance(follow=True))
+        full = channel.view_delta(None, first)
+        self.assertEqual((full["turns"][0]["items_from"], len(full["turns"][0]["items"])), (0, 6))
+        again = channel.view(config, self.session, reader=reader.advance(follow=True))
+        self.assertIsNone(channel.view_delta(first, again))
+        with path.open("a") as stream:
+            for row in ({"type": "assistant", "message": {"content": "还有一点"}}, {"type": "user", "message": {"content": "继续"}}):
+                stream.write(json.dumps({"uuid": str(uuid.uuid4()), **row}) + "\n")
+        delta = channel.view_delta(again, channel.view(config, self.session, reader=reader.advance(follow=True)))
+        self.assertEqual([(t["prompt"], t["items_from"], [i["text"] for i in t["items"]]) for t in delta["turns"]], [("修一下", 6, ["还有一点"]), ("继续", 0, [])])
+        self.assertEqual(delta["order"], [t["id"] for t in delta["turns"]])
+
+    def test_an_interrupted_turn_is_stopped_and_adds_no_message(self):
+        marker = {"type": "user", "interruptedMessageId": "m", "message": {"content": [{"type": "text", "text": "[Request interrupted by user for tool use]"}]}}
+        self.history(self.session, self.project, [*self.worked()[:4], marker])
+        turn, = channel.view(self.home / ".claude", self.session)["turns"]
+        self.assertEqual((turn["prompt"], turn["status"]), ("修一下", "stopped"))
+        self.history(self.session, self.project, [*self.worked()[:4], marker, {"type": "user", "message": {"content": "继续"}}])
+        turns = channel.view(self.home / ".claude", self.session)["turns"]
+        self.assertEqual([(t["prompt"], t["status"]) for t in turns], [("修一下", "stopped"), ("继续", "completed")])
+
+    def test_view_shows_live_text_and_waiting_messages_in_order(self):
+        self.history(self.session, self.project, self.worked()[:4])
+        note = str(uuid.uuid4())
+        with channel.state_file(str(uuid.uuid4())) as state:
+            state.update(cli_id=self.session, config=str(self.home / ".claude"), workspace=self.project, pid=os.getpid(), busy=True,
+                         display={"id": "m", "text": "正在写"}, notes=[{"id": note, "text": "别提交"}])
+        turn, = channel.view(self.home / ".claude", self.session)["turns"]
+        self.assertEqual(turn["status"], "running")
+        self.assertEqual([(i["type"], i["text"]) for i in turn["items"]], [("thinking", "先看代码"), ("text", "我先看看"), ("text", "正在写"), ("user", "别提交")])
+        self.assertTrue(turn["items"][-1]["waiting"])
+
+    def test_follow_streams_changes_until_the_host_hangs_up(self):
+        path = self.history(self.session, self.project, self.worked()[:3])
+        process = subprocess.Popen([sys.executable, "-I", str(source), "follow", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=self.env)
+        self.addCleanup(lambda: (process.kill(), process.wait(), process.stdout.close()))
+        process.stdin.write(json.dumps({"cli_id": self.session, "config": str(self.home / ".claude")}) + "\n")
+        process.stdin.flush()
+        first = json.loads(process.stdout.readline())
+        self.assertEqual(len(first["turns"][0]["items"]), 1)
+        written = time.monotonic()
+        with path.open("a") as stream:
+            stream.write(json.dumps({"uuid": str(uuid.uuid4()), "type": "assistant", "message": {"content": "新的一段"}}) + "\n")
+        delta = json.loads(process.stdout.readline())
+        self.assertLess(time.monotonic() - written, 1)
+        self.assertEqual((delta["turns"][0]["items_from"], delta["turns"][0]["items"]), (1, [{"type": "text", "text": "新的一段"}]))
+        process.stdin.close()
+        self.assertEqual(process.wait(timeout=5), 0)
+
+    def test_desktop_session_reports_its_work_without_being_taken_over(self):
+        self.history(self.session, self.project, [{**row, "entrypoint": "claude-desktop"} for row in self.worked()])
+        config = self.home / ".claude"
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        channel.save(config / "sessions" / f"{child.pid}.json", {"pid": child.pid, "sessionId": self.session, "entrypoint": "claude-desktop", "status": "busy"})
+        reader = channel.Transcript(channel.session_transcript(config, self.session)).advance(follow=True)
+        with patch.object(channel.subprocess, "run", side_effect=AssertionError("following must not start a process")):
+            view = channel.view(config, self.session, reader=reader)
+        self.assertEqual((view["claude_desktop"], view["external_busy"], view["external_running"], view["can_send"], view["origin"]), (True, True, True, False, "desktop"))
+        self.assertIsNone(child.poll())
+
+    def test_launch_asks_for_reasoning_unless_the_user_decided(self):
+        for chosen, expected in ((None, True), (False, None), (True, None)):
+            connection = str(uuid.uuid4())
+            channel.save(self.home / ".claude/settings.json", {} if chosen is None else {"showThinkingSummaries": chosen})
+            with patch.object(channel, "migrate_cage_policy"), patch.object(channel.os, "execvpe"):
+                channel.launch({"id": connection, "prefix": ["claude"]})
+            self.assertEqual(json.loads((self.root / connection / "settings.json").read_text()).get("showThinkingSummaries"), expected)
+
+    def test_launch_applies_only_known_options(self):
+        def arguments(options, **request):
+            with patch.object(channel, "migrate_cage_policy"), patch.object(channel.os, "execvpe") as started:
+                channel.launch({"id": str(uuid.uuid4()), "prefix": ["claude"], "options": options, **request})
+            return started.call_args.args[1]
+        args = arguments({"model": "opus", "effort": "high", "permission_mode": "plan"})
+        self.assertEqual([args[args.index(name) + 1] for name in ("--model", "--effort", "--permission-mode")], ["opus", "high", "plan"])
+        args = arguments({"model": "--dangerously-skip-permissions", "effort": "x", "permission_mode": "bypassPermissions"})
+        self.assertFalse({"--model", "--effort", "--permission-mode", "--dangerously-skip-permissions"} & set(args))
+
+    def test_pictures_are_read_only_from_their_session_folder(self):
+        config, name = self.home / ".claude", "a" * 32 + ".png"
+        image = b"\x89PNG" + bytes(range(256)) * 4
+        stored = channel.store_attachment({"cli_id": self.session, "name": name, "data": base64.b64encode(image).decode()})["path"]
+        self.assertEqual(stat.S_IMODE(os.stat(stored).st_mode), 0o600)
+        tag = f'\n\n<attached_image path="{stored}" />'
+        self.history(self.session, self.project, [{"type": "user", "message": {"content": "看这个" + tag}},
+            {"type": "assistant", "effort": "high", "message": {"model": "claude-opus-5-6", "content": [{"type": "text", "text": "ok"}]}},
+            {"type": "permission-mode", "permissionMode": "plan"}])
+        view = channel.view(config, self.session)
+        reference = "a." + self.session + "." + name
+        self.assertEqual((view["turns"][0]["prompt"], view["turns"][0]["prompt_images"], view["title"]), ("看这个", [reference], "看这个"))
+        self.assertEqual((view["model"], view["effort"], view["permission_mode"]), ("claude-opus-5-6", "high", "plan"))
+        parts = [channel.read_message_image(config, self.session, reference, offset, 700) for offset in (0, 700)]
+        self.assertEqual(b"".join(base64.b64decode(part["data"]) for part in parts), image)
+        for bad in ("a." + self.session + ".../../state.json", "a.x." + name, "a." + self.session + "." + "b" * 32 + ".png", "a."):
+            self.assertEqual(channel.read_message_image(config, self.session, bad, 0, 10), {}, bad)
+        with self.assertRaises(ValueError):
+            channel.store_attachment({"cli_id": self.session, "name": "../x.png", "data": ""})
+        with patch.object(channel, "migrate_cage_policy"), patch.object(channel.os, "execvpe"):
+            channel.launch({"id": (connection := str(uuid.uuid4())), "session_id": self.session, "prefix": ["claude"]})
+        rules = json.loads((self.root / connection / "settings.json").read_text())["permissions"]
+        self.assertEqual(rules, {"allow": ["Read(/" + str(Path(stored).parent) + "/**)"]})
+
+    def test_release_stops_only_an_idle_session(self):
+        config, connection = str(self.home / ".claude"), str(uuid.uuid4())
+        row = {"sessionId": self.session, "pid": 4321, "cwd": self.project, "status": "idle", "kind": "interactive"}
+        request = {"cli_id": self.session, "config": config}
+        def attempt(state, rows, status="running", alive=(False,)):
+            state = {"cli_id": self.session, "config": config, "pid": 4321, "workspace": self.project, **state}
+            channel.save(self.root / connection / "state.json", state)
+            with patch.object(channel, "active_sessions", return_value=rows), patch.object(channel, "terminal_status", return_value=status), \
+                    patch.object(channel, "any_paused", return_value=False), patch.object(channel, "process_fingerprint", return_value="same"), \
+                    patch.object(channel, "connection_for", return_value=(connection, state)), \
+                    patch.object(channel, "live", side_effect=alive), patch.object(channel, "terminate_cli") as stop:
+                try:
+                    return channel.release_session(request), stop.call_count
+                except ValueError as error:
+                    return str(error), stop.call_count
+        self.assertEqual(attempt({}, [row]), ({"stopped": True}, 1))
+        self.assertEqual(channel.read_json(self.root / connection / "state.json")["account_switch"], "options")
+        self.assertEqual(attempt({}, [], status="exited"), ({"stopped": False}, 0))
+        for state, rows in (({"busy": True}, [row]), ({"approvals": [{"id": "x"}]}, [row]), ({"notes": [{"id": "x"}]}, [row]),
+                            ({}, [{**row, "status": "busy"}]), ({}, [{**row, "pid": 99}]), ({}, [])):
+            message, stopped = attempt(state, rows)
+            self.assertEqual((message, stopped), ("请等这一轮结束后再切换", 0))
+            self.assertNotIn("account_switch", channel.read_json(self.root / connection / "state.json"))
+        self.assertIn("其他窗口", attempt({}, [row], status="exited")[0])
 
     def test_concurrent_send_and_stale_approval(self):
         with channel.state_file(self.session) as state:

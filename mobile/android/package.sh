@@ -7,8 +7,21 @@ build="$mobile_dir/.build/android"
 aar="$build/Cagemobile.aar"
 sdk="${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
 tools="$sdk/build-tools/${CAGE_BUILD_TOOLS:-35.0.0}"
-platform="$sdk/platforms/android-${CAGE_ANDROID_PLATFORM:-35}/android.jar"
-if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
+# The live status needs Android 16 (36) or a later release of it to compile.
+api="${CAGE_ANDROID_PLATFORM:-36}"
+if [[ -z "${CAGE_ANDROID_PLATFORM:-}" && ! -d "$sdk/platforms/android-36" && -d "$sdk/platforms/android-36.1" ]]; then api=36.1; fi
+platform="$sdk/platforms/android-$api/android.jar"
+# Git Bash on Windows: Java and the SDK tools need Windows paths, the SDK
+# scripts end in .bat, and there is neither zip nor shasum.
+separator=: bat= assets=(-A "$mobile_dir/.build/resources")
+native() { printf '%s' "$1"; }
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) separator=';' bat=.bat assets=(); native() { cygpath -m "$1"; } ;;
+esac
+if [[ -n "${JAVA_HOME:-}" ]]; then
+  if command -v cygpath >/dev/null; then JAVA_HOME="$(cygpath -u "$JAVA_HOME")"; fi
+  export PATH="$JAVA_HOME/bin:$PATH"
+fi
 manifest_args=(--manifest "$android/AndroidManifest.xml")
 signing_args=()
 case "${1:-}" in
@@ -23,7 +36,7 @@ case "${1:-}" in
     version="$(tr -d '\r\n' < "$mobile_dir/../VERSION")"
     [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo 'Invalid application VERSION.' >&2; exit 2; }
     manifest_args+=(--replace-version --version-name "$version" --version-code "$CAGE_ANDROID_VERSION_CODE")
-    signing_args=(--ks "$CAGE_ANDROID_KEYSTORE" --ks-key-alias "$CAGE_ANDROID_KEY_ALIAS" --ks-pass "file:$CAGE_ANDROID_PASSWORD_FILE")
+    signing_args=(--ks "$CAGE_ANDROID_KEYSTORE" --ks-key-alias "$CAGE_ANDROID_KEY_ALIAS" --ks-pass "file:$(native "$CAGE_ANDROID_PASSWORD_FILE")")
     out="$build/Cage-$version-android-arm64.apk"
     ;;
   *) echo 'Usage: mobile/android/package.sh [--release]' >&2; exit 2 ;;
@@ -42,21 +55,30 @@ mkdir -p "$work/apk/assets/licenses"
 cp "$android/licenses/ZXing-LICENSE.txt" "$work/apk/assets/licenses/"
 "$tools/aapt2" compile --dir "$android/res" -o "$work/res.zip"
 "$tools/aapt2" compile --dir "$work/brand" -o "$work/brand.zip"
-"$tools/aapt2" link -o "$work/base.apk" -I "$platform" -A "$mobile_dir/.build/resources" \
+"$tools/aapt2" link -o "$work/base.apk" -I "$platform" ${assets[@]+"${assets[@]}"} \
   --java "$work/generated" "${manifest_args[@]}" "$work/res.zip" "$work/brand.zip"
 zxing="$build/zxing-core-3.5.3.jar"
 if [[ ! -f "$zxing" ]]; then
   curl --fail --location --silent --show-error https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar -o "$work/zxing.jar"
   cp "$work/zxing.jar" "$zxing"
 fi
-echo "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82  $zxing" | shasum -a 256 --check --status
+echo "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82  $zxing" | { if command -v shasum >/dev/null; then shasum -a 256 --check --status; else sha256sum --check --status; fi; }
 bash "$android/fetch-webkit.sh" "$build"
-javac --release 8 -encoding UTF-8 -classpath "$platform:$work/aar/classes.jar:$zxing:$build/webkit-1.14.0.jar:$build/core-1.1.0.jar" \
+classpath=
+for jar in "$platform" "$work/aar/classes.jar" "$zxing" "$build/webkit-1.14.0.jar" "$build/core-1.1.0.jar"; do classpath+="$(native "$jar")$separator"; done
+javac --release 8 -encoding UTF-8 -classpath "$classpath" \
   -d "$work/classes" "$work/generated/io/github/leexeo/cage/mobile/R.java" "$android"/src/io/github/leexeo/cage/mobile/*.java
 jar cf "$work/app.jar" -C "$work/classes" .
-"$tools/d8" --min-api 26 --lib "$platform" --output "$work/dex" "$work/app.jar" "$work/aar/classes.jar" "$zxing" "$build/webkit-1.14.0.jar" "$build/core-1.1.0.jar"
+"$tools/d8$bat" --min-api 26 --lib "$platform" --output "$work/dex" "$work/app.jar" "$work/aar/classes.jar" "$zxing" "$build/webkit-1.14.0.jar" "$build/core-1.1.0.jar"
 cp "$work/dex/"*.dex "$work/apk/"
-(cd "$work/apk" && zip -q -0 "$work/base.apk" ./*.dex lib/arm64-v8a/libgojni.so assets/licenses/ZXing-LICENSE.txt)
+if command -v zip >/dev/null; then
+  (cd "$work/apk" && zip -q -0 "$work/base.apk" ./*.dex lib/arm64-v8a/libgojni.so assets/licenses/ZXing-LICENSE.txt)
+else
+  # On Windows aapt2 writes backslashes into the paths below assets, which
+  # Android does not find. Without a manifest; code is stored uncompressed.
+  cp -r "$mobile_dir/.build/resources/." "$work/apk/assets/"
+  (cd "$work/apk" && jar uMf "$(native "$work/base.apk")" assets && jar u0Mf "$(native "$work/base.apk")" ./*.dex lib/arm64-v8a/libgojni.so)
+fi
 "$tools/zipalign" -f -P 16 4 "$work/base.apk" "$work/aligned.apk"
 if [[ "${1:-}" != --release ]]; then
   key="$build/development.p12"
@@ -66,8 +88,8 @@ if [[ "${1:-}" != --release ]]; then
   fi
   signing_args=(--ks "$key" --ks-key-alias development --ks-pass pass:android)
 fi
-"$tools/apksigner" sign "${signing_args[@]}" --out "$work/signed.apk" "$work/aligned.apk"
-"$tools/apksigner" verify --verbose "$work/signed.apk"
+"$tools/apksigner$bat" sign "${signing_args[@]}" --out "$work/signed.apk" "$work/aligned.apk"
+"$tools/apksigner$bat" verify --verbose "$work/signed.apk"
 "$tools/zipalign" -c -P 16 4 "$work/signed.apk"
 mv "$work/signed.apk" "$out"
 echo "$out"

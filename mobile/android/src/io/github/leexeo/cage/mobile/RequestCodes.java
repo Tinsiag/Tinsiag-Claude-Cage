@@ -13,10 +13,11 @@ final class RequestCodes {
     static final int ALLOW_INSTALL = 43;
     static final int INSTALL = 44;
     static final int PICK_WEB_MEDIA = 45;
+    static final int TAKE_WEB_PHOTO = 46;
 
     static {
         requireUnique(new int[] {
-            PICK_INVITATION, SCAN, ALLOW_INSTALL, INSTALL, PICK_WEB_MEDIA,
+            PICK_INVITATION, SCAN, ALLOW_INSTALL, INSTALL, PICK_WEB_MEDIA, TAKE_WEB_PHOTO,
         });
     }
 

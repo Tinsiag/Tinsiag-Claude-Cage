@@ -4271,5 +4271,15 @@
   "无法保存远程主机配置": "Lama kaydin karo habaynta host-yada fog",
   "远程主机配置未能保存，现有文件保持不变": "Habaynta host-yada fog lama kaydin; faylka hadda waa sidiisii",
   "远程主机配置已不存在": "Habaynta host-ka fog ma jirto mar dambe",
-  "最多保存 100 台远程主机": "Waxaa la kaydin karaa ugu badnaan 100 host oo fog"
+  "最多保存 100 台远程主机": "Waxaa la kaydin karaa ugu badnaan 100 host oo fog",
+  "Tailscale 直连": "Xiriirka tooska ah ee Tailscale",
+  "手机和电脑登录同一个 Tailscale 账号时可以直接连接，不用扫码，也不经过中继。同账号的手机连上后，权限和扫码配对的手机相同。": "Marka taleefanka iyo kombiyuutarku ku jiraan hal akoon oo Tailscale ah, si toos ah ayay isugu xidhmaan, iyada oo aan loo baahnayn koodh QR ama relay. Taleefanka akoonkaas wuxuu leeyahay oggolaanshaha taleefanka lagu xidhay koodhka QR.",
+  "请先在这台电脑上安装并登录 Tailscale，之后会自动生效。": "Marka hore ku rakib Tailscale kombiyuutarkan oo gal akoonka. Kadib si toos ah ayuu u shaqayn doonaa.",
+  "这台电脑以标签身份加入 Tailscale，无法确认账号，不能使用直连。": "Kombiyuutarkan wuxuu Tailscale ugu jiraa qalab calaamad (tag) leh. Akoonkiisa lama xaqiijin karo, sidaas darteed xiriirka tooska ahi ma shaqaynayo.",
+  "无法在 Tailscale 地址上等待连接。请检查端口 {0} 是否被占用。": "Laguma sugi karo xiriir cinwaanka Tailscale. Hubi in dekedda {0} la isticmaalayo.",
+  "在手机 Cage 选「通过 Tailscale 连接」，填写这个名称。系统询问时，请允许 Cage 通过防火墙。": "Cage-ka taleefanka ka dooro ku xidhidda Tailscale oo geli magacan. Haddii nidaamku ku weydiiyo, u oggolow Cage inuu ka gudbo dab-damiska shabakadda.",
+  "未允许的手机": "Taleefannada aan la oggolaan",
+  "已移除": "La saaray",
+  "允许": "Oggolow",
+  "移除后，要在这里点「允许」，这部手机才能再次连接。": "Marka la saaro, taleefankani wuxuu mar kale xidhmi karaa oo keliya haddii aad halkan ka riixdo “Oggolow”."
 }
