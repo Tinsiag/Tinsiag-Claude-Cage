@@ -63,7 +63,7 @@ cp "$android/licenses/ZXing-LICENSE.txt" "$work/apk/assets/licenses/"
   --java "$work/generated" "${manifest_args[@]}" "$work/res.zip" "$work/brand.zip"
 zxing="$build/zxing-core-3.5.3.jar"
 if [[ ! -f "$zxing" ]]; then
-  curl --fail --location --silent --show-error https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar -o "$work/zxing.jar"
+  curl --fail --location --silent --show-error --retry 6 --retry-max-time 240 https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar -o "$work/zxing.jar"
   cp "$work/zxing.jar" "$zxing"
 fi
 echo "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82  $zxing" | { if command -v shasum >/dev/null; then shasum -a 256 --check --status; else sha256sum --check --status; fi; }

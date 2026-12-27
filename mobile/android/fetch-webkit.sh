@@ -4,7 +4,7 @@ set -euo pipefail
 build="$1"
 fetch_aar() {
   local name="$1" url="$2" digest="$3"
-  if [[ ! -s "$build/$name.aar" ]]; then curl -fLsS --retry 2 "$url" -o "$build/$name.aar"; fi
+  if [[ ! -s "$build/$name.aar" ]]; then curl -fLsS --retry 6 --retry-max-time 240 "$url" -o "$build/$name.aar"; fi
   printf '%s  %s\n' "$digest" "$build/$name.aar" | { if command -v shasum >/dev/null; then shasum -a 256 --check --status; else sha256sum --check --status; fi; }
   unzip -p "$build/$name.aar" classes.jar > "$build/$name.jar"
 }

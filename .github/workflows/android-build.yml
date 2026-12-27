@@ -49,6 +49,15 @@ jobs:
           npm ci --prefix ui
           # On the hosted image already; its NDK 27 comes from ANDROID_NDK_HOME.
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;35.0.0' > /dev/null
+      # Maven Central limits requests from shared runners. The build checks the
+      # digest of every one of these files, cached or not.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            mobile/.build/android/zxing-core-*.jar
+            mobile/.build/android/webkit-*.aar
+            mobile/.build/android/core-*.aar
+          key: android-libraries-${{ hashFiles('mobile/android/package.sh', 'mobile/android/fetch-webkit.sh') }}
       - name: Test the bindings and the Android controllers
         run: |
           (cd mobile/bindings && go vet . && go test ./...)
