@@ -157,6 +157,9 @@ class DesktopSessionTests(unittest.TestCase):
         fake = patch.multiple(session.time, monotonic=lambda: self.clock, sleep=self.sleep)
         fake.start()
         self.addCleanup(fake.stop)
+        running = patch.object(session, "alive", lambda pid: pid == os.getpid())
+        running.start()
+        self.addCleanup(running.stop)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.home, self.config = Path(folder.name) / "home", Path(folder.name) / "config"
@@ -315,6 +318,13 @@ class DesktopSessionTests(unittest.TestCase):
         self.window.closed = True
         self.save(self.config / "sessions/0.json", pid=os.getpid(), sessionId=ONE, hostSessionId="local_" + ONE)
         self.assertEqual(self.run_op("send", ONE, text="hello"), {"error": "closed"})
+
+
+class LivenessTests(unittest.TestCase):
+    def test_looking_at_a_process_sends_it_nothing(self):
+        with patch.object(session.os, "kill", side_effect=AssertionError("a signal was sent")):
+            self.assertEqual(session.alive(os.getpid()), sys.platform.startswith("linux"))
+            self.assertFalse(session.alive(2 ** 22 + 1))
 
 
 if __name__ == "__main__":

@@ -10,6 +10,12 @@ RENAME = ", rename session"
 TAB = re.compile(r"(Claude|Chat|Code|Cowork)(?:,.*)?")  # "Code, awaiting your input"
 
 
+def alive(pid):
+    """Only looks. On Windows, where the tests run too, os.kill(pid, 0) sends
+    Ctrl+C to every program that shares the console."""
+    return os.path.isdir("/proc/%d" % pid)
+
+
 def read_object(path, limit=1 << 20):
     try:
         with open(path, encoding="utf-8") as stream:
@@ -42,12 +48,8 @@ class Session(Composer):
         """What Claude Code recorded for the live process of the session."""
         for path in self.config.glob("sessions/*.json"):
             row = read_object(path)
-            if row.get("sessionId") == self.cli_id and isinstance(row.get("pid"), int):
-                try:
-                    os.kill(row["pid"], 0)
-                    return row
-                except OSError:
-                    continue
+            if row.get("sessionId") == self.cli_id and isinstance(row.get("pid"), int) and alive(row["pid"]):
+                return row
         return {}
 
     def lost(self, reason):
