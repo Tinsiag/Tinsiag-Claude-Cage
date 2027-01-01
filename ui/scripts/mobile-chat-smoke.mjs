@@ -58,8 +58,9 @@ try {
     commands.push(command);
     if (command.op === "attach") return route.fulfill({json: {start: {upload_id: "u", chunk_size: 45056}, chunk: {received: 4}, finish: {ok: true, path: "/stored/a.txt"}}[command.upload.op]});
     if (host.refuse) return route.fulfill({status: 409, contentType: "text/plain; charset=utf-8", body: host.refuse});
-    if (command.op === "models") return route.fulfill({json: {models: ["Opus", "Test 7.1"]}});
+    if (command.op === "models") return route.fulfill({json: {models: ["Opus", "Test 7.1"], ...(host.efforts && {efforts: host.efforts})}});
     if (command.op === "model") host.model = command.model;
+    if (command.op === "effort") host.model = "Test 7.1 " + command.effort;
     if (command.op === "open") Object.assign(host, {open: command.chat, page: "chat"});
     if (command.op === "new") host.page = "new";
     if (command.op === "list") Object.assign(host, {page: "new", listed: true});
@@ -86,9 +87,21 @@ try {
   assert.deepEqual(commands, [], "the open chat needs no switch");
   const modelButton = page.locator(".chat-status .chat-model");
   await modelButton.click();
+  await page.getByRole("button", {name: "Test 7.1"}).waitFor();
+  assert.equal(await page.getByText("思考强度").count(), 0);
   await page.getByRole("button", {name: "Test 7.1"}).click();
   await modelButton.filter({hasText: "Test 7.1"}).waitFor();
   assert.deepEqual(commands.map(c => [c.op, c.chat, c.model]), [["models", one, undefined], ["model", one, "Test 7.1"]]);
+  // A computer that lists thinking efforts offers them too; an older one does not.
+  host.efforts = ["Low", "Extra", "Brand new"];
+  await modelButton.click();
+  await page.getByRole("button", {name: "很高"}).click();
+  await modelButton.filter({hasText: "Test 7.1 Extra"}).waitFor();
+  assert.deepEqual([commands.at(-1).op, commands.at(-1).effort, commands.at(-1).model], ["effort", "Extra", undefined]);
+  await modelButton.click();
+  await page.getByRole("button", {name: "Brand new"}).waitFor();
+  assert.deepEqual(await page.locator('.chat-model-dialog [aria-pressed="true"]').allInnerTexts(), ["很高", "Test 7.1"]);
+  await page.locator(".chat-model-dialog").getByRole("button", {name: "取消"}).click();
   host.refuse = "未能确认模型已切换，请检查电脑上的模型按钮。";
   await modelButton.click();
   await page.getByText(host.refuse).waitFor();

@@ -66,7 +66,7 @@ export function useDesktopChat({ enabled, refresh, onDenied }) {
       });
       if (op === "models") {
         if (!result?.models?.length) throw new Error(mobileText("未能读取可选模型，请在电脑上检查模型菜单。"));
-        return result.models;
+        return result;
       }
       if (op === "start") { setProblem({ kind: "opening" }); setReload(n => n + 1); }
       return true;
@@ -120,26 +120,34 @@ export function DesktopChats({ chat, ready, onShow, onPicture }) {
   </section>;
 }
 
+// Claude Desktop's own names, in the words of a session's options.
+const effortNames = { Low: mobileText("低"), Medium: mobileText("中"), High: mobileText("高"), Extra: mobileText("很高"), Max: mobileText("最高") };
+
 function ChatModel({ chat }) {
   const { state, working, run } = chat;
   const dialog = useRef(null);
-  const [models, setModels] = useState([]);
+  const [choices, setChoices] = useState({ models: [] });
   const open = async () => {
-    const options = await run("models", { chat: state.chat });
-    if (options && dialog.current) {
-      setModels(options);
+    const result = await run("models", { chat: state.chat });
+    if (result && dialog.current) {
+      setChoices(result);
       dialog.current.showModal();
     }
   };
+  const choose = (op, value) => { dialog.current.close(); void run(op, { chat: state.chat, [op]: value }); };
   return <>
     <button type="button" className="chat-model" aria-haspopup="dialog" aria-label={mobileText("切换模型") + ": " + state.model}
       disabled={Boolean(working || state.busy || state.choice)} onClick={open}>
-      <span>{state.model}</span>{working?.op === "models" || working?.op === "model" ? <LoaderCircle size={14} className="spin" /> : <ChevronDown size={14} />}
+      <span>{state.model}</span>{["models", "model", "effort"].includes(working?.op) ? <LoaderCircle size={14} className="spin" /> : <ChevronDown size={14} />}
     </button>
     {createPortal(<dialog className="session-dialog chat-model-dialog" ref={dialog} aria-label={mobileText("切换模型")}>
       <h2>{mobileText("切换模型")}</h2>
-      {models.map(model => <button type="button" key={model} aria-pressed={state.model === model || state.model.startsWith(model + " ")}
-        onClick={() => { dialog.current.close(); void run("model", { chat: state.chat, model }); }}>{model}</button>)}
+      {choices.efforts?.length > 0 && <fieldset className="choice"><legend>{mobileText("思考强度")}</legend>
+        <div>{choices.efforts.map(effort => <button type="button" key={effort} aria-pressed={state.model.endsWith(" " + effort)}
+          onClick={() => choose("effort", effort)}>{effortNames[effort] || effort}</button>)}</div></fieldset>}
+      <fieldset className="choice"><legend>{mobileText("模型")}</legend>
+        <div>{choices.models.map(model => <button type="button" key={model} aria-pressed={state.model === model || state.model.startsWith(model + " ")}
+          onClick={() => choose("model", model)}>{model}</button>)}</div></fieldset>
       <footer><button type="button" onClick={() => dialog.current.close()}>{mobileText("取消")}</button></footer>
     </dialog>, document.body)}
   </>;

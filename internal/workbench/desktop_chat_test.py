@@ -140,9 +140,11 @@ class ModelDesktop(FakeDesktop):
         self.model, self.menu, self.stuck = "Example 7.1", False, False
         self.options = [self.model, "Other 6", "Settings"]
         self.locked, self.below = {"Settings"}, set()  # not selectable; outside the visible part of the menu
+        # Submenus are empty until they are opened, and only one is open at a time.
+        self.older, self.efforts, self.effort, self.inner, self.broken = [], [], "Medium", "", False
 
     def choose(self, model):
-        self.menu = False
+        self.menu, self.inner = False, ""
         if not self.stuck:
             self.model = model
 
@@ -150,13 +152,32 @@ class ModelDesktop(FakeDesktop):
         app = super().application()
         form = app.kids[0].kids[-1].kids[-1]
         original = form.live
-        form.live = lambda: [*original()[:-1], Node("button", name="Model: " + self.model + " Medium",
-                                                 press=lambda: setattr(self, "menu", not self.menu))]
-        app.kids.append(Node(live=lambda: [Node("div", *[
-            Node("div", xml_roles="menuitem" if name in self.locked else "menuitemradio", name=name,
-                 press=lambda name=name: self.choose(name), states=("VISIBLE",) if name in self.below else ("SHOWING", "VISIBLE"))
-            for name in self.options], xml_roles="menu")] if self.menu else []))
+        form.live = lambda: [*original()[:-1], Node("button", name="Model: " + self.model + " " + self.effort,
+                                                 press=self.toggle)]
+        app.kids.append(Node(live=lambda: [Node("div", *self.items(self.options),
+            *self.submenu("Effort", "Effort " + self.effort, self.efforts, self.set_effort),
+            *self.submenu("More models", "More models", self.older, self.choose), xml_roles="menu")] if self.menu else []))
         return app
+
+    def submenu(self, key, name, names, choose):
+        if not names:
+            return []
+        inside = [Node("div", *self.items(names, choose), role="menu", name=name, xml_roles="menu")] if self.inner == key else []
+        return [Node("div", role="menu item", xml_roles="menuitem", name=name, states=("SHOWING", "VISIBLE"),
+                     press=lambda: setattr(self, "inner", "" if self.broken else key)), Node("div", *inside)]
+
+    def set_effort(self, name):
+        self.menu, self.inner = False, ""
+        if not self.stuck:
+            self.effort = name.split()[0]
+
+    def toggle(self):
+        self.menu, self.inner = not self.menu, ""
+
+    def items(self, names, choose=None):
+        return [Node("div", xml_roles="menuitem" if name in self.locked else "menuitemradio", name=name,
+                     press=lambda name=name: (choose or self.choose)(name), states=("VISIBLE",) if name in self.below else ("SHOWING", "VISIBLE"))
+                for name in names]
 
 
 class DesktopChatTests(unittest.TestCase):
@@ -204,8 +225,8 @@ class DesktopChatTests(unittest.TestCase):
         self.ui.model = "Example"
         self.ui.options = ["Example", "Other", "Settings"]
         self.chat = chat.Chat(self.ui)
-        self.assertEqual(self.chat.models(ONE), ["Example", "Other"])
-        self.chat.models(ONE, "Other")
+        self.assertEqual(self.chat.models(ONE), (["Example", "Other"], []))
+        self.chat.set_model(ONE, "Other")
         self.assertEqual(self.look()["model"], "Other Medium")
         self.assertFalse(self.ui.menu)
 
@@ -216,12 +237,56 @@ class DesktopChatTests(unittest.TestCase):
                            "Costly 5.2 Requires usage credits Buy credits", "Other 6", "Old 3"]
         self.ui.locked, self.ui.below = {self.ui.options[4]}, {"Old 3"}
         self.chat = chat.Chat(self.ui)
-        self.assertEqual(self.chat.models(ONE), ["Example 7.1", "Other 6", "Old 3"])
+        self.assertEqual(self.chat.models(ONE), (["Example 7.1", "Other 6", "Old 3"], []))
         for name in ("Low", "Costly 5.2"):
             self.assertEqual(self.run_op("model", chat=ONE, model=name), "model_missing")
         self.assertIsNone(self.run_op("model", chat=ONE, model="Old 3"))
         self.assertEqual(self.look()["model"], "Old 3 Medium")
         self.assertFalse(self.ui.menu)
+
+    def test_models_of_the_submenu(self):
+        # In a chat the menu itself has only the current model.
+        self.ui = ModelDesktop()
+        costly = "Costly 5.2 Requires usage credits Buy credits"
+        self.ui.options, self.ui.older, self.ui.locked = ["Example 7.1 For everyday tasks"], [costly, "Other 6", "Old 3"], {costly}
+        self.chat = chat.Chat(self.ui)
+        self.assertEqual(self.chat.models(ONE), (["Example 7.1", "Other 6", "Old 3"], []))
+        self.assertFalse(self.ui.menu or self.ui.inner)
+        self.assertEqual(self.run_op("model", chat=ONE, model="Costly 5.2"), "model_missing")
+        self.assertIsNone(self.run_op("model", chat=ONE, model="Old 3"))
+        self.assertEqual(self.look()["model"], "Old 3 Medium")
+        # Now the older one is the current model, and the newer one in the submenu.
+        self.ui.options, self.ui.older = ["Old 3"], ["Example 7.1", "Other 6"]
+        self.assertEqual(self.run_op("model", chat=ONE, model="Example 7.1"), None)
+        self.assertEqual(self.look()["model"], "Example 7.1 Medium")
+        # Above it there can be several models, in a new chat.
+        self.ui.options, self.ui.older = ["Example 7.1", "Other 6"], ["Old 3"]
+        self.assertEqual(self.run_op("model", chat=ONE, model="Other 6"), None)
+        self.assertEqual(self.look()["model"], "Other 6 Medium")
+        self.ui.broken = True  # a short list must not pass for the whole one
+        self.assertEqual(self.run_op("models", chat=ONE), "model_menu")
+        self.assertFalse(self.ui.menu)
+
+    def test_effort_of_the_model(self):
+        self.ui = ModelDesktop()
+        self.ui.options, self.ui.older = ["Example 7.1"], ["Old 3"]
+        self.ui.efforts = ["Low", "Medium Recommended", "High", "Extra", "Max 3.5\u00d7 or more usage"]
+        self.chat = chat.Chat(self.ui)
+        answer = self.chat.run({"op": "models", "chat": ONE, "id": "read"})
+        self.assertEqual((answer["models"], answer["efforts"]), (["Example 7.1", "Old 3"], ["Low", "Medium", "High", "Extra", "Max"]))
+        self.assertFalse(self.ui.menu or self.ui.inner)
+        for name in ("Max", "Medium", "Medium"):
+            self.assertIsNone(self.run_op("effort", chat=ONE, effort=name))
+            self.assertEqual(self.look()["model"], "Example 7.1 " + name)
+            self.assertFalse(self.ui.menu)
+        self.assertEqual(self.run_op("effort", chat=ONE, effort="Old"), "effort_missing")
+        self.ui.stuck = True
+        self.assertEqual(self.run_op("effort", chat=ONE, effort="Low"), "effort_unconfirmed")
+        self.ui.efforts = []  # a model without the choice
+        self.assertEqual(self.chat.models(ONE)[1], [])
+        self.assertEqual(self.run_op("effort", chat=ONE, effort="Low"), "effort_missing")
+        self.ui.writing = []
+        self.assertEqual(self.run_op("effort", chat=ONE, effort="Low"), "model_busy")
 
     def test_model_menu(self):
         self.ui = ModelDesktop()

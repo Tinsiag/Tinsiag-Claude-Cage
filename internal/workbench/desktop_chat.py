@@ -8,6 +8,7 @@ credentials and does not touch the application's debugging protection.
 Input and output are JSON lines. Every report has the form of the session
 follower in cli_channel.py: complete header, changed turns, their order.
 """
+import contextlib
 import hashlib
 import http.client
 import json
@@ -840,15 +841,40 @@ class Chat(Composer):
             raise Refused("model_menu")
         return menus[0] if menus else None
 
-    def model_options(self, menu, current):
-        def option(node):
-            return (self.ui.attrs(node).get("xml-roles") in ("menuitemradio", "option", "menuitem")
-                    or self.ui.role(node) in ("radio menu item", "menu item", "list item"))
+    def model_items(self, menu):
+        return self.every(menu, lambda node: self.is_role(node, "menuitemradio", "option", "menuitem")
+                          or self.ui.role(node) in ("radio menu item", "menu item", "list item"))
 
+    def submenu(self, menu, name):
+        """Open a submenu, which is empty until then, and return its items."""
+        item = next((item for item in self.model_items(menu) if re.match(name + r"\b", self.ui.name(item))), None)
+        if not item:
+            return []
+        counts = [0]
+
+        def filled():
+            inside = lambda node: self.ui.role(node) == "menu" and re.match(name + r"\b", self.ui.name(node))
+            menu = self.model_popup()
+            box = menu and self.find(menu, inside)
+            items = self.model_items(box) if box else []
+            counts.append(len(items))
+            return items if counts[-1] == counts[-2] > 0 else None
+
+        items = self.ui.press(item) and self.wait(filled, 2)
+        if not items:
+            raise Refused("model_menu")
+        return items
+
+    def effort_options(self, menu):
+        """How thoroughly Claude thinks; not every model has the choice."""
+        items = [item for item in self.submenu(menu, "Effort") if self.ui.role(item) == "radio menu item" or self.is_role(item, "menuitemradio")]
+        return {self.ui.name(item).split()[0]: item for item in items if self.ui.name(item).split() and self.ui.state(item, "ENABLED")}
+
+    def model_options(self, items, current):
         # The menu holds other choices too, such as the effort. Only models
         # carry a version, so those stay apart from items without one.
         groups = {(True, True): {}, (True, False): {}, (False, True): {}}
-        for item in self.every(menu, option):
+        for item in items:
             # An item that needs scrolling is VISIBLE but not SHOWING.
             if not self.ui.state(item, "VISIBLE") or not self.ui.state(item, "ENABLED"):
                 continue
@@ -869,7 +895,9 @@ class Chat(Composer):
                 return options
         raise Refused("model_menu")
 
-    def models(self, chat, target=None):
+    @contextlib.contextmanager
+    def model_menu(self, chat):
+        """The open menu and the choice it starts from. Closes it again."""
         current = self.model_context(chat)
         button = self.compose_button("model: ")
         if not button or not self.ui.state(button, "ENABLED"):
@@ -880,28 +908,39 @@ class Chat(Composer):
             menu = self.wait(self.model_popup, 2)
             if not menu:
                 raise Refused("model_menu")
-            options = self.model_options(menu, current)
-            if target is None:
-                return list(options)
-            if target not in options:
-                raise Refused("model_missing")
-            if self.model_context(chat) != current:
-                raise Refused("model_unconfirmed")
-            if current == target or current.startswith(target + " "):
-                return
-            if not self.ui.press(options[target]):
-                raise Refused("model_unconfirmed")
-
-            def switched():
-                shown = self.model_context(chat)
-                return shown != current and (shown == target or shown.startswith(target + " "))
-
-            if not self.wait(switched, 3):
-                raise Refused("model_unconfirmed")
+            yield menu, current
         finally:
             if self.model_popup() and self.ui.state(button, "SHOWING"):
                 if not self.ui.press(button) or not self.wait(lambda: not self.model_popup(), 1):
                     raise Refused("model_menu")
+
+    def all_models(self, menu, current):
+        # In a chat the menu itself has only the current one.
+        return self.model_options(self.model_items(menu) + self.submenu(menu, "More models"), current)
+
+    def models(self, chat):
+        with self.model_menu(chat) as (menu, current):
+            efforts = list(self.effort_options(menu))  # The next submenu closes this one.
+            return list(self.all_models(menu, current)), efforts
+
+    def set_model(self, chat, target):
+        with self.model_menu(chat) as (menu, current):
+            self.pick(chat, current, self.all_models(menu, current), target, "model",
+                      lambda shown: shown == target or shown.startswith(target + " "))
+
+    def set_effort(self, chat, target):
+        with self.model_menu(chat) as (menu, current):
+            self.pick(chat, current, self.effort_options(menu), target, "effort", lambda shown: shown.endswith(" " + target))
+
+    def pick(self, chat, current, options, target, kind, shows):
+        if target not in options:
+            raise Refused(kind + "_missing")
+        if self.model_context(chat) != current:
+            raise Refused(kind + "_unconfirmed")
+        if shows(current):
+            return
+        if not self.ui.press(options[target]) or not self.wait(lambda: shows(self.model_context(chat)), 3):
+            raise Refused(kind + "_unconfirmed")
 
     def stop(self):
         button = self.compose_button("stop ")
@@ -937,9 +976,11 @@ class Chat(Composer):
             if op == "send":
                 self.send(command.get("chat", ""), command.get("text", ""), command.get("files") or [], bool(command.get("now")))
             elif op == "models":
-                answer["models"] = self.models(command.get("chat", ""))
+                answer["models"], answer["efforts"] = self.models(command.get("chat", ""))
             elif op == "model":
-                self.models(command.get("chat", ""), command["model"])
+                self.set_model(command.get("chat", ""), command["model"])
+            elif op == "effort":
+                self.set_effort(command.get("chat", ""), command["effort"])
             elif op == "open":
                 self.open(command["chat"])
             elif op in ("new", "stop", "earlier"):

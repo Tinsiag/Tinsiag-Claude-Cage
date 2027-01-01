@@ -64,6 +64,53 @@ func TestDesktopChatModel(t *testing.T) {
 	}
 }
 
+func TestDesktopChatEffort(t *testing.T) {
+	command := desktopChatCommand{ID: uuid.NewString(), Op: "effort", Chat: testChat, Effort: "Medium"}
+	if !command.valid() {
+		t.Fatal("valid effort refused")
+	}
+	for _, value := range []string{"", " ", "Medium ", "a b", "Low\n", "3x", strings.Repeat("a", 33)} {
+		bad := command
+		bad.Effort = value
+		if bad.valid() {
+			t.Fatalf("accepted %q", value)
+		}
+	}
+	for _, op := range []string{"models", "model", "stop", "send"} {
+		bad := command
+		bad.Op = op
+		if op == "model" {
+			bad.Model = "Example 7.1"
+		} else if op == "send" {
+			bad.Text = "message"
+		}
+		if bad.valid() {
+			t.Fatalf("accepted effort on %s", op)
+		}
+	}
+	window := desktopChat{header: desktopChatHeader{Page: "chat", Chat: testChat}, models: []string{"Example 7.1"}, efforts: []string{"Low", "Medium"}}
+	if got := window.checkModel(command); got != "" {
+		t.Fatalf("listed effort refused: %s", got)
+	}
+	command.Effort = "Max"
+	if got := window.checkModel(command); got != "effort_missing" {
+		t.Fatalf("unlisted effort: %q", got)
+	}
+	// Another model can have other efforts, so the list goes with the model.
+	if err := window.merge([]byte(`{"page":"chat","chat":"` + testChat + `","model":"Other 6 Low","turns":[],"order":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	command.Effort = "Medium"
+	if got := window.checkModel(command); got != "effort_missing" {
+		t.Fatalf("effort of the previous model: %q", got)
+	}
+	for _, reason := range []chatFailure{"effort_missing", "effort_unconfirmed"} {
+		if !strings.Contains(reason.Error(), "思考强度") || reason.status() != http.StatusConflict {
+			t.Errorf("%s: %s", string(reason), reason.Error())
+		}
+	}
+}
+
 func TestDesktopChatHelper(t *testing.T) {
 	python, err := exec.LookPath("python3")
 	if err != nil {

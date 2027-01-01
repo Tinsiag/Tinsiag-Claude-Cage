@@ -61,7 +61,9 @@ type desktopChatReport struct {
 	Done   string              `json:"done,omitempty"`
 	Error  string              `json:"error,omitempty"`
 	Models []string            `json:"models,omitempty"`
-	Fail   string              `json:"fail,omitempty"`
+	// Efforts are the thinking efforts of the current model, if it has any.
+	Efforts []string `json:"efforts,omitempty"`
+	Fail    string   `json:"fail,omitempty"`
 }
 
 type desktopChatReply struct {
@@ -78,6 +80,8 @@ type desktopChatCommand struct {
 	Chat  string `json:"chat,omitempty"`
 	Text  string `json:"text,omitempty"`
 	Model string `json:"model,omitempty"`
+	// Effort is one of the choices that came with the models.
+	Effort string `json:"effort,omitempty"`
 	// Now stops the reply under way and sends the message in its place.
 	Now bool `json:"now,omitempty"`
 	// Attached names files that were uploaded for this message.
@@ -96,10 +100,12 @@ const chatAttachments = "c4a7c4a7-0000-4000-8000-000000000000"
 
 var chatImage = regexp.MustCompile(`^a\.` + chatAttachments + `\.[0-9a-f]{32}\.(png|jpg)$`)
 
+var chatEffort = regexp.MustCompile(`^[A-Za-z][\w-]{0,31}$`)
+
 var chatKey = regexp.MustCompile(`^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|t[0-9a-f]{20})?$`)
 
 func (c desktopChatCommand) valid() bool {
-	if c.Op != "model" && c.Model != "" {
+	if c.Op != "model" && c.Model != "" || c.Op != "effort" && c.Effort != "" {
 		return false
 	}
 	if !mobileID(c.ID) || !chatKey.MatchString(c.Chat) || c.Again != "" && !mobileID(c.Again) || c.Files != nil {
@@ -113,6 +119,8 @@ func (c desktopChatCommand) valid() bool {
 		return c.Text == ""
 	case "model":
 		return c.Text == "" && len(c.Model) <= 240 && strings.Join(strings.Fields(c.Model), " ") == c.Model && c.Model != "" && !strings.ContainsRune(c.Model, 0)
+	case "effort":
+		return c.Text == "" && chatEffort.MatchString(c.Effort)
 	case "send":
 		return (strings.TrimSpace(c.Text) != "" || len(c.Attached) > 0) && len(c.Text) <= chatTextLimit && utf8.ValidString(c.Text) && !strings.ContainsRune(c.Text, 0)
 	case "attach":
@@ -130,8 +138,13 @@ func (c desktopChatCommand) valid() bool {
 }
 
 type chatOutcome struct {
-	failure string
-	models  []string
+	failure         string
+	models, efforts []string
+}
+
+// choosesModel tells whether the command only works the model menu.
+func (c desktopChatCommand) choosesModel() bool {
+	return c.Op == "models" || c.Op == "model" || c.Op == "effort"
 }
 
 // desktopChat is the follower of the one window all paired phones share.
@@ -152,6 +165,7 @@ type desktopChat struct {
 	idle     *time.Timer
 	pending  map[string]chan chatOutcome
 	models   []string
+	efforts  []string
 }
 
 type desktopChats struct {
@@ -178,6 +192,10 @@ func (f chatFailure) Error() string {
 		return "该模型不在当前可选列表中，请重新打开模型菜单。"
 	case "model_unconfirmed":
 		return "未能确认模型已切换，请检查电脑上的模型按钮。"
+	case "effort_missing":
+		return "当前模型没有这个思考强度，请重新打开菜单。"
+	case "effort_unconfirmed":
+		return "未能确认思考强度已切换，请检查电脑上的模型按钮。"
 	case "model_busy":
 		return "等当前回复结束再切换。"
 	case "model_changed":
@@ -238,9 +256,9 @@ func (c *desktopChat) merge(line []byte) error {
 		if reply := c.pending[report.Done]; reply != nil {
 			delete(c.pending, report.Done)
 			if report.Models != nil {
-				c.models = report.Models
+				c.models, c.efforts = report.Models, report.Efforts
 			}
-			reply <- chatOutcome{report.Error, report.Models}
+			reply <- chatOutcome{report.Error, report.Models, report.Efforts}
 		}
 		return nil
 	}
@@ -250,7 +268,7 @@ func (c *desktopChat) merge(line []byte) error {
 		return err
 	}
 	if c.header.Chat != report.Chat || c.header.Page != report.Page || c.header.Model != report.Model || report.Busy {
-		c.models = nil
+		c.models, c.efforts = nil, nil
 	}
 	c.header, c.turns, c.seq = report.desktopChatHeader, turns, next
 	if report.Chats != nil {
@@ -594,7 +612,7 @@ func (s *Server) mobileChatCommand(w http.ResponseWriter, r *http.Request) {
 	case result := <-outcome:
 		outcome <- result // for a repeated request
 		if result.failure != "" {
-			if result.failure == "unsent" && (command.Op == "models" || command.Op == "model") {
+			if result.failure == "unsent" && command.choosesModel() {
 				chatError(w, chatFailure("model_unconfirmed"))
 				return
 			}
@@ -602,12 +620,12 @@ func (s *Server) mobileChatCommand(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if command.Op == "models" {
-			jsonReply(w, map[string]any{"ok": true, "models": result.models})
+			jsonReply(w, map[string]any{"ok": true, "models": result.models, "efforts": result.efforts})
 			return
 		}
 		jsonReply(w, map[string]bool{"ok": true})
 	case <-timeout.C:
-		if command.Op == "models" || command.Op == "model" {
+		if command.choosesModel() {
 			chatError(w, chatFailure("model_unconfirmed"))
 			return
 		}
@@ -699,7 +717,7 @@ func (s *Server) runChatCommand(account context.Context, command desktopChatComm
 		outcome <- chatOutcome{failure: string(failure)}
 		return outcome
 	}
-	if command.Op == "model" {
+	if command.Op == "model" || command.Op == "effort" {
 		if failure := c.checkModel(command); failure != "" {
 			outcome <- chatOutcome{failure: failure}
 			return outcome
@@ -720,6 +738,12 @@ func (c *desktopChat) checkModel(command desktopChatCommand) string {
 	}
 	if c.header.Busy {
 		return "model_busy"
+	}
+	if command.Op == "effort" {
+		if !slices.Contains(c.efforts, command.Effort) {
+			return "effort_missing"
+		}
+		return ""
 	}
 	if !slices.Contains(c.models, command.Model) {
 		return "model_missing"

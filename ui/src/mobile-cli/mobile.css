@@ -167,8 +167,9 @@ h2 { font-size: 17px; line-height: 1.45; font-weight: 620; }
 .chat-status .chat-project::before { content: "· "; }
 .chat-model { display: inline-flex; align-items: center; min-width: 0; gap: 3px; padding: 4px; margin: -4px 0; border: none; background: none; color: inherit; font: inherit; }
 .chat-model svg { flex: none; }
-.chat-model-dialog > button { display: block; width: 100%; margin-top: 8px; min-height: 44px; }
-.chat-model-dialog > button[aria-pressed="true"] { border-color: currentColor; font-weight: 650; }
+.chat-model-dialog .choice + .choice { margin-top: 18px; }
+.chat-model-dialog .choice button { min-height: 42px; padding: 0 14px; border-radius: 999px; background: transparent; }
+.chat-model-dialog .choice button[aria-pressed="true"] { border-color: var(--green); background: var(--selected); font-weight: 600; }
 .chat-status.live, .chat-status.live i { color: var(--green); opacity: 1; }
 .chat-status.warn, .chat-status.warn i { color: var(--warn); opacity: 1; }
 .chat-status.bad, .chat-status.bad i { color: var(--error); opacity: 1; }
