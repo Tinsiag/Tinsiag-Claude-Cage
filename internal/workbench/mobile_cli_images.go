@@ -3,6 +3,7 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -15,17 +16,50 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-func (v mobileSession) hasMessageImage(key string) bool {
-	if !v.TerminalAvailable || v.Archived || v.mediaConfig == "" {
+func (s *Server) hasMessageImage(v mobileSession, key string) bool {
+	if !v.TerminalAvailable || v.Archived || v.mediaConfig == "" || v.mediaCLI == "" || key == "" {
 		return false
 	}
 	// Pictures sent to this session from a phone have a folder of its own.
-	if strings.HasPrefix(key, "a."+v.mediaCLI+".") {
+	// A tag in a transcript cannot grant access to another session's folder.
+	if strings.HasPrefix(key, "a.") {
+		return strings.HasPrefix(key, "a."+v.mediaCLI+".")
+	}
+	if turnsHaveMessageImage(v.Turns, key) {
 		return true
 	}
-	for _, turn := range v.Turns {
+	// The saved view lags the follower and omits in-turn user messages.
+	// Use its immutable snapshot without starting a follower or holding
+	// either lock while inspecting the transcript.
+	m := &s.liveConversations
+	m.mu.Lock()
+	l := m.sessions[v.ID]
+	m.mu.Unlock()
+	if l == nil || l.cliID != v.mediaCLI || l.config != "" && l.config != v.mediaConfig {
+		return false
+	}
+	current, _, _, err := l.read(liveCursor{})
+	return err == nil && current.CLIID == v.mediaCLI && current.Config == v.mediaConfig &&
+		turnsHaveMessageImage(current.Turns, key)
+}
+
+func turnsHaveMessageImage(turns []mobileTurn, key string) bool {
+	for _, turn := range turns {
 		if slices.Contains(turn.PromptImages, key) || slices.Contains(turn.Images, key) {
 			return true
+		}
+		for _, raw := range turn.Items {
+			// Image references are ASCII. Skip unrelated steps before decoding.
+			if !bytes.Contains(raw, []byte(key)) {
+				continue
+			}
+			var item struct {
+				Type   string   `json:"type"`
+				Images []string `json:"images"`
+			}
+			if json.Unmarshal(raw, &item) == nil && item.Type == "user" && slices.Contains(item.Images, key) {
+				return true
+			}
 		}
 	}
 	return false
@@ -45,7 +79,7 @@ func (s *Server) readMessageImage(ctx context.Context, v mobileSession, key stri
 }
 
 func (s *Server) mobileMessageImage(w http.ResponseWriter, r *http.Request, v mobileSession, in mediaChunkRequest) {
-	if !v.hasMessageImage(in.Image) {
+	if !s.hasMessageImage(v, in.Image) {
 		http.Error(w, "此文件没有出现在会话中。", http.StatusForbidden)
 		return
 	}
@@ -63,7 +97,7 @@ func (s *Server) mobileMessageImage(w http.ResponseWriter, r *http.Request, v mo
 	if !authorized {
 		return
 	}
-	if current.mediaCLI != v.mediaCLI || current.mediaConfig != v.mediaConfig || !current.hasMessageImage(in.Image) {
+	if current.mediaCLI != v.mediaCLI || current.mediaConfig != v.mediaConfig || !s.hasMessageImage(current, in.Image) {
 		http.Error(w, "文件已变化，请重新加载预览。", http.StatusConflict)
 		return
 	}

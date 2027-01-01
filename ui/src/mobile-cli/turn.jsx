@@ -20,7 +20,7 @@ function FileNames({ files }) {
 }
 
 // onHurry sends a message at once that waits for the step under way.
-export const Turn = React.memo(function Turn({ turn, sessionID, latest, answering, onDenied, preview, onPreview, onHurry }) {
+export const Turn = React.memo(function Turn({ turn, sessionID, desktop, latest, answering, onDenied, preview, onPreview, onHurry }) {
   const items = turnItems(turn);
   const groups = itemGroups(items);
   const working = latest && active(turn.status) && !turn.approval;
@@ -34,7 +34,7 @@ export const Turn = React.memo(function Turn({ turn, sessionID, latest, answerin
       {turn.items_dropped && <p className="note">{mobileText("这一轮较长，较早的步骤保存在电脑上。")}</p>}
       {groups.map((group, index) => group.kind === "steps" ? <Steps key={group.key} items={group.items} live={working && index === groups.length - 1} />
         : group.kind === "user" ? <div key={group.key} className="message user steered" role="note" aria-label={mobileText("运行中补充的消息")}>
-          <small>{group.item.waiting ? mobileText("Claude 完成当前步骤后收到") : mobileText("运行中补充")}
+          <small>{group.item.waiting ? (desktop ? mobileText("消息已送达") : mobileText("Claude 完成当前步骤后收到")) : mobileText("运行中补充")}
             {group.item.waiting && onHurry && <button type="button" className="queued-resume" title={mobileText("不等当前步骤，让 Claude 马上处理")} onClick={() => onHurry(group.item)}><Zap size={12} />{mobileText("立即发送")}</button>}</small>
           {(group.item.text || !group.item.waiting) && <OutgoingMessage text={group.item.text} />}
           {!group.item.text && group.item.waiting && <p className="note photo-note"><Images size={14} />{mobileText("带附件的消息")}</p>}

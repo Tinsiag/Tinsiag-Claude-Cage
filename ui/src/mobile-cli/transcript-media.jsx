@@ -1,7 +1,9 @@
 import { mobileText } from "./language.mjs";
-import React, { useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useState } from "react";
 import { Film, Image as Picture } from "lucide-react";
-import { accessDenied, request, sessionPath } from "./transport.mjs";
+import { accessDenied, chatRequest, request, sessionPath } from "./transport.mjs";
+
+export const TranscriptContext = createContext(null);
 
 export function projectMediaKind(reference) {
   if (
@@ -24,6 +26,7 @@ export function webURL(reference) {
 }
 
 export function useMedia({ sessionID, reference, image, thumbnail, attempt, onDenied }) {
+  const chat = useContext(TranscriptContext)?.chatID;
   const [media, setMedia] = useState(null);
   const [error, setError] = useState("");
   const [progress, setProgress] = useState(0);
@@ -42,10 +45,11 @@ export function useMedia({ sessionID, reference, image, thumbnail, attempt, onDe
           mime;
         const chunks = [];
         do {
-          const part = await request(sessionPath(sessionID) + "/media", {
-            body: image ? { image, thumbnail, offset, version } : { reference, offset, version },
-            signal: controller.signal,
-          });
+          const body = image ? { image, thumbnail, offset, version } : { reference, offset, version };
+          const signal = controller.signal;
+          const part = chat && image
+            ? await chatRequest("", { body: { id: crypto.randomUUID(), op: "media", chat, media: body }, signal })
+            : await request(sessionPath(sessionID) + "/media", { body, signal });
           if (controller.signal.aborted) return;
           if (
             !Number.isSafeInteger(part.size) ||
@@ -91,7 +95,7 @@ export function useMedia({ sessionID, reference, image, thumbnail, attempt, onDe
       controller.abort();
       if (objectURL) URL.revokeObjectURL(objectURL);
     };
-  }, [attempt, reference, sessionID, image, thumbnail, onDenied]);
+  }, [attempt, reference, sessionID, chat, image, thumbnail, onDenied]);
   return { media: attempt ? media : null, error: attempt ? error : "", progress, setError };
 }
 

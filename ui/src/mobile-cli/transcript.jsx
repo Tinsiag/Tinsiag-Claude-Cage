@@ -1,11 +1,10 @@
 import { mobileText } from "./language.mjs";
-import React, { createContext, memo, useContext, useMemo } from "react";
+import React, { memo, useContext, useMemo } from "react";
 import { Marked } from "marked";
 import { Bell, Check, ChevronRight, CircleAlert, Terminal } from "lucide-react";
-import { ProjectMedia, projectMediaKind, webURL } from "./transcript-media";
+import { ProjectMedia, projectMediaKind, TranscriptContext, webURL } from "./transcript-media";
 import "./transcript.css";
 
-export const TranscriptContext = createContext(null);
 const statuses = {
   completed: mobileText("已完成"),
   failed: mobileText("失败"),
@@ -132,7 +131,7 @@ function Reference({ token }) {
         )}
       </a>
     );
-  if (projectMediaKind(href))
+  if (sessionID && projectMediaKind(href))
     return (
       <ProjectMedia
         key={href}
@@ -147,7 +146,7 @@ function Reference({ token }) {
 function CodeSpan({ token }) {
   const { sessionID } = useContext(TranscriptContext);
   if (
-    projectMediaKind(token.text) &&
+    sessionID && projectMediaKind(token.text) &&
     (/^(?:[./]|[A-Za-z]:[\\/])/.test(token.text) || !/\s/.test(token.text))
   )
     return (

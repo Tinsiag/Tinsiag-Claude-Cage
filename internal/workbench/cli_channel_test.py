@@ -2,6 +2,7 @@ import concurrent.futures
 import importlib.util
 import io
 import base64
+import hashlib
 import json
 import stat
 import os
@@ -1695,6 +1696,28 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual((second["prompt"], second["prompt_files"]), ("比较一下 @/not/dropped.txt", ["a b.txt", "c.zip"]))
         self.assertEqual(third["prompt"], "@/etc/hosts 是什么")
         self.assertNotIn("prompt_files", third)
+
+    def test_desktop_drop_shows_only_the_current_sessions_clean_picture(self):
+        config, upload = self.home / ".claude", str(uuid.uuid4())
+        dropped = f"/run/desktop-session/uploads/{upload}/{uuid.uuid4()}/image-1.png"
+        alias = hashlib.sha256(f"{config}\0{upload}\0image-1.png".encode()).hexdigest()[:32] + ".png"
+        channel.store_attachment({"cli_id": self.session, "name": alias, "data": "UE5H"})
+        reference = f"a.{self.session}.{alias}"
+        self.history(self.session, self.project, [
+            {"type": "user", "message": {"content": f'@"{dropped}" caption'}},
+            {"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": f"@{dropped} next"}},
+        ])
+        turn, = channel.view(config, self.session)["turns"]
+        self.assertEqual((turn["prompt"], turn["prompt_images"]), ("caption", [reference]))
+        self.assertNotIn("prompt_files", turn)
+        item, = turn["items"]
+        self.assertEqual((item["text"], item["images"]), ("next", [reference]))
+        self.assertEqual(channel.read_message_image(config, self.session, reference, 0, 3)["data"], "UE5H")
+        self.assertEqual(channel.read_message_image(config, str(uuid.uuid4()), reference, 0, 3), {})
+        for path, account, session in ((dropped, config, str(uuid.uuid4())), (dropped, config.parent, self.session),
+                                       (dropped.replace(upload, str(uuid.uuid4())), config, self.session),
+                                       (dropped.replace("/run/", "/other/"), config, self.session)):
+            self.assertEqual(channel.take_attachments("@" + path, account, session), ("", [], ["image-1.png"]))
 
     def test_messages_sent_in_desktop_wait_and_then_join_the_turn(self):
         def image(data):

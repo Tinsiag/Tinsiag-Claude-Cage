@@ -497,7 +497,8 @@ ATTACHMENT_NAME = re.compile(r"[0-9a-f]{32}\.(?:png|jpg)")
 ATTACHMENT_FILE = re.compile(r"([0-9a-f]{32})/([^/\\\"<>\x00-\x1f\x7f]{1,120})")
 ATTACHMENT_TAG = re.compile(r'\s*<attached_image path="[^"\n]*/cli-attachments/([0-9a-f-]{36})/([0-9a-f]{32}\.(?:png|jpg))" />')
 FILE_TAG = re.compile(r'\s*<attached_file path="[^"\n]*/cli-attachments/[0-9a-f-]{36}/[0-9a-f]{32}/([^/"\n]+)" />')
-LEADING_FILE = re.compile(r'\s*@(?:"/[^"\n]*/uploads/(?:[0-9a-f-]{36}/){2}([^"/\n]+)"|/\S*/uploads/(?:[0-9a-f-]{36}/){2}([^\s"/]+))(?=\s|$)')
+LEADING_FILE = re.compile(r'\s*@(?:"(/[^"\n]*/uploads/(?:[0-9a-f-]{36}/){2}[^"/\n]+)"|(/\S*/uploads/(?:[0-9a-f-]{36}/){2}[^\s"/]+))(?=\s|$)')
+DESKTOP_IMAGE = re.compile(r"/run/desktop-session/uploads/([0-9a-f-]{36})/[0-9a-f-]{36}/(image-\d+\.(png|jpg))")
 
 
 def attachment_folder(session_id):
@@ -523,12 +524,29 @@ def store_attachment(request):
     return {"path": target.as_posix()}
 
 
-def take_attachments(text):
+def desktop_image(config, session_id, dropped):
+    # The two UUIDs belong to the drop, not to a conversation. Never open a
+    # path from a prompt. Session.bind_images kept only this session's copies.
+    found = DESKTOP_IMAGE.fullmatch(dropped)
+    if not found:
+        return None
+    upload, name, extension = found.groups()
+    key = hashlib.sha256(f"{config}\0{upload}\0{name}".encode()).hexdigest()[:32]
+    path = attachment_folder(session_id) / (key + "." + extension)
+    if not path.parent.is_symlink() and not path.is_symlink() and path.is_file():
+        return "a." + session_id + "." + path.name
+
+
+def take_attachments(text, config=None, session_id=None):
     """The text without its attachments, their pictures and their file names."""
     images = ["a." + session + "." + name for session, name in ATTACHMENT_TAG.findall(text)]
     files, rest = FILE_TAG.findall(text), text
     while found := LEADING_FILE.match(rest):
-        files.append(found[1] or found[2])
+        dropped = found[1] or found[2]
+        if session_id and (image := desktop_image(config, session_id, dropped)):
+            images.append(image)
+        else:
+            files.append(dropped.rsplit("/", 1)[-1])
         rest = rest[found.end():]
     if not images and not files:
         return text, [], []
@@ -553,7 +571,7 @@ def read_message_image(config, session_id, reference, offset, length):
     # Only the host can select the transcript, never a path from the phone.
     try:
         if reference.startswith("a."):
-            return read_attachment(reference, offset, length)
+            return read_attachment(reference, offset, length) if reference.startswith("a." + session_id + ".") else {}
         origin, position, index, _ = reference.split(".")
         position, index = int(position), int(index)
         path = frozen_transcript(connection_for(session_id, config)[1]) if origin == "f" else session_transcript(config, session_id)
@@ -1092,7 +1110,7 @@ def view(config, session_id, path=None, reader=None):
         if waiting := [item for item in waiting if item.get("id") not in shown and isinstance(item.get("text"), str)]:
             turns[-1]["items"] = [*turns[-1].get("items", []), *({"type": "user", "id": item["id"], "text": item["text"], "waiting": True} for item in waiting)]
     for turn in turns:
-        turn["prompt"], images, files = take_attachments(turn["prompt"])
+        turn["prompt"], images, files = take_attachments(turn["prompt"], config, session_id)
         if images:
             turn["prompt_images"] = [*turn.get("prompt_images", []), *images]
         if files:
@@ -1100,7 +1118,7 @@ def view(config, session_id, path=None, reader=None):
         for index, item in enumerate(turn.get("items", [])):
             if item["type"] != "user":
                 continue
-            text, images, files = take_attachments(item["text"])
+            text, images, files = take_attachments(item["text"], config, session_id)
             if images or files:
                 images = [*item.get("images", []), *images]
                 turn["items"][index] = {**item, "text": text, **({"images": images} if images else {}), **({"files": files} if files else {})}

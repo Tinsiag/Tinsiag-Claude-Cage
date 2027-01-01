@@ -21,11 +21,20 @@ try {
   };
   const host = {listed: true, features: ["live", "chat"], problem: null, open: one, busy: false, draft: false, choice: false, page: "chat", seq: 1};
   const commands = [], waiting = new Set();
+  const photo = "a.c4a7c4a7-0000-4000-8000-000000000000." + "a".repeat(32) + ".png";
+  const reads = [];
+  const pixels = await page.evaluate(() => [32, 640].map(width => {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = width / 2;
+    canvas.getContext("2d").fillRect(0, 0, width, width / 2);
+    return canvas.toDataURL().split(",")[1];
+  }));
   const list = () => Object.entries(chats).map(([id, chat]) => ({id, title: chat.title}));
   const snapshot = () => {
     const chat = chats[host.open], shown = host.page === "chat" ? chat.turns : [];
     return {page: host.page, chat: host.page === "chat" ? host.open : "", title: host.page === "chat" ? chat.title : "", busy: host.busy, can_send: host.page !== "other", draft: host.draft, choice: host.choice,
-      model: "Opus", earlier: host.page === "chat" && chat.older.length > 0, live: {epoch, seq: host.seq}, order: shown.map(t => t.id), turns: shown, chats: host.listed ? list() : []};
+      model: host.model || "Opus", earlier: host.page === "chat" && chat.older.length > 0, live: {epoch, seq: host.seq}, order: shown.map(t => t.id), turns: shown, chats: host.listed ? list() : []};
   };
   const changed = () => { host.seq++; for (const wake of waiting) wake(); waiting.clear(); };
   await page.route("**/api/**", async route => {
@@ -39,9 +48,18 @@ try {
       return route.fulfill(answer).catch(() => {}); // The phone may have left.
     }
     const command = req.postDataJSON();
+    if (command.op === "media") {
+      const {image, offset, thumbnail} = command.media;
+      if (command.chat !== host.open || image !== photo) return route.fulfill({status: 403});
+      reads.push([command.chat, Boolean(thumbnail)]);
+      const bytes = Buffer.from(pixels[thumbnail ? 0 : 1], "base64");
+      return route.fulfill({json: {mime: "image/png", version: image, size: bytes.length, data: bytes.subarray(offset).toString("base64")}});
+    }
     commands.push(command);
     if (command.op === "attach") return route.fulfill({json: {start: {upload_id: "u", chunk_size: 45056}, chunk: {received: 4}, finish: {ok: true, path: "/stored/a.txt"}}[command.upload.op]});
     if (host.refuse) return route.fulfill({status: 409, contentType: "text/plain; charset=utf-8", body: host.refuse});
+    if (command.op === "models") return route.fulfill({json: {models: ["Opus", "Test 7.1"]}});
+    if (command.op === "model") host.model = command.model;
     if (command.op === "open") Object.assign(host, {open: command.chat, page: "chat"});
     if (command.op === "new") host.page = "new";
     if (command.op === "list") Object.assign(host, {page: "new", listed: true});
@@ -66,6 +84,15 @@ try {
   await page.getByRole("button", {name: "周末计划"}).click();
   await article("回复").nth(1).waitFor();
   assert.deepEqual(commands, [], "the open chat needs no switch");
+  const modelButton = page.locator(".chat-status .chat-model");
+  await modelButton.click();
+  await page.getByRole("button", {name: "Test 7.1"}).click();
+  await modelButton.filter({hasText: "Test 7.1"}).waitFor();
+  assert.deepEqual(commands.map(c => [c.op, c.chat, c.model]), [["models", one, undefined], ["model", one, "Test 7.1"]]);
+  host.refuse = "未能确认模型已切换，请检查电脑上的模型按钮。";
+  await modelButton.click();
+  await page.getByText(host.refuse).waitFor();
+  host.refuse = "";
 
   // Earlier messages appear above the line being read.
   const box = page.locator(".desktop-transcript");
@@ -88,6 +115,8 @@ try {
   host.refuse = "";
   await send.click();
   await page.getByRole("button", {name: "停止回复"}).waitFor();
+  assert.ok(await modelButton.isDisabled());
+  await page.getByText("等当前回复结束再切换").waitFor();
   const sent = commands.filter(c => c.op === "send");
   assert.deepEqual(sent.map(c => [c.chat, c.text]), [[one, "你好\n第二行"], [one, "你好\n第二行"]]);
   assert.notEqual(sent[0].id, sent[1].id);
@@ -116,6 +145,17 @@ try {
   assert.deepEqual([commands.at(-1).text, commands.at(-1).now], ["换个说法", true]);
   await page.getByRole("button", {name: "停止回复", exact: true}).click();
   await send.waitFor();
+
+  // A chat has no CLI session ID. Both reads belong to the open chat.
+  chats[one].turns.at(-1).prompt_images = [photo];
+  changed();
+  await page.waitForFunction(() => document.querySelector(".desktop-transcript .message-image img")?.naturalWidth === 32);
+  await page.locator(".desktop-transcript .message-image").click();
+  await page.waitForFunction(() => document.querySelector("dialog[open] img")?.naturalWidth === 640);
+  assert.deepEqual(reads, [[one, true], [one, false]]);
+  await page.getByRole("dialog", {name: "查看图片"}).getByRole("button", {name: "关闭", exact: true}).click();
+  await page.locator(".message-image-dialog").waitFor({state: "detached"});
+  assert.equal(await heading.innerText(), chats[one].title);
 
   // What only the computer can settle blocks sending.
   await field.fill("稍后再发");

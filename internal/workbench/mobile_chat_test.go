@@ -19,6 +19,51 @@ import (
 
 const testChat = "11111111-1111-4111-8111-111111111111"
 
+func TestDesktopChatModel(t *testing.T) {
+	command := desktopChatCommand{ID: uuid.NewString(), Op: "model", Chat: testChat, Model: "Example 7.1"}
+	if !command.valid() || !(desktopChatCommand{ID: command.ID, Op: "models"}).valid() {
+		t.Fatal("valid model commands refused")
+	}
+	for _, value := range []string{"", " ", "Example\n7", "Example\x00", strings.Repeat("a", 241)} {
+		bad := command
+		bad.Model = value
+		if bad.valid() {
+			t.Fatalf("accepted %q", value)
+		}
+	}
+	for _, op := range []string{"models", "stop", "send"} {
+		bad := command
+		bad.Op, bad.Chat = op, ""
+		if op == "send" {
+			bad.Text = "message"
+		}
+		if bad.valid() {
+			t.Fatalf("accepted model on %s", op)
+		}
+	}
+	window := desktopChat{header: desktopChatHeader{Page: "chat", Chat: testChat}, models: []string{command.Model}}
+	if window.checkModel(command) != "" {
+		t.Fatal("listed model refused")
+	}
+	command.Model = ".*"
+	if window.checkModel(command) != "model_missing" {
+		t.Fatal("unlisted model accepted")
+	}
+	window.header.Busy = true
+	if window.checkModel(command) != "model_busy" {
+		t.Fatal("busy chat accepted")
+	}
+	command.Chat = ""
+	if window.checkModel(command) != "model_changed" {
+		t.Fatal("changed chat accepted")
+	}
+	for reason, detail := range map[chatFailure]string{"model_button": "模型按钮", "model_menu": "模型菜单", "model_missing": "列表", "model_busy": "等当前回复结束", "model_unconfirmed": "未能确认", "model_changed": "切换聊天"} {
+		if !strings.Contains(reason.Error(), detail) || reason.status() != http.StatusConflict {
+			t.Errorf("%s: %s", string(reason), reason.Error())
+		}
+	}
+}
+
 func TestDesktopChatHelper(t *testing.T) {
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -264,6 +309,60 @@ func TestDesktopChatRequestsAreChecked(t *testing.T) {
 	}
 	if len(f.started) != 0 {
 		t.Error("an invalid request started a follower")
+	}
+}
+
+func TestDesktopChatImageScope(t *testing.T) {
+	key := "a." + chatAttachments + "." + strings.Repeat("b", 32) + ".png"
+	command := desktopChatCommand{ID: uuid.NewString(), Op: "media", Chat: testChat, Media: &mediaChunkRequest{Image: key, Thumbnail: true}}
+	if !command.valid() {
+		t.Fatal("valid thumbnail refused")
+	}
+	for _, bad := range []mediaChunkRequest{
+		{Image: "../../project.png"}, {Image: strings.Replace(key, chatAttachments, testChat, 1)},
+		{Image: key, Reference: "other.png"}, {Image: key, Offset: -1},
+		{Image: key, Offset: 1}, {Image: key, Offset: 1, Version: key, Thumbnail: true},
+	} {
+		command.Media = &bad
+		if command.valid() {
+			t.Errorf("invalid media request accepted: %+v", bad)
+		}
+	}
+	c := &desktopChat{}
+	m := &desktopChats{current: c}
+	if err := c.merge([]byte(chatLine(`{"id":"a","prompt_images":["`+key+`"]}`, ""))); err != nil {
+		t.Fatal(err)
+	}
+	if m.showingImage(testChat, key) != c || m.showingImage(uuid.NewString(), key) != nil || m.showingImage(testChat, key+"x") != nil {
+		t.Fatal("image was not scoped to the displayed chat and message")
+	}
+	if err := c.merge([]byte(chatLine(`{"id":"a","prompt":"edited"}`, ""))); err != nil || m.showingImage(testChat, key) != nil {
+		t.Fatal("removed picture remained readable", err)
+	}
+}
+
+func TestDesktopChatImageRequiresPairedPhoneAndCurrentMessage(t *testing.T) {
+	f := newChatFixture(t)
+	key := "a." + chatAttachments + "." + strings.Repeat("b", 32) + ".jpg"
+	command := desktopChatCommand{ID: uuid.NewString(), Op: "media", Chat: testChat, Media: &mediaChunkRequest{Image: key}}
+	data, _ := json.Marshal(command)
+	if w := f.do("POST", "", string(data), ""); w.Code != http.StatusForbidden {
+		t.Fatal("unpaired request", w.Code)
+	}
+	if w := f.send(command); w.Code != http.StatusForbidden || len(f.started) != 0 {
+		t.Fatal("an image read started the desktop", w.Code)
+	}
+	f.reports <- chatLine(`{"id":"a","prompt_images":["`+key+`"]}`, "")
+	if w := f.get("?live=1"); w.Code != http.StatusOK {
+		t.Fatal(w.Code)
+	}
+	command.Media.Version = "stale"
+	if w := f.send(command); w.Code != http.StatusConflict || len(f.commands) != 0 {
+		t.Fatal("stale read went to the window", w.Code)
+	}
+	command.Chat = uuid.NewString()
+	if w := f.send(command); w.Code != http.StatusForbidden {
+		t.Fatal("another chat could read the picture", w.Code)
 	}
 }
 

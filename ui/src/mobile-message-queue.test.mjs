@@ -7,7 +7,10 @@ import {
   canEditDraft,
   canSendImmediately,
   dequeueMessage,
+  desktopEchoed,
+  desktopReceipt,
   enqueueMessage,
+  reconcileDesktopReceipts,
   reconcileDispatchError,
   reconcileQueueWithSnapshot,
   removeQueuedMessage,
@@ -362,6 +365,47 @@ test("a message Claude Desktop refused stays first, gets a new number and waits 
   // Without an answer it may have gone out: the same number asks once more.
   const lost = reconcileDispatchError({ error: { status: 503 }, item, draft: "", queue: [] });
   assert.deepEqual([lost.keepPending, lost.uncertain, lost.queue], [true, true, []]);
+});
+
+test("Desktop supplements wait for the POST but not the end of the turn", () => {
+  const later = { request_id: "later" }, first = { request_id: "one", note: true }, second = { request_id: "two", note: true };
+  const queue = enqueueMessage(enqueueMessage([later], first, true), second, true);
+  assert.deepEqual(queue, [first, second, later]);
+  assert.deepEqual(enqueueMessage([later], first), [later, first]);
+  const state = { ...idleState(), desktop: true, session: { can_send: false }, running: true, queueLength: queue.length, note: true };
+  assert.equal(canDrainQueue(state), true);
+  for (const blocked of [{ note: false }, { busy: true }, { confirming: true }, { uncertain: true }, { queuePaused: true },
+    { waitingSync: true }, { readError: "offline" }, { desktop: false, session: { can_send: true } }]) {
+    assert.equal(canDrainQueue({ ...state, ...blocked }), false);
+  }
+});
+
+test("only held Desktop acknowledgements bridge the gap until each transcript echo", () => {
+  const echo = { type: "user", text: "again", waiting: true };
+  const turn = { id: "run", status: "running", items: [{ ...echo, waiting: false }] };
+  const first = desktopReceipt({ request_id: "one", text: "again" }, turn, []);
+  const pending = reconcileDesktopReceipts([first], turn, null, true);
+  assert.equal(pending[0].delivered, undefined, "no receipt during recovery");
+  assert.deepEqual(reconcileDesktopReceipts(pending, turn, "one", false), []);
+  const received = reconcileDesktopReceipts(pending, turn, "one", true);
+  assert.equal(received[0].delivered, true);
+  const second = desktopReceipt({ request_id: "two", text: "again" }, turn, received);
+  const both = reconcileDesktopReceipts([...received, second], turn, "two", true);
+  assert.equal(both.length, 2);
+  const next = { ...turn, items: [...turn.items, echo] };
+  assert.equal(desktopEchoed(first, next), true);
+  assert.deepEqual(reconcileDesktopReceipts(pending, next, "one", true), [], "live echo before HTTP");
+  const remaining = reconcileDesktopReceipts(both, next);
+  assert.deepEqual(remaining.map(entry => entry.request_id), ["two"]);
+  assert.deepEqual(reconcileDesktopReceipts(remaining, { ...next, items: [...next.items, echo] }), []);
+  assert.deepEqual(reconcileDesktopReceipts(remaining, { ...turn, status: "completed" }), []);
+  assert.deepEqual(reconcileDesktopReceipts(remaining, { ...turn, id: "other" }), []);
+  const photo = desktopReceipt({ request_id: "photo", text: 'photo\n\n<attached_image path="/x/cli-attachments/one/file.png" />' }, turn, []);
+  assert.equal(desktopEchoed(photo, { ...turn, items: [{ ...echo, text: "" }] }), true);
+  assert.equal(desktopEchoed(photo, { ...turn, items: [{ type: "user", text: "photo", images: ["img"] }] }), true);
+  const another = desktopReceipt({ request_id: "another", text: photo.text.replace("photo", "another") }, turn, [photo]);
+  assert.equal(desktopEchoed(another, { ...turn, items: [{ ...echo, text: "" }] }), false);
+  assert.equal(desktopEchoed(another, { ...turn, items: [{ type: "user", text: "photo", images: ["img"] }, { ...echo, text: "" }] }), true);
 });
 
 test("a turn interrupted by a message sent at once does not hold up the queue", () => {

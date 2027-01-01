@@ -31,7 +31,8 @@ class Session(Composer):
         self.config, self.cli_id = pathlib.Path(config), cli_id
         self.found = ("", [])  # in the session's box when it was shown
         self.queued = False  # Claude was at work when the message went out
-        self.index = (home or pathlib.Path.home()) / ".config/Claude/claude-code-sessions"
+        self.home = home or pathlib.Path.home()
+        self.index = self.home / ".config/Claude/claude-code-sessions"
         row = self.registration()
         # Desktop also knows sessions it does not run now, and starts them
         # again. One it cannot take is then simply continued elsewhere.
@@ -227,6 +228,30 @@ class Session(Composer):
         if target:
             self.ui.press(target)
 
+    def bind_images(self, files):
+        """Keep the cleaned picture under the drop's identity. The transcript
+        can mention the drop as soon as the send button is pressed."""
+        upload = getattr(self.files, "upload_id", None)
+        if not isinstance(upload, str) or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", upload):
+            return []
+        folders = [self.home / ".local/share" / root / "cli-attachments" / self.cli_id for root in ("workbench", "cage")]
+        bound = []
+        for file in files:
+            path, name = pathlib.Path(file["path"]), file["name"]
+            if not (path.parent in folders and re.fullmatch(r"[0-9a-f]{32}\.(png|jpg)", path.name)
+                    and re.fullmatch(r"image-\d+\.(png|jpg)", name) and name.endswith(path.suffix)
+                    and sum(other["name"] == name for other in files) == 1):
+                continue
+            key = hashlib.sha256(f"{self.config}\0{upload}\0{name}".encode()).hexdigest()[:32]
+            alias = path.with_name(key + path.suffix)
+            try:
+                if path.is_file() and path.resolve() == path:
+                    os.link(path, alias)
+                    bound.append({"path": str(alias)})
+            except OSError:
+                pass  # The message can still go out with a file name.
+        return bound
+
     def send(self, text, files=(), now=False):
         before = self.show()
         try:
@@ -235,7 +260,9 @@ class Session(Composer):
                 raise Refused("draft")
             working = self.button("stop", self.box)
             button = self.fill(text, files, r"(send|queue)(?! now)")
+            bound = self.bind_images(files)
             if not self.ui.press(button) or not self.wait(lambda: not self.draft(), 8):
+                discard(bound)
                 raise Refused("unsent")
             self.queued = bool(working)
             discard(files)

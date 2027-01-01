@@ -1,6 +1,8 @@
 import importlib.util
 import json
+import shutil
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -132,6 +134,30 @@ class FakeDesktop:
         return True
 
 
+class ModelDesktop(FakeDesktop):
+    def __init__(self):
+        super().__init__()
+        self.model, self.menu, self.stuck = "Example 7.1", False, False
+        self.options = [self.model, "Other 6", "Settings"]
+
+    def choose(self, model):
+        self.menu = False
+        if not self.stuck:
+            self.model = model
+
+    def application(self):
+        app = super().application()
+        form = app.kids[0].kids[-1].kids[-1]
+        original = form.live
+        form.live = lambda: [*original()[:-1], Node("button", name="Model: " + self.model + " Medium",
+                                                 press=lambda: setattr(self, "menu", not self.menu))]
+        app.kids.append(Node(live=lambda: [Node("div", *[
+            Node("div", xml_roles="menuitem" if name == "Settings" else "menuitemradio", name=name,
+                 press=lambda name=name: self.choose(name))
+            for name in self.options], xml_roles="menu")] if self.menu else []))
+        return app
+
+
 class DesktopChatTests(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
@@ -165,6 +191,35 @@ class DesktopChatTests(unittest.TestCase):
             self.chat.listed, self.chat.area = 0, {}
             return look()
         return again
+
+    def test_model_radio_without_version(self):
+        self.ui = ModelDesktop()
+        self.ui.model = "Example"
+        self.ui.options = ["Example", "Other", "Settings"]
+        self.chat = chat.Chat(self.ui)
+        self.assertEqual(self.chat.models(ONE), ["Example", "Other"])
+        self.chat.models(ONE, "Other")
+        self.assertEqual(self.look()["model"], "Other Medium")
+        self.assertFalse(self.ui.menu)
+
+    def test_model_menu(self):
+        self.ui = ModelDesktop()
+        self.chat = chat.Chat(self.ui)
+        self.ui.draft = "preserve"
+        self.assertEqual(self.chat.run({"op": "models", "chat": ONE, "id": "read"})["models"], self.ui.options[:2])
+        self.assertFalse(self.ui.menu)
+        self.assertEqual(self.run_op("model", chat=ONE, model="Settings"), "model_missing")
+        self.assertFalse(self.ui.menu)
+        self.assertIsNone(self.run_op("model", chat=ONE, model="Other 6"))
+        self.assertEqual(self.look()["model"], "Other 6 Medium")
+        self.assertEqual(self.ui.draft, "preserve")
+        self.ui.stuck = True
+        self.assertEqual(self.run_op("model", chat=ONE, model="Example 7.1"), "model_unconfirmed")
+        self.ui.writing = []
+        count = len(self.ui.pressed)
+        self.assertEqual(self.run_op("model", chat=ONE, model="Example 7.1"), "model_busy")
+        self.assertEqual(self.run_op("models", chat=TWO), "model_changed")
+        self.assertEqual(len(self.ui.pressed), count)
 
     def test_a_reply_becomes_markdown(self):
         code = "if a:\n\techo `date` && $b"
@@ -278,6 +333,48 @@ class DesktopChatTests(unittest.TestCase):
         self.assertTrue(self.look()["draft"])
         self.assertEqual(self.run_op("send", chat=ONE, text="hello"), "draft")
         self.assertEqual(self.ui.chips, ["mine.txt"])
+
+    def test_only_confirmed_chat_photos_survive_as_images(self):
+        folder = Path(tempfile.gettempdir()) / chat.secrets.token_hex(16) / "cli-attachments" / chat.CHAT_ATTACHMENTS
+        folder.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, folder.parent.parent)
+        self.chat.folder = folder
+        photo = folder / ("1" * 32 + ".png")
+        photo.write_bytes(b"picture")
+        document = folder / ("2" * 32) / "notes.txt"
+        document.parent.mkdir()
+        document.write_bytes(b"notes")
+        files = [{"name": "image-1.png", "path": str(photo)}, {"name": "notes.txt", "path": str(document)}]
+        def drop(x, y, files):
+            self.ui.chips.extend(file["name"] for file in files)
+            return True
+        self.chat.files = types.SimpleNamespace(drop=drop)
+        self.assertEqual(self.run_op("send", chat=TWO, text="test", files=files), "changed")
+        self.assertEqual(list(folder.glob("*.json")), [])
+        self.assertIsNone(self.run_op("send", chat=ONE, text="test", files=files))
+        self.assertTrue(photo.exists())
+        self.assertFalse(document.exists())
+        self.look()
+        turn = self.chat.turns(True)[-1]
+        expected = ["a." + chat.CHAT_ATTACHMENTS + "." + photo.name]
+        self.assertEqual(turn["prompt_images"], expected)
+        self.assertEqual(turn["prompt_files"], ["notes.txt"])
+        self.chat = chat.Chat(self.ui)
+        self.chat.folder = folder
+        self.look()
+        self.assertEqual(self.chat.turns(True)[-1]["prompt_images"], expected)
+        self.ui.chats[TWO][1].append(("user", "test"))
+        self.ui.go(TWO)
+        self.look()
+        self.assertNotIn("prompt_images", self.chat.turns(True)[-1])
+        self.ui.go(ONE)
+        self.ui.chats[ONE][1][-1] = ("user", "edited")
+        self.look()
+        self.assertNotIn("prompt_images", self.chat.turns(True)[-1])
+        self.ui.chats[ONE][1][-1] = ("user", "test")
+        photo.unlink()
+        self.look()
+        self.assertNotIn("prompt_images", self.chat.turns(True)[-1])
 
     def test_a_message_can_stop_the_reply_first(self):
         self.assertIsNone(self.run_op("send", chat=ONE, text="one"))

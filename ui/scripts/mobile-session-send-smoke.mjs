@@ -43,9 +43,10 @@ try {
     if (url.pathname.endsWith("/messages")) {
       const body = req.postDataJSON();
       messages.push(body);
+      if (host.postGate) await host.postGate;
       if (host.refuse) return text(...host.refuse);
       if (body.waiting) host.waiting = host.waiting.filter(item => item.id !== body.waiting);
-      else if (host.busy) { if (!body.now) host.waiting.push({type: "user", id: "q" + messages.length, text: body.text, waiting: true}); }
+      else if (host.busy) { if (!body.now && !host.delayEcho) host.waiting.push({type: "user", id: "q" + messages.length, text: body.text, waiting: true}); }
       else { host.busy = true; host.turns.push({id: "n" + messages.length, prompt: body.text, status: "running", items: []}); }
       const reply = {...snapshot(), live: undefined, acknowledged_request_id: body.request_id, held: host.busy};
       setTimeout(changed, 50);
@@ -72,7 +73,8 @@ try {
   assert.ok(await bar.evaluate(e => e.scrollWidth <= e.clientWidth), "the three ways fit a narrow phone");
   await shot("running");
   await page.locator(".composer-field").getByRole("button", {name: "现在补充"}).click();
-  await page.getByText("Claude 完成当前步骤后收到").waitFor();
+  await page.getByText("消息已送达").waitFor();
+  await page.locator(".steered").getByRole("button", {name: "立即发送"}).waitFor();
   assert.deepEqual(clean(messages[0]), {text: "先别提交", note: true, desktop: true});
   assert.equal(await field.inputValue(), "");
   await shot("waiting");
@@ -172,6 +174,32 @@ try {
   await page.waitForFunction(() => !document.querySelector("textarea").value);
   assert.deepEqual(clean(messages.at(-1)), {text: "又回到电脑", note: true, desktop: true});
   assert.deepEqual(opened, []);
+
+  // A second supplement during the POST must reach Desktop this turn. Its
+  // receipt may arrive long before the queue-operation appears in the feed.
+  await queued.waitFor({state: "detached"});
+  const start = messages.length, repeat = "重复补充", submitNote = page.locator(".composer-field").getByRole("button", {name: "现在补充"});
+  let release;
+  host.postGate = new Promise(resolve => { release = resolve; });
+  host.delayEcho = true;
+  await field.fill(repeat); await submitNote.click();
+  await field.fill(repeat); await submitNote.click();
+  await page.getByText("排队中 · 第 1 条").waitFor();
+  assert.equal(messages.length, start + 1);
+  assert.equal(await page.locator(".steered").filter({hasText: repeat}).count(), 0);
+  release();
+  await queued.first().waitFor({state: "detached"});
+  const copies = page.locator(".steered").filter({hasText: repeat});
+  assert.deepEqual(messages.slice(start).map(clean), Array(2).fill({text: repeat, note: true, desktop: true}));
+  assert.notEqual(messages[start].request_id, messages[start + 1].request_id);
+  assert.equal(await copies.getByText("消息已送达").count(), 2);
+  await shot("desktop-receipts");
+  host.delayEcho = false; host.postGate = null;
+  for (let n = 0; n < 2; n++) {
+    host.waiting.push({type: "user", id: "delayed" + n, text: repeat, waiting: true}); changed();
+    await copies.getByRole("button", {name: "立即发送"}).nth(n).waitFor();
+    assert.equal(await copies.count(), 2, "each host echo replaces exactly one receipt");
+  }
 
   // Taken over by choice only, and only once Desktop has finished.
   host.refuse = [422, "Claude Desktop 没有响应这次操作，消息没有发出，请重试。"];

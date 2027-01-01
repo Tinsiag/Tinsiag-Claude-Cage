@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -53,13 +54,14 @@ type desktopChatHeader struct {
 
 type desktopChatReport struct {
 	desktopChatHeader
-	Turns []mobileTurn        `json:"turns"`
-	Order []string            `json:"order"`
-	Chats *[]desktopChatEntry `json:"chats,omitempty"`
-	Ping  bool                `json:"ping,omitempty"`
-	Done  string              `json:"done,omitempty"`
-	Error string              `json:"error,omitempty"`
-	Fail  string              `json:"fail,omitempty"`
+	Turns  []mobileTurn        `json:"turns"`
+	Order  []string            `json:"order"`
+	Chats  *[]desktopChatEntry `json:"chats,omitempty"`
+	Ping   bool                `json:"ping,omitempty"`
+	Done   string              `json:"done,omitempty"`
+	Error  string              `json:"error,omitempty"`
+	Models []string            `json:"models,omitempty"`
+	Fail   string              `json:"fail,omitempty"`
 }
 
 type desktopChatReply struct {
@@ -71,10 +73,11 @@ type desktopChatReply struct {
 }
 
 type desktopChatCommand struct {
-	ID   string `json:"id"`
-	Op   string `json:"op"`
-	Chat string `json:"chat,omitempty"`
-	Text string `json:"text,omitempty"`
+	ID    string `json:"id"`
+	Op    string `json:"op"`
+	Chat  string `json:"chat,omitempty"`
+	Text  string `json:"text,omitempty"`
+	Model string `json:"model,omitempty"`
 	// Now stops the reply under way and sends the message in its place.
 	Now bool `json:"now,omitempty"`
 	// Attached names files that were uploaded for this message.
@@ -82,34 +85,53 @@ type desktopChatCommand struct {
 	Files    []desktopSessionFile `json:"files,omitempty"` // for the helper, never from a phone
 	// Upload is one piece of a file, see receiveAttachment.
 	Upload *mobileDesktopUploadRequest `json:"upload,omitempty"`
+	Media  *mediaChunkRequest          `json:"media,omitempty"`
 	// Again marks a repeated request with the epoch the phone saw first.
 	Again string `json:"again,omitempty"`
 }
 
-// What is attached to a chat goes to Claude with the message. Until then it
-// lies in this folder, next to those of the sessions.
+// The chat helper keeps cleaned phone pictures in this temporary folder.
+// Only references in the currently displayed conversation are readable.
 const chatAttachments = "c4a7c4a7-0000-4000-8000-000000000000"
+
+var chatImage = regexp.MustCompile(`^a\.` + chatAttachments + `\.[0-9a-f]{32}\.(png|jpg)$`)
 
 var chatKey = regexp.MustCompile(`^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|t[0-9a-f]{20})?$`)
 
 func (c desktopChatCommand) valid() bool {
+	if c.Op != "model" && c.Model != "" {
+		return false
+	}
 	if !mobileID(c.ID) || !chatKey.MatchString(c.Chat) || c.Again != "" && !mobileID(c.Again) || c.Files != nil {
 		return false
 	}
-	if c.Op != "send" && (len(c.Attached) > 0 || c.Now) || c.Op != "attach" && c.Upload != nil || len(c.Attached) > maxMobileAttachments {
+	if c.Op != "send" && (len(c.Attached) > 0 || c.Now) || c.Op != "attach" && c.Upload != nil || c.Op != "media" && c.Media != nil || len(c.Attached) > maxMobileAttachments {
 		return false
 	}
 	switch c.Op {
+	case "models":
+		return c.Text == ""
+	case "model":
+		return c.Text == "" && len(c.Model) <= 240 && strings.Join(strings.Fields(c.Model), " ") == c.Model && c.Model != "" && !strings.ContainsRune(c.Model, 0)
 	case "send":
 		return (strings.TrimSpace(c.Text) != "" || len(c.Attached) > 0) && len(c.Text) <= chatTextLimit && utf8.ValidString(c.Text) && !strings.ContainsRune(c.Text, 0)
 	case "attach":
 		return c.Upload != nil && c.Chat == "" && c.Text == ""
+	case "media":
+		m := c.Media
+		return c.Chat != "" && c.Text == "" && c.Again == "" && m != nil && m.Reference == "" && chatImage.MatchString(m.Image) &&
+			m.Offset >= 0 && m.Offset < maxImageBytes && (m.Offset == 0 || !m.Thumbnail && m.Version != "")
 	case "open":
 		return validCLIUUID(c.Chat) && c.Text == ""
 	case "new", "stop", "earlier", "list", "start":
 		return c.Chat == "" && c.Text == ""
 	}
 	return false
+}
+
+type chatOutcome struct {
+	failure string
+	models  []string
 }
 
 // desktopChat is the follower of the one window all paired phones share.
@@ -128,7 +150,8 @@ type desktopChat struct {
 	changed  chan struct{}
 	waiting  int
 	idle     *time.Timer
-	pending  map[string]chan string
+	pending  map[string]chan chatOutcome
+	models   []string
 }
 
 type desktopChats struct {
@@ -136,7 +159,7 @@ type desktopChats struct {
 	current *desktopChat
 	// answers keeps the outcome of recent commands: a phone that lost the
 	// reply repeats the request, and nothing may be sent twice.
-	answers map[string]chan string
+	answers map[string]chan chatOutcome
 	order   []string
 	// stream runs the follower in the environment. Tests replace it.
 	stream func(ctx context.Context, commands <-chan []byte, line func([]byte) error) error
@@ -147,6 +170,18 @@ type chatFailure string
 
 func (f chatFailure) Error() string {
 	switch string(f) {
+	case "model_button":
+		return "找不到 Claude Desktop 输入框旁的模型按钮。"
+	case "model_menu":
+		return "未能读取可选模型，请在电脑上检查模型菜单。"
+	case "model_missing":
+		return "该模型不在当前可选列表中，请重新打开模型菜单。"
+	case "model_unconfirmed":
+		return "未能确认模型已切换，请检查电脑上的模型按钮。"
+	case "model_busy":
+		return "等当前回复结束再切换。"
+	case "model_changed":
+		return "电脑上已切换聊天，请重新打开模型菜单。"
 	case "closed":
 		return "电脑上的 Claude Desktop 没有打开。"
 	case "component":
@@ -202,7 +237,10 @@ func (c *desktopChat) merge(line []byte) error {
 	case report.Done != "":
 		if reply := c.pending[report.Done]; reply != nil {
 			delete(c.pending, report.Done)
-			reply <- report.Error
+			if report.Models != nil {
+				c.models = report.Models
+			}
+			reply <- chatOutcome{report.Error, report.Models}
 		}
 		return nil
 	}
@@ -210,6 +248,9 @@ func (c *desktopChat) merge(line []byte) error {
 	turns, err := mergeTurns(c.turns, report.Turns, report.Order, next)
 	if err != nil {
 		return err
+	}
+	if c.header.Chat != report.Chat || c.header.Page != report.Page || c.header.Model != report.Model || report.Busy {
+		c.models = nil
 	}
 	c.header, c.turns, c.seq = report.desktopChatHeader, turns, next
 	if report.Chats != nil {
@@ -272,7 +313,7 @@ func (s *Server) desktopChat(account context.Context) *desktopChat {
 		return m.current
 	}
 	ctx, cancel := context.WithCancel(s.lifetimeContext())
-	c := &desktopChat{cancel: cancel, commands: make(chan []byte, 8), epoch: uuid.NewString(), pending: map[string]chan string{}}
+	c := &desktopChat{cancel: cancel, commands: make(chan []byte, 8), epoch: uuid.NewString(), pending: map[string]chan chatOutcome{}}
 	m.current = c
 	stream := m.stream
 	if stream == nil {
@@ -306,7 +347,7 @@ func (s *Server) desktopChat(account context.Context) *desktopChat {
 		c.err = err
 		for id, reply := range c.pending {
 			delete(c.pending, id)
-			reply <- "unsent"
+			reply <- chatOutcome{failure: "unsent"}
 		}
 		c.signalLocked()
 	}()
@@ -522,6 +563,10 @@ func (s *Server) mobileChatCommand(w http.ResponseWriter, r *http.Request) {
 		s.receiveAttachment(w, r, *command.Upload, "chat", chatAttachments)
 		return
 	}
+	if command.Op == "media" {
+		s.mobileChatImage(w, r, account, room, command.Chat, *command.Media)
+		return
+	}
 	for _, path := range command.Attached {
 		_, files := desktopAttachments(`<attached_file path="`+path+`" />`, chatAttachments)
 		if len(files) != 1 {
@@ -546,14 +591,26 @@ func (s *Server) mobileChatCommand(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	outcome := s.runChatCommand(account, command)
 	select {
-	case failure := <-outcome:
-		outcome <- failure // for a repeated request
-		if failure != "" {
-			chatError(w, chatFailure(failure))
+	case result := <-outcome:
+		outcome <- result // for a repeated request
+		if result.failure != "" {
+			if result.failure == "unsent" && (command.Op == "models" || command.Op == "model") {
+				chatError(w, chatFailure("model_unconfirmed"))
+				return
+			}
+			chatError(w, chatFailure(result.failure))
+			return
+		}
+		if command.Op == "models" {
+			jsonReply(w, map[string]any{"ok": true, "models": result.models})
 			return
 		}
 		jsonReply(w, map[string]bool{"ok": true})
 	case <-timeout.C:
+		if command.Op == "models" || command.Op == "model" {
+			chatError(w, chatFailure("model_unconfirmed"))
+			return
+		}
 		chatError(w, chatFailure("unsent"))
 	case <-account.Done():
 		http.Error(w, errMobileLocked.Error(), http.StatusLocked)
@@ -563,9 +620,51 @@ func (s *Server) mobileChatCommand(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// A read must neither start a new follower nor operate the Desktop window.
+func (m *desktopChats) showingImage(chat, image string) *desktopChat {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.current
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil || c.header.Page != "chat" || c.header.Chat != chat || !turnsHaveMessageImage(c.turns, image) {
+		return nil
+	}
+	return c
+}
+
+func (s *Server) mobileChatImage(w http.ResponseWriter, r *http.Request, account, room context.Context, chat string, in mediaChunkRequest) {
+	current := s.desktopChats.showingImage(chat, in.Image)
+	if current == nil {
+		http.Error(w, "此图片没有出现在当前聊天中。", http.StatusForbidden)
+		return
+	}
+	if in.Version != "" && in.Version != in.Image {
+		http.Error(w, "文件已变化，请重新加载预览。", http.StatusConflict)
+		return
+	}
+	part, mime, ok := s.loadMessageImage(w, r.Context(), mobileSession{mediaCLI: chatAttachments}, in)
+	if !ok || r.Context().Err() != nil {
+		return
+	}
+	switch {
+	case account.Err() != nil:
+		http.Error(w, errMobileLocked.Error(), http.StatusLocked)
+	case room.Err() != nil:
+		http.Error(w, "手机配对已失效", http.StatusForbidden)
+	case s.desktopChats.showingImage(chat, in.Image) != current:
+		http.Error(w, "聊天已切换，请重新加载预览。", http.StatusConflict)
+	default:
+		jsonReply(w, map[string]any{"mime": mime, "size": part.Size, "version": in.Image, "data": part.Data})
+	}
+}
+
 // runChatCommand passes a command on once and returns where its outcome
 // arrives. The outcome stays there for repetitions of the same request.
-func (s *Server) runChatCommand(account context.Context, command desktopChatCommand) chan string {
+func (s *Server) runChatCommand(account context.Context, command desktopChatCommand) chan chatOutcome {
 	c := s.desktopChat(account)
 	m := &s.desktopChats
 	m.mu.Lock()
@@ -574,9 +673,9 @@ func (s *Server) runChatCommand(account context.Context, command desktopChatComm
 		return outcome
 	}
 	if m.answers == nil {
-		m.answers = map[string]chan string{}
+		m.answers = map[string]chan chatOutcome{}
 	}
-	outcome := make(chan string, 1)
+	outcome := make(chan chatOutcome, 1)
 	m.answers[command.ID] = outcome
 	m.order = append(m.order, command.ID)
 	if len(m.order) > chatAnswers {
@@ -585,7 +684,7 @@ func (s *Server) runChatCommand(account context.Context, command desktopChatComm
 	}
 	// After a restart nobody knows whether the first try was carried out.
 	if command.Op == "send" && command.Again != "" && command.Again != c.epoch {
-		outcome <- "unsent"
+		outcome <- chatOutcome{failure: "unsent"}
 		return outcome
 	}
 	command.Again = ""
@@ -597,16 +696,35 @@ func (s *Server) runChatCommand(account context.Context, command desktopChatComm
 		if !errors.As(c.err, &failure) {
 			failure = "page"
 		}
-		outcome <- string(failure)
+		outcome <- chatOutcome{failure: string(failure)}
 		return outcome
+	}
+	if command.Op == "model" {
+		if failure := c.checkModel(command); failure != "" {
+			outcome <- chatOutcome{failure: failure}
+			return outcome
+		}
 	}
 	select {
 	case c.commands <- data:
 		c.pending[command.ID] = outcome
 	default:
-		outcome <- "page"
+		outcome <- chatOutcome{failure: "page"}
 	}
 	return outcome
+}
+
+func (c *desktopChat) checkModel(command desktopChatCommand) string {
+	if c.header.Chat != command.Chat || c.header.Page == "other" {
+		return "model_changed"
+	}
+	if c.header.Busy {
+		return "model_busy"
+	}
+	if !slices.Contains(c.models, command.Model) {
+		return "model_missing"
+	}
+	return ""
 }
 
 // startDesktopForChat opens Claude Desktop as the picture mode does.

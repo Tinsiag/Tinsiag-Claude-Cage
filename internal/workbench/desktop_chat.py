@@ -26,6 +26,8 @@ OBJECT = "\ufffc"  # stands for an embedded element in accessible text
 DEPTH = 70
 TEXT_LIMIT = 24000
 CHAT = re.compile(r"/chat/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:$|[?#])")
+CHAT_ATTACHMENTS = "c4a7c4a7-0000-4000-8000-000000000000"
+PHOTO = re.compile(r"[0-9a-f]{32}\.(?:png|jpg)")
 NUMBER = re.compile(r"\D*(\d+)\D+(\d+)\D*$")
 BLOCKS = {"p", "ul", "ol", "pre", "table", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "hr"}
 EMBEDDED = {"button", "svg", "time"}
@@ -213,6 +215,7 @@ class Files:
 
     def drop(self, x, y, files):
         """Drop files on a point of the screen, given as parts of its size."""
+        self.upload_id = None
         request = self.call("/start", json.dumps({"kind": "drop", "x": x, "y": y}))
         if not request:
             return False
@@ -226,7 +229,10 @@ class Files:
             if not accepted:
                 self.call("/cancel", json.dumps({"id": request["id"]}))
                 return False
-        return bool(self.call("/finish", json.dumps({"id": request["id"]})))
+        if not self.call("/finish", json.dumps({"id": request["id"]})):
+            return False
+        self.upload_id = request["id"]
+        return True
 
 
 def discard(files):
@@ -485,6 +491,10 @@ class Chat(Composer):
         self.title = self.current = ""
         self.key = ""  # the chat that the known messages belong to
         self.known = {}  # number -> (from the user, prompt or parts, names of files)
+        self.pictures = {}
+        share = pathlib.Path.home() / ".local/share"
+        root = "cage" if not os.path.lexists(share / "workbench") and (share / "cage").is_dir() else "workbench"
+        self.folder = share / root / "cli-attachments" / CHAT_ATTACHMENTS
         self.quiet = ()
         self.settled = 0
         self.chats = None
@@ -589,7 +599,7 @@ class Chat(Composer):
             self.locate()
             self.listed, self.current = now, self.read_list()
         if not self.area:
-            self.known, self.key = {}, ""
+            self.known, self.key, self.pictures = {}, "", {}
             return {"page": "other", "chat": "", "title": "", "busy": False, "can_send": False}
         articles, title = self.articles(), self.heading()
         if title != self.title:  # another chat was opened on the computer
@@ -602,7 +612,7 @@ class Chat(Composer):
             same = [chat["id"] for chat in self.chats or [] if chat["title"] == title]
             key = self.current or (same[0] if len(same) == 1 else "") or "t" + hashlib.sha256(title.encode()).hexdigest()[:20]
         if key != self.key:
-            self.key, self.known, self.quiet = key, {}, ()
+            self.key, self.known, self.quiet, self.pictures = key, {}, (), {}
         names = [NUMBER.match(self.ui.name(a)) for a in articles]
         # Only a finished message carries its number.
         busy = bool(self.compose_button("stop ")) or bool(names and not names[-1])
@@ -639,13 +649,65 @@ class Chat(Composer):
             first -= 1
         self.known = {n: m for n, m in self.known.items() if n >= first}
 
+    def picture_index(self, number, prompt):
+        # Never use a file name or URL from the accessibility tree as a path.
+        # An edited message must not inherit the old message's pictures.
+        digest = hashlib.sha256(f"{self.key}\0{number}\0{prompt}".encode()).hexdigest()
+        return self.folder / (digest + ".json")
+
+    def keep_pictures(self, chat, number, text, files):
+        """Only a confirmed send binds a cleaned upload to a chat article."""
+        entry = self.known.get(number)
+        if (not files or not entry or not entry[0] or not self.key or self.folder.is_symlink()
+                or (chat and self.key != chat) or (text and not same_text(entry[1], text[:TEXT_LIMIT]))):
+            return files
+        photos, discardable = {}, []
+        for file in files:
+            path = pathlib.Path(file["path"])
+            if path.parent == self.folder and PHOTO.fullmatch(path.name):
+                photos[file["name"]] = path.name
+            else:
+                discardable.append(file)
+        if photos:
+            index = self.picture_index(number, entry[1])
+            self.pictures[index] = photos
+            # A title-derived key is not a chat ID. Never restore it in a
+            # different window. The normal temporary-upload sweep removes
+            # both pictures and indexes; neither contains the prompt.
+            if not self.key.startswith("t"):
+                try:
+                    with index.open("x", encoding="ascii") as out:
+                        json.dump(photos, out)
+                except OSError:
+                    pass
+        return discardable
+
+    def message_pictures(self, number, prompt):
+        index = self.picture_index(number, prompt)
+        if index not in self.pictures:
+            photos = {}
+            if not self.key.startswith("t") and not self.folder.is_symlink() and not index.is_symlink():
+                try:
+                    with index.open(encoding="ascii") as stream:
+                        saved = json.loads(stream.read(1024))
+                    if isinstance(saved, dict):
+                        photos = {k: v for k, v in saved.items() if isinstance(v, str) and PHOTO.fullmatch(v)}
+                except (ValueError, OSError):
+                    pass
+            self.pictures[index] = photos
+        return {k: "a." + CHAT_ATTACHMENTS + "." + v for k, v in self.pictures[index].items()
+                if (self.folder / v).is_file() and not (self.folder / v).is_symlink()}
+
     def turns(self, busy):
         turns = []
         for number in sorted(self.known):
             mine, content, files = self.known[number]
             if mine or not turns:
                 start = number if mine else number - 1
-                turns.append({"id": "%s.%d" % (self.key, start), "prompt": content if mine else "", "status": "completed", "items": [], **({"prompt_files": files} if files else {})})
+                pictures = self.message_pictures(number, content) if mine else {}
+                names = [name for name in files if name not in pictures]
+                turns.append({"id": "%s.%d" % (self.key, start), "prompt": content if mine else "", "status": "completed", "items": [],
+                              **({"prompt_files": names} if names else {}), **({"prompt_images": list(pictures.values())} if pictures else {})})
             if not mine:
                 turns[-1]["items"].extend(content)
         if turns and busy:
@@ -745,6 +807,97 @@ class Chat(Composer):
                 return
         raise Refused("earlier")
 
+    def model_context(self, chat):
+        header = self.fresh()
+        if header["page"] == "other" or header["chat"] != chat:
+            raise Refused("model_changed")
+        if header["busy"]:
+            raise Refused("model_busy")
+        if header["choice"] or not header["model"]:
+            raise Refused("model_button")
+        return header["model"]
+
+    def model_popup(self):
+        menus = []
+
+        def scan(node, depth=0):
+            if depth > DEPTH:
+                return
+            kind = self.ui.attrs(node).get("xml-roles")
+            if kind in ("navigation", "feed", "article") or self.ui.role(node) == "entry":
+                return
+            if kind in ("menu", "listbox") or self.ui.role(node) in ("menu", "list box"):
+                if self.ui.state(node, "SHOWING"):
+                    menus.append(node)
+                return
+            for child in self.ui.kids(node):
+                scan(child, depth + 1)
+
+        scan(self.app)
+        if len(menus) > 1:
+            raise Refused("model_menu")
+        return menus[0] if menus else None
+
+    def model_options(self, menu, current):
+        def option(node):
+            return (self.ui.attrs(node).get("xml-roles") in ("menuitemradio", "option", "menuitem")
+                    or self.ui.role(node) in ("radio menu item", "menu item", "list item"))
+
+        groups = {True: {}, False: {}}
+        for item in self.every(menu, option):
+            if not self.ui.state(item, "SHOWING") or not self.ui.state(item, "ENABLED"):
+                continue
+            selectable = self.is_role(item, "menuitemradio", "option") or self.ui.role(item) == "radio menu item"
+            name = " ".join(self.ui.name(item).split())
+            label = re.match(r"(?:Claude )?[A-Za-z][\w-]*(?: [A-Za-z][\w-]*)? \d+(?:\.\d+)*(?=\s|$)", name)
+            if not label and not selectable:
+                continue
+            model = label[0] if label else name
+            if not model or len(model) > 60:
+                continue
+            options = groups[selectable]
+            if model in options:
+                raise Refused("model_menu")
+            options[model] = item
+        for options in groups.values():
+            if any(current == name or current.startswith(name + " ") for name in options):
+                return options
+        raise Refused("model_menu")
+
+    def models(self, chat, target=None):
+        current = self.model_context(chat)
+        button = self.compose_button("model: ")
+        if not button or not self.ui.state(button, "ENABLED"):
+            raise Refused("model_button")
+        if self.model_popup() or not self.ui.press(button):
+            raise Refused("model_menu")
+        try:
+            menu = self.wait(self.model_popup, 2)
+            if not menu:
+                raise Refused("model_menu")
+            options = self.model_options(menu, current)
+            if target is None:
+                return list(options)
+            if target not in options:
+                raise Refused("model_missing")
+            if self.model_context(chat) != current:
+                raise Refused("model_unconfirmed")
+            if current == target or current.startswith(target + " "):
+                return
+            if not self.ui.press(options[target]):
+                raise Refused("model_unconfirmed")
+
+            def switched():
+                shown = self.model_context(chat)
+                return shown != current and (shown == target or shown.startswith(target + " "))
+
+            if not self.wait(switched, 3):
+                raise Refused("model_unconfirmed")
+        finally:
+            if self.model_popup() and self.ui.state(button, "SHOWING"):
+                if not self.ui.press(button) or not self.wait(lambda: not self.model_popup(), 1):
+                    raise Refused("model_menu")
+
     def stop(self):
         button = self.compose_button("stop ")
         if button and self.ui.press(button):
@@ -768,7 +921,7 @@ class Chat(Composer):
         before = max(self.known, default=0)
         if not self.ui.press(button) or not self.wait(lambda: self.look()["page"] == "chat" and max(self.known, default=0) > before, 12):
             raise Refused("unsent")
-        discard(files)
+        discard(self.keep_pictures(chat, before + 1, text, files))
 
     def run(self, command):
         op, ident = command.get("op"), command.get("id", "")
@@ -778,6 +931,10 @@ class Chat(Composer):
         try:
             if op == "send":
                 self.send(command.get("chat", ""), command.get("text", ""), command.get("files") or [], bool(command.get("now")))
+            elif op == "models":
+                answer["models"] = self.models(command.get("chat", ""))
+            elif op == "model":
+                self.models(command.get("chat", ""), command["model"])
             elif op == "open":
                 self.open(command["chat"])
             elif op in ("new", "stop", "earlier"):

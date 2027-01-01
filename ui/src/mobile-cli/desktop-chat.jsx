@@ -1,12 +1,12 @@
 import { mobileText } from "./language.mjs";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowUp, ChevronsUp, LoaderCircle, MessageCircle, Monitor, Plus, RefreshCw, Square, Zap } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronsUp, LoaderCircle, MessageCircle, Monitor, Plus, RefreshCw, Square, Zap } from "lucide-react";
 import { chatRequest, accessDenied } from "./transport.mjs";
 import { sessionFailureMessage } from "./session-recovery.mjs";
 import { chatProblem, chatQuery, chatTextLimit, mergeChat, pendingShown, runChatCommand } from "./desktop-chat-state.mjs";
 import { OutgoingMessage, Turn } from "./turn.jsx";
-import { TranscriptContext } from "./transcript";
+import { TranscriptContext } from "./transcript-media";
 import { useTranscriptScroll } from "./transcript-scroll.mjs";
 import { withAttachments } from "./attachments.mjs";
 import { AttachmentButton, AttachmentTray, useAttachments } from "./attachment-bar.jsx";
@@ -59,10 +59,14 @@ export function useDesktopChat({ enabled, refresh, onDenied }) {
     if (busy.current) return false;
     busy.current = true; setWorking({ op, ...values }); setFailure("");
     try {
-      await runChatCommand({
+      const result = await runChatCommand({
         command: { id: crypto.randomUUID(), op, ...values }, epoch: latest.current?.live?.epoch,
         send: body => chatRequest("", { body }), wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
       });
+      if (op === "models") {
+        if (!result?.models?.length) throw new Error(mobileText("未能读取可选模型，请在电脑上检查模型菜单。"));
+        return result.models;
+      }
       if (op === "start") { setProblem({ kind: "opening" }); setReload(n => n + 1); }
       return true;
     } catch (error) {
@@ -115,7 +119,32 @@ export function DesktopChats({ chat, ready, onShow, onPicture }) {
   </section>;
 }
 
-export function DesktopChat({ chat, drafts, ready, features = [], sheet, onSheet, headerSlot, onOpenWeb, onPicture }) {
+function ChatModel({ chat }) {
+  const { state, working, run } = chat;
+  const dialog = useRef(null);
+  const [models, setModels] = useState([]);
+  const open = async () => {
+    const options = await run("models", { chat: state.chat });
+    if (options && dialog.current) {
+      setModels(options);
+      dialog.current.showModal();
+    }
+  };
+  return <>
+    <button type="button" className="chat-model" aria-haspopup="dialog" aria-label={mobileText("切换模型") + ": " + state.model}
+      disabled={Boolean(working || state.busy || state.choice)} onClick={open}>
+      <span>{state.model}</span>{working?.op === "models" || working?.op === "model" ? <LoaderCircle size={14} className="spin" /> : <ChevronDown size={14} />}
+    </button>
+    {createPortal(<dialog className="session-dialog chat-model-dialog" ref={dialog} aria-label={mobileText("切换模型")}>
+      <h2>{mobileText("切换模型")}</h2>
+      {models.map(model => <button type="button" key={model} aria-pressed={state.model === model || state.model.startsWith(model + " ")}
+        onClick={() => { dialog.current.close(); void run("model", { chat: state.chat, model }); }}>{model}</button>)}
+      <footer><button type="button" onClick={() => dialog.current.close()}>{mobileText("取消")}</button></footer>
+    </dialog>, document.body)}
+  </>;
+}
+
+export function DesktopChat({ chat, drafts, ready, features = [], sheet, onSheet, headerSlot, onOpenWeb, onPicture, preview, onPreview }) {
   const { state, problem, working, failure, setFailure, run } = chat;
   const [draft, setDraft] = useState(() => drafts.get(draftKey)?.text || "");
   const [pending, setPending] = useState(null);
@@ -123,7 +152,7 @@ export function DesktopChat({ chat, drafts, ready, features = [], sheet, onSheet
   denied.current = chat.onDenied;
   const canAttach = features.includes("files"), canHurry = features.includes("now");
   const attachments = useAttachments({ files: true, upload: uploadToChat });
-  const context = useMemo(() => ({ sessionID: "", openWeb: onOpenWeb }), [onOpenWeb]);
+  const context = useMemo(() => ({ chatID: state?.chat, openWeb: onOpenWeb }), [state?.chat, onOpenWeb]);
   const turns = state?.turns || [], last = turns.at(-1);
   const showPending = pendingShown(pending, last);
   const switching = working?.op === "open" || working?.op === "new";
@@ -180,7 +209,8 @@ export function DesktopChat({ chat, drafts, ready, features = [], sheet, onSheet
   const header = <>
     <div className="chat-header chat-header--inline"><div className="chat-heading">
       <h1 title={title}>{title}</h1>
-      {state && <p className={"chat-status " + tone} role="status"><i /><span>{busy ? mobileText("正在回复") : blocked ? mobileText("需要在电脑上处理") : "Claude Desktop"}</span>{state.model && <span className="chat-project">{state.model}</span>}</p>}
+      {state && <p className={"chat-status " + tone} role="status"><i /><span>{busy ? mobileText("等当前回复结束再切换") : blocked ? mobileText("需要在电脑上处理") : "Claude Desktop"}</span>
+        {state.model && <ChatModel key={[state.live.epoch, state.chat, state.model, busy, state.choice].join(":")} chat={chat} />}</p>}
     </div></div>
     <button type="button" className="icon-button" aria-label={mobileText("打开画面")} title={mobileText("打开画面")} onClick={onPicture}><Monitor size={20} /></button>
   </>;
@@ -198,7 +228,8 @@ export function DesktopChat({ chat, drafts, ready, features = [], sheet, onSheet
           {state.earlier && <button type="button" className="load-earlier" disabled={Boolean(working)} onClick={() => run("earlier")}>
             {working?.op === "earlier" ? <LoaderCircle size={15} className="spin" /> : <ChevronsUp size={15} />}{mobileText("更早的消息")}</button>}
           {!turns.length && !showPending && <div className="center-message"><MessageCircle size={25} strokeWidth={1.6} /><strong>{mobileText("开始新聊天")}</strong></div>}
-          {turns.map(turn => <Turn key={turn.id} turn={turn} sessionID="" latest={turn === last} answering />)}
+          {turns.map(turn => <Turn key={turn.id} turn={turn} latest={turn === last} answering
+            onDenied={chat.onDenied} preview={preview} onPreview={onPreview} />)}
           {showPending && <article className="message user queued" aria-label={mobileText("正在发送的消息")}>
             <div className="queued-meta"><span>{mobileText("发送中…")}</span></div><OutgoingMessage text={pending.shown} /></article>}
         </TranscriptContext.Provider>}

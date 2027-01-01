@@ -10,7 +10,7 @@ import { notificationTarget } from "./notification-route.mjs";
 import cageLogo from "../logo.png";
 import { accessDenied, request, sessionPath } from "./transport.mjs";
 import { recoverPendingMessage, retryableSessionError, sessionFailureMessage, sessionRetryDelay, sessionRetryLimit } from "./session-recovery.mjs";
-import { activeTurn as active, activeTurnIdForQueue, canDrainQueue, canEditDraft, canSendImmediately, dequeueMessage, enqueueMessage, inDesktop, reconcileDispatchError, reconcileQueueWithSnapshot, refusedByDesktop, removeQueuedMessage, shouldRetryOnQueueAction } from "./message-queue.mjs";
+import { activeTurn as active, activeTurnIdForQueue, canDrainQueue, canEditDraft, canSendImmediately, dequeueMessage, desktopEchoed, desktopReceipt, enqueueMessage, inDesktop, reconcileDesktopReceipts, reconcileDispatchError, reconcileQueueWithSnapshot, refusedByDesktop, removeQueuedMessage, shouldRetryOnQueueAction } from "./message-queue.mjs";
 import { SessionActionDialog, relativeTime, sortSessions } from "./session-row";
 import { ArchivedSessions } from "../cli-sessions";
 import { SessionAccount } from "../session-account";
@@ -18,7 +18,7 @@ import { PausedSession } from "../paused-session";
 import { useTranslation } from "../interface-language.mjs";
 import "./mobile.css";
 import { IconHints } from "../icon-hints.jsx";
-import { TranscriptContext } from "./transcript";
+import { TranscriptContext } from "./transcript-media";
 import { DetailContext, DetailSheet, Sheet, stepLabel, stepTarget } from "./steps";
 import { currentStep, mergeLive, turnItems, withAcknowledged } from "./live-session.mjs";
 import { withAttachments } from "./attachments.mjs";
@@ -388,6 +388,11 @@ function App() {
       onSession={(path,id) => {open(path,id,true); setDrawer(false);}} expanded={expanded}
       toggle={(path,next) => setExpanded(previous => new Map(previous).set(path,next))} />}
   </>;
+  const openPreview = image => {
+    // Back closes the viewer. Keep the image reference out of stored history.
+    saveRoute(current, true);
+    setCurrent({...current, preview:image});
+  };
   return <main className={["mobile-app", phoneWorkspace && "phone-workspace", nativePhone && "native-phone", wideWorkspace && "tablet-workspace"].filter(Boolean).join(" ")}>
     <header className="topbar workspace-topbar">
       {phoneWorkspace
@@ -423,17 +428,13 @@ function App() {
           : current.displayID ? null
           : chatting
             ? canChat ? <DesktopChat chat={desktopChat} drafts={drafts.current} ready={catalog.ready} headerSlot={phoneWorkspace ? headerSlot : null}
+                preview={current.preview} onPreview={openPreview}
                 features={catalog.features || []} sheet={current.sheet} onSheet={target => { saveRoute(current, true); setCurrent({...current, sheet:target}); }}
                 onOpenWeb={url => selectTool("browser", true, url)} onPicture={() => selectTool("desktop")} />
               : <Empty icon={MessageCircle} title={mobileText("暂时不能查看聊天")}>{mobileText("请先更新电脑上的 Cage。")}</Empty>
           : session
             ? <Chat key={session} id={session} drafts={drafts.current} ready={catalog.ready} visible={visible} refresh={refresh}
-              preview={current.preview} onPreview={image => {
-                // A Back action should close the viewer without re-opening the
-                // conversation. Keep the image reference out of stored history.
-                saveRoute(current, true);
-                setCurrent({...current, preview:image});
-              }}
+              preview={current.preview} onPreview={openPreview}
               features={catalog.features || []} projectName={project?.name || ""}
               sheet={current.sheet} onSheet={target => {
                 // Back closes the sheet, like the image viewer.
@@ -480,6 +481,8 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
   const [queuePaused, setQueuePaused] = useState(() => Boolean(drafts.get(id)?.paused && drafts.get(id)?.queue?.length));
   const [waitingSync, setWaitingSync] = useState(false);
   const [pendingMessage, setPendingMessage] = useState(() => drafts.get(id)?.pending || null);
+  const [receipts, setReceipts] = useState(() => drafts.get(id)?.receipts || []);
+  const receiptsRef = useRef(receipts);
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(() => !!drafts.get(id)?.pending);
   const [reload, setReload] = useState(0);
@@ -527,8 +530,10 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     const queueList = nextQueue || [];
     const paused = Boolean(nextPaused && queueList.length > 0);
     const waitingTurnId = queueList.length > 0 && !paused ? nextWaitingTurnId || null : null;
-    if (nextText || nextPending || queueList.length > 0) {
-      drafts.set(id, { text: nextText, pending: nextPending || null, queue: queueList, paused, waitingTurnId });
+    const received = receiptsRef.current;
+    setReceipts(received);
+    if (nextText || nextPending || queueList.length > 0 || received.length) {
+      drafts.set(id, { text: nextText, pending: nextPending || null, queue: queueList, paused, waitingTurnId, receipts: received });
     } else {
       drafts.delete(id);
     }
@@ -540,10 +545,15 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
   const accept = useCallback((snapshot, expectedGeneration) => {
     if (!live.current || snapshot?.id !== id) return;
     const current = latest.current;
+    const held = snapshot.held;
     if (current?.live && !snapshot.live) snapshot = { ...withAcknowledged(current, snapshot), acknowledged_request_id: snapshot.acknowledged_request_id };
     if (current && snapshot.generation !== current.generation && expectedGeneration !== current.generation) return;
     const stale = Boolean(current && snapshot.generation === current.generation && snapshot.revision < current.revision);
     const acked = Boolean(submission.current && (snapshot.acknowledged_request_id === submission.current.request_id || snapshot.turns?.some((turn) => turn.id === submission.current.request_id)));
+    const previousReceipts = receiptsRef.current;
+    if (previousReceipts.length) {
+      receiptsRef.current = reconcileDesktopReceipts(previousReceipts, (stale ? current : snapshot).turns?.at(-1), acked && submission.current.request_id, held);
+    }
     if (acked) {
       submission.current = null;
       conflictIdRef.current = null;
@@ -576,7 +586,7 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
         queueStateChanged = true;
       }
     }
-    if (acked || queueStateChanged) {
+    if (acked || queueStateChanged || previousReceipts !== receiptsRef.current) {
       persistDraftState(draftRef.current, submission.current, queueRef.current, nextPaused, nextWaitingTurnId);
     }
     if (stale) return;
@@ -733,6 +743,7 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     conflictIdRef.current = next.conflictId;
     setRefused(Boolean(next.refused));
     if (!next.keepPending) {
+      if (receiptsRef.current.length) receiptsRef.current = removeQueuedMessage(receiptsRef.current, item.request_id);
       submission.current = null;
       setPendingMessage(null);
     }
@@ -774,6 +785,10 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
       follow.current = true;
       const generation = latest.current?.generation;
       if (item.now) hurried.current = latest.current?.turns?.at(-1)?.id || "";
+      const turn = latest.current?.turns?.at(-1);
+      if (item.desktop && active(turn?.status)) {
+        receiptsRef.current = [...receiptsRef.current, desktopReceipt(item, turn, receiptsRef.current)];
+      }
       submission.current = item;
       setPendingMessage(item);
       if (queueRef.current.length > 0 && !queuePausedRef.current) {
@@ -849,6 +864,7 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
       ready,
       session,
       desktop: throughDesktop,
+      note: queue[0]?.note,
       running,
       busy: busy || actionBusy.current,
       confirming,
@@ -888,8 +904,9 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     submitLatest.current(withAttachments(draftRef.current.trim() || words, stored), now);
   };
   const submit = async (text, now) => {
-    const steering = (now || steer) && running && reachable && !(actionBusy.current || busy || confirming || uncertain || readError);
-    const item = { request_id: crypto.randomUUID(), text, ...(steering ? { note: true, ...(now ? { now: true } : {}) } : {}) };
+    const supplement = (now || steer) && running && reachable;
+    const steering = supplement && !(actionBusy.current || busy || confirming || uncertain || readError);
+    const item = { request_id: crypto.randomUUID(), text, ...(steering || (throughDesktop && supplement) ? { note: true, ...(now ? { now: true } : {}) } : {}) };
     draftRef.current = "";
     setDraft("");
     follow.current = true;
@@ -907,7 +924,7 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
       await dispatchMessage(item);
       return;
     }
-    const nextQueue = enqueueMessage(queueRef.current, item);
+    const nextQueue = enqueueMessage(queueRef.current, item, throughDesktop);
     queueRef.current = nextQueue;
     setQueue(nextQueue);
     if (!waitingTurnIdRef.current && !queuePausedRef.current) {
@@ -959,7 +976,8 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
       }
     } finally { actionBusy.current = false; if (live.current) setBusy(false); }
   };
-  const showPending = Boolean(pendingMessage && !session?.turns?.some((turn) => turn.id === pendingMessage.request_id));
+  const showPending = Boolean(pendingMessage && !session?.turns?.some((turn) => turn.id === pendingMessage.request_id)
+    && !receipts.some(receipt => receipt.request_id === pendingMessage.request_id && desktopEchoed(receipt, last)));
   const willQueue = !canSendImmediately({
     running,
     busy,
@@ -1010,7 +1028,10 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
       {!session && !readError && <Empty icon={LoaderCircle} title={mobileText("正在读取会话…")} />}
       {session && !session.turns?.length && !showPending && !queue.length && <Empty icon={Terminal} title={mobileText("发送第一条消息")}>{mobileText("Claude Code 会在所选项目中处理你的请求。")}</Empty>}
       <TranscriptContext.Provider value={transcriptContext}><DetailContext.Provider value={openDetail}>
-      {session?.turns?.map((turn) => <Turn key={turn.id} turn={turn.approval?.id === decided && turn.approval ? {...turn, approval:null} : turn} sessionID={id} latest={turn.id === last.id} onDenied={onDenied} preview={preview} onPreview={onPreview} onHurry={canHurry && reachable && !busy && turn.id === last.id ? hurryWaiting : undefined} />)}
+      {session?.turns?.map((turn) => <Turn key={turn.id} turn={turn.approval?.id === decided && turn.approval ? {...turn, approval:null} : turn} sessionID={id} desktop={desktopRuns} latest={turn.id === last.id} onDenied={onDenied} preview={preview} onPreview={onPreview} onHurry={canHurry && reachable && !busy && turn.id === last.id ? hurryWaiting : undefined} />)}
+      {receipts.map(receipt => receipt.delivered && <article key={receipt.request_id} className="message user steered" aria-label={mobileText("运行中补充的消息")}>
+        <small>{mobileText("消息已送达")}</small><OutgoingMessage text={receipt.text} />
+      </article>)}
       {showPending && <article className="message user queued" aria-label={mobileText("正在发送的消息")}>
         <div className="queued-meta">
           <span>{uncertain ? (confirming ? mobileText("确认送达中…") : mobileText("送达未确认")) : mobileText("发送中…")}</span>

@@ -1,4 +1,5 @@
 import { mobileText } from "./language.mjs";
+import { splitAttachments } from "./attachments.mjs";
 export const activeTurn = (status) => status === "running" || status === "stopping" || status === "queued";
 export const abnormalTurn = (status) => status === "stopped" || status === "failed" || status === "interrupted";
 
@@ -39,11 +40,49 @@ export function inDesktop(session) {
   return Boolean(session?.claude_desktop || session?.origin === "desktop" && !session.running && session.can_send === false);
 }
 
+// Desktop's transcript assigns its own IDs. Count matching notes from before
+// the POST, so an older copy of the same text cannot stand in for this one.
+function echoCount(turn, receipt) {
+  return (turn?.items || []).filter(item => {
+    if (item.type !== "user") return false;
+    // Queue entries for pictures have no text until Claude reads them.
+    if (item.images?.length || item.files?.length || (item.waiting && !item.text)) return receipt.attached;
+    return item.text === receipt.prompt;
+  }).length;
+}
+
+export function desktopReceipt(message, turn, receipts) {
+  const { text, count, files } = splitAttachments(message.text);
+  const receipt = { request_id: message.request_id, text: message.text, turn: turn.id, prompt: text, attached: Boolean(count || files.length) };
+  const prior = receipts.findLast(entry => entry.turn === turn.id &&
+    (receipt.attached ? entry.attached : !entry.attached && entry.prompt === text));
+  return { ...receipt, occurrence: Math.max(echoCount(turn, receipt), prior?.occurrence || 0) + 1 };
+}
+
+export function desktopEchoed(receipt, turn) {
+  return receipt.turn === turn?.id && echoCount(turn, receipt) >= receipt.occurrence;
+}
+
+// Only an acknowledged, held message needs a temporary copy. A live update
+// can arrive either side of the HTTP receipt. Never add a turn to the feed.
+export function reconcileDesktopReceipts(receipts, turn, acknowledged, held) {
+  const next = [];
+  for (let receipt of receipts) {
+    if (receipt.request_id === acknowledged) {
+      if (!held) continue;
+      receipt = { ...receipt, delivered: true };
+    }
+    if (!receipt.delivered || (activeTurn(turn?.status) && turn.id === receipt.turn && !desktopEchoed(receipt, turn))) next.push(receipt);
+  }
+  return next.length === receipts.length && !acknowledged ? receipts : next;
+}
+
 export function canDrainQueue({
   visible,
   ready,
   session,
   desktop = false,
+  note = false,
   running,
   busy,
   confirming,
@@ -61,7 +100,7 @@ export function canDrainQueue({
     !session.single_turn &&
     !session.paused &&
     (desktop || session.can_send !== false) &&
-    !running &&
+    (!running || (desktop && note)) &&
     !busy &&
     !confirming &&
     !uncertain &&
@@ -93,8 +132,14 @@ export function shouldRetryOnQueueAction({
   return Boolean(readError || connectionError || uncertain);
 }
 
-export function enqueueMessage(queue, item) {
+export function enqueueMessage(queue, item, desktop = false) {
   if (!item?.request_id || queue.some((entry) => entry.request_id === item.request_id)) return queue;
+  // A supplement that waited for an in-flight POST still belongs to this
+  // turn, ahead of messages explicitly scheduled for the next one.
+  if (desktop && item.note) {
+    const later = queue.findIndex(entry => !entry.note);
+    if (later >= 0) return [...queue.slice(0, later), item, ...queue.slice(later)];
+  }
   return [...queue, item];
 }
 

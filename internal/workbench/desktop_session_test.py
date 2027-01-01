@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import sys
@@ -284,6 +285,38 @@ class DesktopSessionTests(unittest.TestCase):
         self.window.lose, self.window.eat = 0, True
         self.assertEqual(self.run_op("send", ONE, text="hello"), {"error": "unsent"})
         self.assertEqual([entry[0] for entry in self.window.log if entry != "answer"], ["send"])
+
+    def test_phone_picture_follows_only_its_successful_drop(self):
+        folder = self.home / ".local/share/workbench/cli-attachments" / ONE
+        folder.mkdir(parents=True)
+        photo = folder / ("a" * 32 + ".png")
+        photo.write_bytes(b"clean pixels")
+        files = [{"name": "image-1.png", "path": str(photo)}]
+        def broker(endpoint, body):
+            if endpoint == "/start":
+                return {"id": TWO}
+            if endpoint.startswith("/upload?"):
+                self.assertEqual(body, b"clean pixels")
+                self.window.at["chips"].append("image-1.png")
+            return {"ok": True}
+        self.files = session.Files()
+        self.files.call = broker
+        alias = folder / (hashlib.sha256(f"{self.config}\0{TWO}\0image-1.png".encode()).hexdigest()[:32] + ".png")
+        self.window.eat = True
+        self.assertEqual(self.run_op("send", ONE, text="first", files=files), {"error": "unsent"})
+        self.assertFalse(alias.exists())
+        self.assertTrue(photo.exists())
+        self.window.at.update(draft="", chips=[], busy=True)
+        self.window.eat = False
+        submit = self.window.submit
+        def checked():
+            self.assertEqual(alias.read_bytes(), b"clean pixels")
+            submit()
+        self.window.submit = checked
+        self.assertEqual(self.run_op("send", ONE, text="again", files=files), {"done": True})
+        self.assertTrue(self.queued)
+        self.assertFalse(photo.exists())
+        self.assertEqual(alias.read_bytes(), b"clean pixels")
 
     def test_sending_at_once(self):
         self.window.at.update(busy=True, queue=["an older one"])
