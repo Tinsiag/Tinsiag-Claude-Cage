@@ -36,7 +36,7 @@ const (
 
 // mobileFeatures tells a phone which newer operations this computer answers.
 // An older phone ignores them, an older computer sends none.
-var mobileFeatures = []string{"live", "steer", "attachments", "options", "chat", "now", "desktop-send", "files"}
+var mobileFeatures = []string{"live", "steer", "attachments", "options", "chat", "now", "desktop-send", "files", "usage"}
 
 type liveCursor struct {
 	Epoch string `json:"epoch"`

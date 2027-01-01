@@ -139,6 +139,7 @@ class ModelDesktop(FakeDesktop):
         super().__init__()
         self.model, self.menu, self.stuck = "Example 7.1", False, False
         self.options = [self.model, "Other 6", "Settings"]
+        self.locked, self.below = {"Settings"}, set()  # not selectable; outside the visible part of the menu
 
     def choose(self, model):
         self.menu = False
@@ -152,8 +153,8 @@ class ModelDesktop(FakeDesktop):
         form.live = lambda: [*original()[:-1], Node("button", name="Model: " + self.model + " Medium",
                                                  press=lambda: setattr(self, "menu", not self.menu))]
         app.kids.append(Node(live=lambda: [Node("div", *[
-            Node("div", xml_roles="menuitem" if name == "Settings" else "menuitemradio", name=name,
-                 press=lambda name=name: self.choose(name))
+            Node("div", xml_roles="menuitem" if name in self.locked else "menuitemradio", name=name,
+                 press=lambda name=name: self.choose(name), states=("VISIBLE",) if name in self.below else ("SHOWING", "VISIBLE"))
             for name in self.options], xml_roles="menu")] if self.menu else []))
         return app
 
@@ -192,6 +193,12 @@ class DesktopChatTests(unittest.TestCase):
             return look()
         return again
 
+    def test_text_for_screen_readers_stays_out_of_a_starting_reply(self):
+        row = Node("div", Node("span", Node("span", text("Figuring"), **{"class": "cds-row-label max-w-full"})),
+                   Node("span", text("running"), **{"class": "sr-only"}), **{"class": "cds-row-line flex"})
+        status = Node("span", text("Claude is thinking"), xml_roles="status", **{"class": "sr-only"})
+        self.assertEqual(self.markdown(Node("div", row, status)), [("thinking", "Figuring")])
+
     def test_model_radio_without_version(self):
         self.ui = ModelDesktop()
         self.ui.model = "Example"
@@ -200,6 +207,20 @@ class DesktopChatTests(unittest.TestCase):
         self.assertEqual(self.chat.models(ONE), ["Example", "Other"])
         self.chat.models(ONE, "Other")
         self.assertEqual(self.look()["model"], "Other Medium")
+        self.assertFalse(self.ui.menu)
+
+    def test_model_menu_with_effort_and_scrolling(self):
+        # The real menu: the effort choices are radio items too, and the last models need scrolling.
+        self.ui = ModelDesktop()
+        self.ui.options = ["Example 7.1 For everyday tasks", "Low", "Medium Recommended", "Max 4\u00d7 or more usage",
+                           "Costly 5.2 Requires usage credits Buy credits", "Other 6", "Old 3"]
+        self.ui.locked, self.ui.below = {self.ui.options[4]}, {"Old 3"}
+        self.chat = chat.Chat(self.ui)
+        self.assertEqual(self.chat.models(ONE), ["Example 7.1", "Other 6", "Old 3"])
+        for name in ("Low", "Costly 5.2"):
+            self.assertEqual(self.run_op("model", chat=ONE, model=name), "model_missing")
+        self.assertIsNone(self.run_op("model", chat=ONE, model="Old 3"))
+        self.assertEqual(self.look()["model"], "Old 3 Medium")
         self.assertFalse(self.ui.menu)
 
     def test_model_menu(self):

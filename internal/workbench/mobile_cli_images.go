@@ -57,7 +57,7 @@ func turnsHaveMessageImage(turns []mobileTurn, key string) bool {
 				Type   string   `json:"type"`
 				Images []string `json:"images"`
 			}
-			if json.Unmarshal(raw, &item) == nil && item.Type == "user" && slices.Contains(item.Images, key) {
+			if json.Unmarshal(raw, &item) == nil && (item.Type == "user" || item.Type == "tool") && slices.Contains(item.Images, key) {
 				return true
 			}
 		}

@@ -350,8 +350,10 @@ class Page:
             if "group/copy" in classes and code:
                 out.append(("text", self.fence(code)))  # the header above it repeats the language
             elif "cds-row-line" in classes:
-                out.append(("thinking", " ".join(self.raw(kid).split())))
-            elif self.find(kid, lambda n: self.tag(n) in BLOCKS):
+                # Beside its label the row has words for screen readers only.
+                label = self.find(kid, lambda n: "cds-row-label" in self.ui.attrs(n).get("class", "").split())
+                out.append(("thinking", " ".join(self.raw(label or kid).split())))
+            elif self.find(kid, lambda n: self.tag(n) in BLOCKS or "cds-row-line" in self.ui.attrs(n).get("class", "").split()):
                 self.blocks(kid, out)
             elif code and "\n" in self.raw(code).strip():
                 out.append(("text", self.fence(code)))
@@ -843,9 +845,12 @@ class Chat(Composer):
             return (self.ui.attrs(node).get("xml-roles") in ("menuitemradio", "option", "menuitem")
                     or self.ui.role(node) in ("radio menu item", "menu item", "list item"))
 
-        groups = {True: {}, False: {}}
+        # The menu holds other choices too, such as the effort. Only models
+        # carry a version, so those stay apart from items without one.
+        groups = {(True, True): {}, (True, False): {}, (False, True): {}}
         for item in self.every(menu, option):
-            if not self.ui.state(item, "SHOWING") or not self.ui.state(item, "ENABLED"):
+            # An item that needs scrolling is VISIBLE but not SHOWING.
+            if not self.ui.state(item, "VISIBLE") or not self.ui.state(item, "ENABLED"):
                 continue
             selectable = self.is_role(item, "menuitemradio", "option") or self.ui.role(item) == "radio menu item"
             name = " ".join(self.ui.name(item).split())
@@ -855,7 +860,7 @@ class Chat(Composer):
             model = label[0] if label else name
             if not model or len(model) > 60:
                 continue
-            options = groups[selectable]
+            options = groups[selectable, bool(label)]
             if model in options:
                 raise Refused("model_menu")
             options[model] = item

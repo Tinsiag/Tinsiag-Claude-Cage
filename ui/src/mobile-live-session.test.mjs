@@ -39,10 +39,10 @@ test("an accepted message appears once before the live answer arrives", () => {
 });
 
 test("steps are grouped between answers and older hosts still render", () => {
-  const items = [{ type: "thinking", text: "x" }, tool("1"), text("a"), tool("2", { name: "Bash", status: "failed" }), { type: "user", text: "wait" }];
+  const items = [{ type: "thinking", text: "x" }, tool("1", { images: ["p", "q"] }), text("a"), tool("2", { name: "Bash", status: "failed" }), { type: "user", text: "wait" }];
   assert.deepEqual(itemGroups(items).map(group => group.kind), ["steps", "text", "steps", "user"]);
   const counts = stepCounts(items.filter(item => item.type !== "text" && item.type !== "user"));
-  assert.deepEqual([counts.thinking, counts.read, counts.command, counts.failed], [1, 1, 1, 1]);
+  assert.deepEqual([counts.thinking, counts.read, counts.command, counts.failed, counts.images], [1, 1, 1, 1, 2]);
   assert.deepEqual(turnItems({ text: "hi", tools: [{ id: "1", name: "Read" }] }), [{ type: "tool", id: "1", name: "Read" }, text("hi")]);
 });
 

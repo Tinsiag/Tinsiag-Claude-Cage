@@ -81,6 +81,7 @@ func (s *Server) mobileSurfaceRoutes(mux desktopclient.RouteRegistrar) {
 	mux.HandleFunc("POST /api/mobile/desktop/{id}/upload", s.serveMobileDesktopUpload)
 	mux.HandleFunc("GET "+mobilelink.ChatPath, s.mobileChatLive)
 	mux.HandleFunc("POST "+mobilelink.ChatPath, s.mobileChatCommand)
+	mux.HandleFunc("GET "+mobilelink.UsagePath, s.mobileChatUsage)
 }
 
 // Keep the private guest profile stable across reconnects to the same enrollment.

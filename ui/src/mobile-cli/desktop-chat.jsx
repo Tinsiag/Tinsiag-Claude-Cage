@@ -11,6 +11,7 @@ import { useTranscriptScroll } from "./transcript-scroll.mjs";
 import { withAttachments } from "./attachments.mjs";
 import { AttachmentButton, AttachmentTray, useAttachments } from "./attachment-bar.jsx";
 import { uploadToChat } from "./session-photos.mjs";
+import { PlanUsage } from "./plan-usage.jsx";
 
 const draftKey = "desktop-chat";
 
@@ -144,7 +145,7 @@ function ChatModel({ chat }) {
   </>;
 }
 
-export function DesktopChat({ chat, drafts, ready, features = [], sheet, onSheet, headerSlot, onOpenWeb, onPicture, preview, onPreview }) {
+export function DesktopChat({ chat, drafts, ready, visible, features = [], sheet, onSheet, headerSlot, onOpenWeb, onPicture, preview, onPreview }) {
   const { state, problem, working, failure, setFailure, run } = chat;
   const [draft, setDraft] = useState(() => drafts.get(draftKey)?.text || "");
   const [pending, setPending] = useState(null);
@@ -238,6 +239,7 @@ export function DesktopChat({ chat, drafts, ready, features = [], sheet, onSheet
       {scroll.behind && here && <button type="button" className="jump-latest" onClick={scroll.jump}><ArrowDown size={16} />{mobileText("回到最新")}</button>}
       {state && failure && <div className="notice" role="alert">{failure}</div>}
       {blocked && <div className="notice" role="status">{blocked}<button type="button" className="action secondary" onClick={onPicture}><Monitor size={15} />{mobileText("打开画面")}</button></div>}
+      <PlanUsage enabled={ready && visible && features.includes("usage")} />
       <AttachmentTray attachments={attachments} />
       <div className={canAttach ? "composer-field with-attach" : "composer-field"}>
         {canAttach && <AttachmentButton attachments={attachments} disabled={!here || !ready || Boolean(working)} open={sheet?.kind === "attach"} onOpen={() => onSheet({ kind: "attach" })} onClose={() => history.back()} />}

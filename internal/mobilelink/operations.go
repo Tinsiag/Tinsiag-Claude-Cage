@@ -22,12 +22,15 @@ const (
 	linkOrigin  = "https://cage-mobile.invalid"
 )
 
-var sessionPath = regexp.MustCompile(`^/api/mobile/cli/sessions/[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}(/messages|/media|/detail|/attachments|/options|/stop|/approval|/open|/continue|/metadata|/account|/delete|/archive|/restore|/purge)?$`)
+var sessionPath = regexp.MustCompile(`^/api/mobile/cli/sessions/[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}(/messages|/media|/detail|/attachments|/options|/stop|/approval|/open|/continue|/metadata|/account|/delete|/archive|/restore|/purge|/usage)?$`)
 
 var surfacePath = regexp.MustCompile(`^/api/mobile/(?:browser|desktop)/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/(frame|action|close|upload)$`)
 
 // ChatPath follows the chat shown in Claude Desktop and works its controls.
 const ChatPath = "/api/mobile/desktop/chat"
+
+// UsagePath reports the plan limits behind that chat.
+const UsagePath = "/api/mobile/desktop/usage"
 
 var epochID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
@@ -98,7 +101,7 @@ func allowed(method string, u *url.URL) bool {
 		switch u.Path {
 		case "/api/mobile/browser/open", "/api/mobile/desktop/open", "/api/mobile/device":
 			return method == http.MethodPost
-		case "/api/mobile/cli/projects":
+		case "/api/mobile/cli/projects", UsagePath:
 			return method == http.MethodGet
 		case "/api/mobile/cli/sessions", "/api/mobile/browser/favorites", "/api/mobile/browser/history":
 			return method == http.MethodGet || method == http.MethodPost
@@ -117,6 +120,9 @@ func allowed(method string, u *url.URL) bool {
 	match := sessionPath.FindStringSubmatch(u.Path)
 	if match == nil {
 		return false
+	}
+	if match[1] == "/usage" {
+		return method == http.MethodGet && u.RawQuery == ""
 	}
 	if match[1] != "" {
 		return method == http.MethodPost && u.RawQuery == ""

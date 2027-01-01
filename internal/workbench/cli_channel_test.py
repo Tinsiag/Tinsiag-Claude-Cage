@@ -1411,6 +1411,48 @@ class ChannelTests(unittest.TestCase):
         path.write_bytes(path.read_bytes().replace(b"Zmlyc3QtaW1hZ2U=", b"c2Vjb25kLWltYWdl"))
         self.assertFalse(load(refs[0]), "a stale reference must not return a replacement image")
 
+    def test_steps_show_the_pictures_their_tools_returned(self):
+        def image(data):
+            return {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
+
+        def call(key, name, **args):
+            return {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": key, "name": name, "input": args}]}}
+
+        def result(key, content):
+            return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": key, "content": content}]}}
+
+        first, second = image("Zmlyc3QtaW1hZ2U="), image("c2Vjb25kLWltYWdl")
+        remote = {"type": "image", "source": {"type": "url", "url": "https://example.invalid/private"}}
+        path = self.history(self.session, self.project, [
+            {"type": "user", "message": {"content": "截图看看"}},
+            call("a", "mcp__computer__screenshot"),
+            result("a", [{"type": "text", "text": "屏幕"}, first, remote, second]),
+            call("b", "Read", file_path="/x.png"),
+            result("b", [second] * 30),
+            call("c", "Bash", command="ls"),
+            result("c", "没有图片"),
+            {"type": "assistant", "message": {"content": "看完了"}},
+        ])
+        config = self.home / ".claude"
+        turn = channel.view(config, self.session)["turns"][0]
+        shot, read, command = [item for item in turn["items"] if item["type"] == "tool"]
+
+        def load(key):
+            return channel.read_message_image(config, self.session, key, 0, 64).get("data")
+        self.assertEqual([load(ref) for ref in shot["images"]], ["Zmlyc3QtaW1hZ2U=", "c2Vjb25kLWltYWdl"])
+        self.assertEqual(len(read["images"]), channel.STEP_IMAGES_LIMIT)
+        self.assertEqual(len(set(shot["images"] + read["images"])), 2 + channel.STEP_IMAGES_LIMIT)
+        self.assertNotIn("images", command)
+        self.assertNotIn("images", turn)
+        self.assertNotIn("prompt_images", turn)
+        self.assertNotIn("Zmlyc3QtaW1hZ2U=", json.dumps(turn))
+        self.assertNotIn("example.invalid", json.dumps(turn))
+        origin, position, _, digest = shot["images"][0].split(".")
+        for place in ("0", "0-0", "0-2", "0-9", "0-1-0", "0-", "-1", "x"):
+            self.assertIsNone(load(".".join((origin, position, place, digest))), place)
+        path.write_bytes(path.read_bytes().replace(b"Zmlyc3QtaW1hZ2U=", b"c2Vjb25kLWltYWdl"))
+        self.assertIsNone(load(shot["images"][0]), "a stale reference must not return a replacement image")
+
     def test_large_message_images_do_not_consume_the_history_text_budget(self):
         image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD" * (1100 << 10)}}
         path = self.history(self.session, self.project, [

@@ -30,6 +30,7 @@ func (s *Server) mobileCLIRoutes(mux desktopclient.RouteRegistrar) {
 	mux.HandleFunc("GET /api/mobile/cli/sessions", s.mobileSessions)
 	mux.HandleFunc("POST /api/mobile/cli/sessions", s.mobileNewSession)
 	mux.HandleFunc("GET /api/mobile/cli/sessions/{id}", s.mobileSessionView)
+	mux.HandleFunc("GET /api/mobile/cli/sessions/{id}/usage", s.mobileSessionUsage)
 	mux.HandleFunc("POST /api/mobile/cli/sessions/{id}/media", s.mobileSessionMedia)
 	mux.HandleFunc("POST /api/mobile/cli/sessions/{id}/detail", s.mobileSessionDetail)
 	mux.HandleFunc("POST /api/mobile/cli/sessions/{id}/attachments", s.mobileSessionAttachment)

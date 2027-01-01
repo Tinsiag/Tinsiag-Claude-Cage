@@ -30,6 +30,7 @@ import { preference, setPreference } from "./preferences.mjs";
 import { Approval } from "./approval.jsx";
 import { uploadToSession } from "./session-photos.mjs";
 import { SessionOptions, currentOptions } from "./session-options";
+import { PlanUsage } from "./plan-usage.jsx";
 
 const nativePhone = navigator.userAgent.includes("CageMobile/1");
 const phoneWorkspace = nativePhone || location.pathname === "/";
@@ -427,7 +428,7 @@ function App() {
             </section>
           : current.displayID ? null
           : chatting
-            ? canChat ? <DesktopChat chat={desktopChat} drafts={drafts.current} ready={catalog.ready} headerSlot={phoneWorkspace ? headerSlot : null}
+            ? canChat ? <DesktopChat chat={desktopChat} drafts={drafts.current} ready={catalog.ready} visible={visible} headerSlot={phoneWorkspace ? headerSlot : null}
                 preview={current.preview} onPreview={openPreview}
                 features={catalog.features || []} sheet={current.sheet} onSheet={target => { saveRoute(current, true); setCurrent({...current, sheet:target}); }}
                 onOpenWeb={url => selectTool("browser", true, url)} onPicture={() => selectTool("desktop")} />
@@ -1065,6 +1066,7 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
         <button type="button" aria-pressed={!steer} onClick={() => chooseSteer(false)}><ListEnd size={15} />{mobileText("排队发送")}</button>
         {canHurry && reachable && <button type="button" className="send-now" title={mobileText("不等当前步骤，让 Claude 马上处理")} disabled={busy || uncertain || attachments.uploading !== null} onClick={() => send(null, true)}><Zap size={15} />{mobileText("立即发送")}</button>}
       </div>}
+      <PlanUsage session={id} enabled={ready && visible && features.includes("usage")} />
       <AttachmentTray attachments={attachments} />
       <div className={canAttach ? "composer-field with-attach" : "composer-field"} onClick={event => {
         if (event.target === event.currentTarget) composerInput.current?.focus();

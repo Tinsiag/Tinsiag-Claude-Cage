@@ -21,6 +21,10 @@ try {
   Object.assign(lines[10], {prompt:"比较两张页面的间距。",prompt_images:["first","second"],
     text:"对照结果见图。![外部示例](https://example.invalid/test.png)",images:["reply"]});
   Object.assign(lines[11], {prompt:"", prompt_images:["single"]});
+  Object.assign(lines[12], {items:[
+    {type:"tool",id:"shot",name:"mcp__computer__screenshot",status:"completed",images:["screen"]},
+    {type:"tool",id:"list",name:"Bash",detail:"ls",status:"completed"},
+    {type:"text",text:"已截图。"}]});
   const session = {id,title:"页面验收",workspace:"/work",generation:id,revision:1,turns:lines};
   const pictures = await page.evaluate(() => {
     const png = (width, header, accent) => {
@@ -39,8 +43,8 @@ try {
       }
       return canvas.toDataURL("image/png").split(",")[1];
     };
-    return ["first","second","reply","single"].map((name,i) => [name, [260,1280].map(n =>
-      png(n+i, ["旧版","新版","对照","预览"][i], ["#75645c","#376757","#3e5379","#5a5966"][i]))]);
+    return ["first","second","reply","single","screen"].map((name,i) => [name, [260,1280].map(n =>
+      png(n+i, ["旧版","新版","对照","预览","截图"][i], ["#75645c","#376757","#3e5379","#5a5966","#6b5a2e"][i]))]);
   });
   const images = new Map(pictures);
   let locked = false, failOnce = false;
@@ -120,6 +124,21 @@ try {
   await page.goBack();
   await dialog.waitFor({state:"hidden"});
   assert.ok(Math.abs(await scroll()-before)<2);
+  // A tool's picture waits in its step and is read only once that is opened.
+  const steps = page.getByRole("article", {name:"回复"}).nth(12);
+  const summary = steps.getByRole("button",{name:/运行 1 条命令/});
+  await summary.scrollIntoViewIfNeeded();
+  assert.match(await summary.innerText(), /1 张图片/);
+  assert.ok(!reads.some(([name])=>name==="screen"), "a folded step requested its picture");
+  await summary.tap();
+  await steps.getByRole("img").waitFor();
+  assert.equal(await steps.getByRole("img").evaluate(async el=>{ await el.decode(); return el.naturalWidth; }),264);
+  await shot("step");
+  await steps.getByRole("img").tap();
+  await page.waitForFunction(() => document.querySelector("dialog[open] img")?.naturalWidth===1284);
+  await page.goBack();
+  await dialog.waitFor({state:"hidden"});
+  assert.ok(await steps.getByRole("img").isVisible(), "closing the picture folded the step");
   await page.reload();
   await page.getByRole("dialog",{name:"工作区侧栏"}).waitFor({state:"hidden"});
   await user.evaluate(el => el.scrollIntoView({block:"center"}));

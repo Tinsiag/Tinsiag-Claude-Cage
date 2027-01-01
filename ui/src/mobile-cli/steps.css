@@ -3,6 +3,7 @@
 .steps-summary svg { flex: none; transition: transform 160ms ease; }
 .steps.open > .steps-summary svg:not(.spin) { transform: rotate(90deg); }
 .steps-summary span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps-summary small { flex: none; font-size: 13px; }
 .steps em, .step em { flex: none; color: var(--error); font-style: normal; font-size: 13px; }
 .steps-list { display: grid; gap: 2px; margin: 2px 0 4px 7px; padding-inline-start: 14px; border-inline-start: 1px solid var(--line); }
 .step { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 9px; align-items: start; color: var(--muted); font-size: 14px; }
@@ -15,6 +16,7 @@
 .step-text > span:only-child { flex: 0 1 auto; min-width: 0; }
 .step-text em { margin-inline-start: 5px; }
 .step-text strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-weight: 500; }
+.step .message-images { grid-column: 2; margin: 2px 0 10px; }
 .step.failed > svg { color: var(--error); }
 .step.thinking > button { display: block; min-height: 0; padding: 9px 0; opacity: 1; cursor: inherit; }
 .step.thinking > svg { margin-top: 12px; }

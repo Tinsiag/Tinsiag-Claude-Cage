@@ -101,6 +101,7 @@ HISTORY_ROW_LIMIT = 32 << 20
 # its newest ones; dropping several at once spares the phone a full resend per
 # step. Older turns fall back to their text and tool names.
 STEPS_LIMIT, STEPS_KEEP = 256 << 10, 192 << 10
+STEP_IMAGES_LIMIT = 20
 HISTORY_STEPS_LIMIT = 768 << 10
 THINKING_LIMIT = 16 << 10
 # One step's command, output or changes, read when the user opens it.
@@ -573,7 +574,7 @@ def read_message_image(config, session_id, reference, offset, length):
         if reference.startswith("a."):
             return read_attachment(reference, offset, length) if reference.startswith("a." + session_id + ".") else {}
         origin, position, index, _ = reference.split(".")
-        position, index = int(position), int(index)
+        position, places = int(position), [int(place) for place in index.split("-")]
         path = frozen_transcript(connection_for(session_id, config)[1]) if origin == "f" else session_transcript(config, session_id)
         if not path or path.is_symlink() or not path.is_file():
             return {}
@@ -583,7 +584,12 @@ def read_message_image(config, session_id, reference, offset, length):
         if not row or not conversation_turn(row) and row.get("type") != "attachment":
             return {}
         # A message sent while Claude worked is recorded as an attachment.
-        data = message_image((row["message"]["content"] if conversation_turn(row) else row["attachment"]["prompt"])[index])
+        block = (row["message"]["content"] if conversation_turn(row) else row["attachment"]["prompt"])[places[0]]
+        if len(places) == 2 and block["type"] == "tool_result":
+            block = block["content"][places[1]]
+        elif len(places) != 1:
+            return {}
+        data = message_image(block)
         if not data or image_reference(origin, position, index, data) != reference:
             return {}
         # Decode just the requested base64 groups. The payload is never
@@ -715,7 +721,7 @@ class Transcript:
                 self.size -= sum(len(value) for value in items.pop(0).values() if isinstance(value, str)) + 40
             self.turn["items_dropped"] = True
 
-    def steps(self, row, content, reference):
+    def steps(self, row, content, reference, start):
         if isinstance(content, str):
             content = [{"type": "text", "text": content}]
         if self.turn is None or not isinstance(content, list):
@@ -738,6 +744,10 @@ class Transcript:
                            for path, hunks in recorded_changes(row.get("toolUseResult"))]
                 if changes:
                     item["changes"] = changes[:50]
+                # A screenshot a tool took, or a picture Claude opened.
+                _, images = message_content(block)
+                if images:
+                    item["images"] = [image_reference(self.origin, start(), f"{index}-{n}", data) for n, data in images[:STEP_IMAGES_LIMIT]]
                 items[position] = item  # A new object: followers compare identities.
             elif kind == "thinking" and isinstance(block.get("thinking"), str) and block["thinking"].strip():
                 self.add({"type": "thinking", "text": clip_text(block["thinking"].strip(), THINKING_LIMIT)})
@@ -824,7 +834,7 @@ class Transcript:
             self.model, self.effort = message["model"], row["effort"] if isinstance(row.get("effort"), str) else ""
         if self.turn is not None:
             update_tools(self.turn, row["type"], content)
-            self.steps(row, content, reference)
+            self.steps(row, content, reference, start)
         if images:
             images = [image_reference(self.origin, start(), i, data) for i, data in images]
         if not text and not images:

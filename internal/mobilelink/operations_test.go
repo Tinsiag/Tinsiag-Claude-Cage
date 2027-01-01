@@ -33,6 +33,7 @@ func TestSnapshotPollingQuery(t *testing.T) {
 
 func TestDesktopChatRequests(t *testing.T) {
 	const cursor = "after=2&epoch=12345678-1234-4321-aaaa-123456789abc"
+	const session = "/api/mobile/cli/sessions/12345678-1234-4321-aaaa-123456789abc"
 	for _, tc := range []struct {
 		method, path, query string
 		want                bool
@@ -40,6 +41,8 @@ func TestDesktopChatRequests(t *testing.T) {
 		{"GET", ChatPath, "live=1", true}, {"GET", ChatPath, "live=now&" + cursor, true}, {"POST", ChatPath, "", true},
 		{"GET", ChatPath, "", false}, {"GET", ChatPath, cursor, false}, {"GET", ChatPath, "live=1&x=y", false},
 		{"POST", ChatPath, "live=1", false}, {"DELETE", ChatPath, "", false}, {"GET", ChatPath + "/x", "live=1", false},
+		{"GET", UsagePath, "", true}, {"GET", UsagePath, "live=1", false}, {"POST", UsagePath, "", false},
+		{"GET", session + "/usage", "", true}, {"GET", session + "/usage", "live=1", false}, {"POST", session + "/usage", "", false},
 	} {
 		if got := allowed(tc.method, &url.URL{Path: tc.path, RawQuery: tc.query}); got != tc.want {
 			t.Errorf("%s %s?%s allowed=%v, want %v", tc.method, tc.path, tc.query, got, tc.want)

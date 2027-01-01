@@ -3,6 +3,7 @@ import React, { createContext, memo, useContext, useEffect, useRef, useState } f
 import { Bot, Brain, ChevronRight, CircleAlert, FileDiff, FilePen, FileText, Globe2, ListTodo, LoaderCircle, Search, SquareTerminal, Wrench, X } from "lucide-react";
 import { request, sessionPath } from "./transport.mjs";
 import { stepCounts, toolKind, turnChanges } from "./live-session.mjs";
+import { MessageImages } from "./message-images";
 import "./steps.css";
 
 // Opens the sheet with a step's command, output or changes.
@@ -63,7 +64,7 @@ const Thinking = memo(function Thinking({ text, live }) {
   </div>;
 });
 
-const Tool = memo(function Tool({ item, live }) {
+const Tool = memo(function Tool({ item, live, sessionID, preview, onPreview, onDenied }) {
   const openDetail = useContext(DetailContext);
   const failed = item.status === "failed", working = live && item.status === "called";
   const Icon = working ? LoaderCircle : failed ? CircleAlert : icons[toolKind(item.name)];
@@ -77,23 +78,27 @@ const Tool = memo(function Tool({ item, live }) {
     <Icon size={16} className={working ? "spin" : undefined} />
     {item.ref && openDetail ? <button type="button" onClick={() => openDetail({ title: stepLabel(item, live), references: [item.ref] })}>{content}</button>
       : <div className="step-static">{content}</div>}
+    <MessageImages sessionID={sessionID} images={item.images} preview={preview} onPreview={onPreview} onDenied={onDenied} />
   </div>;
 });
 
 // The stretch being worked on stays open; a finished one folds to a line.
-export function Steps({ items, live }) {
+export function Steps({ items, live, sessionID, preview, onPreview, onDenied }) {
   const [choice, setChoice] = useState(null);
-  const open = choice ?? live;
-  const failed = stepCounts(items).failed;
+  const shown = item => item.images?.includes(preview) ? preview : null;
+  // Folding would close a picture that is being looked at.
+  const open = choice ?? (live || items.some(shown));
+  const { failed, images } = stepCounts(items);
   return <section className={"steps" + (open ? " open" : "")}>
     <button type="button" className="steps-summary" aria-expanded={open} onClick={() => setChoice(!open)}>
       {live ? <LoaderCircle size={15} className="spin" /> : <ChevronRight size={15} />}
       <span>{groupSummary(items)}</span>
+      {images > 0 && <small>{mobileText("{0} 张图片", images)}</small>}
       {failed > 0 && <em>{mobileText("{0} 次失败", failed)}</em>}
     </button>
     {open && <div className="steps-list">{items.map((item, index) => item.type === "thinking"
       ? <Thinking key={index} text={item.text} live={live && index === items.length - 1} />
-      : <Tool key={item.id || index} item={item} live={live} />)}</div>}
+      : <Tool key={item.id || index} item={item} live={live} sessionID={sessionID} preview={shown(item)} onPreview={onPreview} onDenied={onDenied} />)}</div>}
   </section>;
 }
 

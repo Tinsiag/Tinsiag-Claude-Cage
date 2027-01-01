@@ -32,7 +32,8 @@ export const Turn = React.memo(function Turn({ turn, sessionID, desktop, latest,
     </article>
     <article className="message" aria-label={mobileText("回复")}>
       {turn.items_dropped && <p className="note">{mobileText("这一轮较长，较早的步骤保存在电脑上。")}</p>}
-      {groups.map((group, index) => group.kind === "steps" ? <Steps key={group.key} items={group.items} live={working && index === groups.length - 1} />
+      {groups.map((group, index) => group.kind === "steps" ? <Steps key={group.key} items={group.items} live={working && index === groups.length - 1}
+        sessionID={sessionID} preview={preview} onPreview={onPreview} onDenied={onDenied} />
         : group.kind === "user" ? <div key={group.key} className="message user steered" role="note" aria-label={mobileText("运行中补充的消息")}>
           <small>{group.item.waiting ? (desktop ? mobileText("消息已送达") : mobileText("Claude 完成当前步骤后收到")) : mobileText("运行中补充")}
             {group.item.waiting && onHurry && <button type="button" className="queued-resume" title={mobileText("不等当前步骤，让 Claude 马上处理")} onClick={() => onHurry(group.item)}><Zap size={12} />{mobileText("立即发送")}</button>}</small>

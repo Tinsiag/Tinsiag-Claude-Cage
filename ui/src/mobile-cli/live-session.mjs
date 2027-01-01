@@ -62,12 +62,13 @@ export const toolKind = name => {
 };
 
 export function stepCounts(items) {
-  const counts = { thinking: 0, edit: 0, read: 0, command: 0, search: 0, web: 0, agent: 0, plan: 0, other: 0, failed: 0 };
+  const counts = { thinking: 0, edit: 0, read: 0, command: 0, search: 0, web: 0, agent: 0, plan: 0, other: 0, failed: 0, images: 0 };
   for (const item of items) {
     if (item.type === "thinking") counts.thinking++;
     else {
       counts[toolKind(item.name)]++;
       if (item.status === "failed") counts.failed++;
+      counts.images += item.images?.length || 0;
     }
   }
   return counts;

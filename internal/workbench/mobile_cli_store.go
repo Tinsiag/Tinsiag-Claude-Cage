@@ -91,6 +91,7 @@ type mobileSession struct {
 	mediaWorkingDir string
 	mediaCLI        string
 	mediaConfig     string
+	accountSubject  string
 	mobileSummary
 	Turns                 []mobileTurn `json:"turns"`
 	SingleTurn            bool         `json:"single_turn,omitempty"`
@@ -197,7 +198,7 @@ func (record *mobileRecord) summary() mobileSummary {
 }
 func (record *mobileRecord) snapshot() mobileSession {
 	view := record.mobileSession
-	view.AccountID = record.Account.ID
+	view.AccountID, view.accountSubject = record.Account.ID, record.Account.Subject
 	if sw := record.Switch; sw != nil {
 		view.AccountSwitch = &claudeSwitchView{ID: sw.ID, Phase: sw.Phase, TargetLabel: sw.TargetLabel, Error: sw.Error}
 	}

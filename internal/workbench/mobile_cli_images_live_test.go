@@ -24,7 +24,8 @@ func TestMobileLiveMessageImageAuthorization(t *testing.T) {
 			ID: "turn", PromptImages: []string{"prompt", other}, Images: []string{"reply"},
 			Items: []json.RawMessage{
 				json.RawMessage(`{"type":"user","text":"in-text","images":["supplement"]}`),
-				json.RawMessage(`{"type":"tool","images":["tool-result"]}`),
+				json.RawMessage(`{"type":"tool","detail":"in-detail","images":["tool-result"]}`),
+				json.RawMessage(`{"type":"text","text":"reply","images":["not-shown"]}`),
 			},
 		}},
 	}
@@ -41,10 +42,10 @@ func TestMobileLiveMessageImageAuthorization(t *testing.T) {
 			t.Errorf("image %q: allowed = %v, want %v", key, got, want)
 		}
 	}
-	for _, key := range []string{"saved", phone, "prompt", "reply", "supplement"} {
+	for _, key := range []string{"saved", phone, "prompt", "reply", "supplement", "tool-result"} {
 		check(v, key, true)
 	}
-	for _, key := range []string{"missing", "in-text", "tool-result", "supple", other} {
+	for _, key := range []string{"missing", "in-text", "in-detail", "not-shown", "tool-resul", "supple", other} {
 		check(v, key, false)
 	}
 	// The second check after reading must see a removed item, a replacement
@@ -52,6 +53,7 @@ func TestMobileLiveMessageImageAuthorization(t *testing.T) {
 	report.Turns[0].Items = nil
 	merge()
 	check(v, "supplement", false)
+	check(v, "tool-result", false)
 	next := v
 	next.ID = uuid.NewString()
 	check(next, "reply", false)
