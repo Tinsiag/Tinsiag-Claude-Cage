@@ -85,6 +85,9 @@ func (s *Server) changeSessionOptions(ctx context.Context, id string, options se
 	if record.Switch != nil && record.Switch.Phase != "completed" {
 		return false, errors.New("账号交接尚未完成，请先重试或取消交接")
 	}
+	if s.hostCLIRuns(record) {
+		return false, errHostCLIOwnsSession
+	}
 	var state struct {
 		Stopped bool   `json:"stopped"`
 		Error   string `json:"error"`

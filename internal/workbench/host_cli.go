@@ -404,7 +404,14 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 	if err != nil {
 		return nil, err
 	}
-	script := "exec " + shellescape.QuoteCommand(append(prefix, args...))
+	script, connection := "", ""
+	if in.TTY && !global {
+		script, connection = s.connectHostCLI(ctx, in.Args, args, prefix, dir)
+	}
+	if script == "" {
+		script = shellescape.QuoteCommand(append(prefix, args...))
+	}
+	script = "exec " + script
 	if in.TrueColor {
 		script = "COLORTERM=truecolor " + script
 	}
@@ -467,6 +474,13 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 		return nil, err
 	}
 	published = true
+	if connection != "" {
+		p.session.mu.Lock()
+		p.session.connectionID = connection
+		p.session.mu.Unlock()
+		s.acceptHostCLIChannel(p.session, connection)
+		s.notifications.wake()
+	}
 	// A single-use account does not become the project's next automatic pick.
 	if !explicit && account.ID != "" {
 		s.noteClaudeSelection(account.ID, project)

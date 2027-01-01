@@ -202,6 +202,9 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 		return errors.New("会话账号已变化，请刷新后确认")
 	}
 	if record.Switch == nil || record.Switch.ID != input.RequestID {
+		if s.hostCLIRuns(record) {
+			return errHostCLIOwnsSession
+		}
 		if automatic {
 			policy := effectiveSwitchPolicy(record.SwitchPolicy, list.Scheduling.SwitchPolicy)
 			a := list.find(record.Account.ID)

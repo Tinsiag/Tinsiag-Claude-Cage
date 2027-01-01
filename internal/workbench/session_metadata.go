@@ -112,7 +112,7 @@ func (s *Server) setSessionArchived(id string, archived bool, requestContext con
 	// History discovery can see a running CLI without owning its PTY.
 	// Archiving it would hide the history while leaving the process alive.
 	if archived && !record.Archived && record.Terminal && m.running[id] && m.active[id] == nil {
-		if owner := s.recordTerminal(record); owner == nil || !owner.ownsConversation() {
+		if owner := s.recordTerminal(record); owner == nil || !owner.ownsConversation() || owner.hostControlled() {
 			m.mu.Unlock()
 			if requestContext != nil {
 				s.account.mu.Unlock()

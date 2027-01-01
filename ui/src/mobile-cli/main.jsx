@@ -505,6 +505,8 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
   const [composing, setComposing] = useState(false);
   const [decided, setDecided] = useState("");
   const [takeover, setTakeover] = useState(false);
+  // The user's own terminal on the computer runs this session.
+  const [occupied, setOccupied] = useState(false);
   const [steerChoice, setSteerChoice] = useState(() => preference(steerPreference) !== "queue");
   const liveView = features.includes("live"), canSteer = features.includes("steer");
   const canAttach = features.includes("attachments"), canChoose = features.includes("options"), canHurry = features.includes("now");
@@ -680,10 +682,11 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
   }, [id, uncertain, visible, ready, session?.paused, accept, onDenied, onMissing, refresh, reload]);
   // Reading never starts or takes over a session. Writing in one of ours
   // prepares it; a Desktop session moves only once there is a message to send.
-  const wanted = !liveView || queue.length > 0 || Boolean(pendingMessage) || (composing && !session?.claude_desktop) || (takeover === "accepted" && desktopRuns);
+  const wanted = !liveView || queue.length > 0 || Boolean(pendingMessage) || (composing && !session?.claude_desktop) || takeover === "accepted";
+  const moving = takeover === "accepted" && features.includes("takeover");
   const needsConnection = wanted && !throughDesktop && ready && visible && session?.terminal_available && !session.paused && session.can_send === false;
   useEffect(() => {
-    if (!needsConnection) { setConnectionError(""); setConnectionProgress(""); return; }
+    if (!needsConnection) { setConnectionError(""); setConnectionProgress(""); setOccupied(false); return; }
     setConnectionError("");
     const controller = new AbortController();
     let timer;
@@ -693,8 +696,9 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
       let delay = 1000;
       try {
         const generation = latest.current?.generation;
-        const snapshot = await request(sessionPath(id) + "/open", { body: {automatic:true}, signal:controller.signal });
+        const snapshot = await request(sessionPath(id) + "/open", { body: {automatic:true, ...(moving && {takeover:true})}, signal:controller.signal });
         if (controller.signal.aborted) return;
+        setOccupied(Boolean(snapshot?.computer_terminal));
         if (snapshot) accept(snapshot, generation);
         failures = 0; setConnectionProgress(snapshot?.connection_waiting ? snapshot.connection_notice || "" : "");
         if (snapshot?.paused || snapshot?.can_send) return;
@@ -718,7 +722,7 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
     };
     void connect();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [id, needsConnection, accept, onDenied, refresh, reload]);
+  }, [id, needsConnection, moving, accept, onDenied, refresh, reload]);
   const { box: transcript, follow, behind, onScroll, jump } = useTranscriptScroll([session, queue.length, pendingMessage?.request_id]);
   useEffect(() => {
     const input = composerInput.current;
@@ -1020,7 +1024,8 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
   return <>
     {headerSlot ? createPortal(headerContent, headerSlot) : <section className="chat-header chat-header--bar">{headerContent}</section>}
     {!uncertain && (readError || connectionError) && <Notice onRetry={() => retry(true)} label={mobileText("再次连接")}>{readError || connectionError}</Notice>}
-    {(sendProgress || connectionProgress || readProgress) && <p className="progress-line" role="status"><LoaderCircle size={14} className="spin" />{sendProgress || tr(connectionProgress) || readProgress}</p>}
+    {(sendProgress || !occupied && connectionProgress || readProgress) && <p className="progress-line" role="status"><LoaderCircle size={14} className="spin" />{sendProgress || !occupied && tr(connectionProgress) || readProgress}</p>}
+    {occupied && connectionProgress && <Notice onRetry={() => setTakeover("ask")} icon={Smartphone} label={mobileText("转到手机继续")}>{mobileBackendText(connectionProgress)}</Notice>}
     {session?.connection_notice && session.connection_notice !== connectionProgress && <Notice>{mobileBackendText(session.connection_notice)}</Notice>}
     {session?.external_waiting && desktopRuns && takeover !== "accepted" && <Notice onRetry={() => setTakeover("ask")} icon={Smartphone} label={mobileText("转到手机继续")}>
       {mobileText("Claude Desktop 正在等你确认一项操作。可以在电脑上处理，也可以转到手机上确认。")}</Notice>}
@@ -1100,11 +1105,11 @@ function Chat({ id, drafts, ready, visible, refresh, features, projectName, shee
       <SessionAccount id={id} request={request} visible={visible} paused={session.paused} onChanged={() => setReload(n => n + 1)} defaultOpen />
     </Sheet>}
     {takeover === "ask" && <Sheet title={mobileText("转到手机继续？")} onClose={() => setTakeover(false)}>
-      <p>{mobileText("这段会话正在电脑的 Claude Desktop 里打开。转到手机后由 Cage 接着运行，Desktop 那边的运行会结束，历史会保留。Desktop 正忙时，会等这一轮结束。")}</p>
+      <p>{occupied ? mobileText("转到手机后由 Cage 接着运行，电脑终端里的 Claude Code 会退出，历史会保留。它正忙时，会等这一轮结束。") : mobileText("这段会话正在电脑的 Claude Desktop 里打开。转到手机后由 Cage 接着运行，Desktop 那边的运行会结束，历史会保留。Desktop 正忙时，会等这一轮结束。")}</p>
       <div className="approval-actions"><button type="button" className="action secondary" onClick={() => setTakeover(false)}>{mobileText("取消")}</button>
         <button type="button" className="action primary" onClick={() => {
           setTakeover("accepted");
-          if (refused) resumeQueue(); else if (hasMessage) { setPreference(takeoverNoticed, "1"); void send(); }
+          if (refused) resumeQueue(); else if (hasMessage) { if (!occupied) setPreference(takeoverNoticed, "1"); void send(); }
         }}>{hasMessage || queue.length > 0 ? mobileText("发送并继续") : mobileText("转到手机继续")}</button></div>
     </Sheet>}
   </>;

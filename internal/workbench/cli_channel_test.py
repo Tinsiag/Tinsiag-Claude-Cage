@@ -334,6 +334,44 @@ class ChannelTests(unittest.TestCase):
         self.assertNotIn("cage", json.dumps(settings).lower())
         self.assertFalse(any(key.upper().startswith("CAGE_") for key in execute.call_args.args[2]))
 
+    def own(self, before, after=(), fresh=False, session=None, **patches):
+        """Runs the `claude` a user typed at the computer; returns its request and the exec call."""
+        request = {"id": str(uuid.uuid4()), "session_id": session or self.session, "fresh": fresh, "prefix": ["claude"], "arguments": [list(before), list(after)]}
+        with patch.object(channel, "migrate_cage_policy", **patches), patch.object(channel.os, "execvpe") as execute:
+            channel.launch_own(request)
+        execute.assert_called_once()
+        return request, execute.call_args.args
+
+    def test_a_command_typed_at_the_computer_reaches_the_phone(self):
+        config = str(channel.config_directory("default"))
+        channel.save(channel.handoff_receipt(config, self.session), {"resume_task":True, "permission_mode":"manual"})
+        request, (_, args, environment) = self.own(["fix it", "--model", "opus"], ["--", "-x"], fresh=True)
+        self.assertEqual(args[:4], ["claude", "fix it", "--model", "opus"])
+        # Only the end of the options may follow the list of channels.
+        self.assertEqual(args[-6:], ["--dangerously-load-development-channels", "server:" + request["id"], "--session-id", self.session, "--", "-x"])
+        self.assertNotIn("LOGIN_CONNECTION", environment)
+        state = channel.read_json(self.root / request["id"] / "state.json")
+        self.assertEqual((state["cli_id"], state["config"], state["pid"], state["login_subject"]), (self.session, config, os.getpid(), None))
+        # The user is at the computer: nothing continues or asks on its own.
+        self.assertEqual((state["resume_task"], state["handoff_permission_mode"]), (False, ""))
+        self.assertNotIn("--permission-mode", args)
+        request, (_, args, _) = self.own(["--resume", self.session])
+        self.assertEqual(args[:3], ["claude", "--resume", self.session])
+        self.assertNotIn("--session-id", args)
+        self.assertEqual(args[-1], "server:" + request["id"])
+
+    def test_a_command_typed_at_the_computer_runs_whatever_happens(self):
+        # Another process has this session: two connections would compete.
+        sessions = self.home / ".claude/sessions"
+        sessions.mkdir(parents=True)
+        (sessions / "1.json").write_text(json.dumps({"sessionId": self.session, "pid": os.getpid()}))
+        request, (_, args, _) = self.own(["--resume", self.session])
+        self.assertEqual(args, ["claude", "--resume", self.session])
+        self.assertTrue(channel.read_json(self.root / request["id"] / "state.json")["closed"])
+        _, (_, args, environment) = self.own(["hello"], ["--", "-x"], session=str(uuid.uuid4()), side_effect=OSError())
+        self.assertEqual(args, ["claude", "hello", "--", "-x"])
+        self.assertNotIn("LOGIN_CONNECTION", environment)
+
     def test_truncated_guest_cli_explains_reinstall_and_keeps_history(self):
         tool = self.home / "claude"
         tool.write_text('#!/bin/sh\necho "error: claude is truncated. Part of its embedded program is missing." >&2\nexit 1\n')
@@ -638,7 +676,7 @@ class ChannelTests(unittest.TestCase):
     def test_handoff_names_a_busy_claude_desktop(self):
         request = {"cli_id":self.session, "config":str(self.home / ".claude"), "workspace":self.project}
         row = {"sessionId":self.session, "pid":1234, "cwd":self.project, "status":"busy", "kind":"interactive"}
-        for entrypoint, expected in (("claude-desktop", {"running":True, "claude_desktop":True}), ("cli", {"running":True})):
+        for entrypoint, expected in (("claude-desktop", {"running":True, "claude_desktop":True}), ("cli", {"running":True, "terminal":True})):
             with patch.object(channel, "active_sessions", return_value=[{**row, "entrypoint":entrypoint}]), patch.object(channel.os, "kill") as kill:
                 self.assertEqual(channel.handoff_session(request), expected)
                 kill.assert_not_called()
@@ -653,8 +691,19 @@ class ChannelTests(unittest.TestCase):
                 stream.write(json.dumps({"type":"user", "entrypoint":"cli", "message":{"content":'{"entrypoint":"claude-desktop"}'}}) + "\n")
             self.assertEqual(channel.discover(request)[0]["origin"], "")
 
-    def test_handoff_rechecks_idle_identity_and_waits_for_exit(self):
+    def test_handoff_leaves_the_users_own_terminal_alone_until_asked(self):
         request = {"cli_id":self.session, "config":str(self.home / ".claude"), "workspace":self.project}
+        for status in ("idle", "waiting"):
+            row = {"sessionId":self.session, "pid":1234, "cwd":self.project, "status":status, "kind":"interactive"}
+            for entrypoint, stopped in (("cli", False), ("", False), ("claude-desktop", True)):
+                with self.subTest(status=status, entrypoint=entrypoint), patch.object(channel, "active_sessions", return_value=[{**row, "entrypoint":entrypoint}]), \
+                        patch.object(channel, "live", return_value=False), patch.object(channel.os, "kill") as kill:
+                    self.assertEqual(channel.handoff_session(request), {"running":False} if stopped else {"running":True, "terminal":True})
+                    self.assertEqual(kill.called, stopped)
+                    self.assertTrue(channel.handoff_session({**request, "takeover":True}) == {"running":False} and kill.called)
+
+    def test_handoff_rechecks_idle_identity_and_waits_for_exit(self):
+        request = {"cli_id":self.session, "config":str(self.home / ".claude"), "workspace":self.project, "takeover":True}
         row = {"sessionId":self.session, "pid":1234, "cwd":self.project, "status":"idle", "kind":"interactive"}
         with patch.object(channel, "active_sessions", return_value=[row]), patch.object(channel, "live", return_value=False), patch.object(channel.os, "kill") as kill:
             self.assertFalse(channel.handoff_session(request)["running"])
@@ -664,7 +713,7 @@ class ChannelTests(unittest.TestCase):
             kill.assert_not_called()
 
     def test_handoff_accepts_a_session_in_a_project_worktree(self):
-        request = {"cli_id":self.session, "config":str(self.home / ".claude"), "workspace":self.project}
+        request = {"cli_id":self.session, "config":str(self.home / ".claude"), "workspace":self.project, "takeover":True}
         for cwd, accepted in ((self.project + "/.claude/worktrees/agent", True), (self.project + "-other", False)):
             row = {"sessionId":self.session, "pid":1234, "cwd":cwd, "status":"idle", "kind":"interactive"}
             with patch.object(channel, "active_sessions", return_value=[row]), patch.object(channel, "live", return_value=False), patch.object(channel.os, "kill") as kill:
@@ -700,7 +749,7 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual((target_config / "file-history" / self.session / "abc@v1").read_text(), "before edit")
 
     def test_handoff_waiting_task_requires_fresh_approval(self):
-        request = {"cli_id":self.session, "config":str(self.home / ".claude"), "workspace":self.project}
+        request = {"cli_id":self.session, "config":str(self.home / ".claude"), "workspace":self.project, "takeover":True}
         row = {"sessionId":self.session, "pid":1234, "cwd":self.project, "status":"waiting", "kind":"interactive"}
         with patch.object(channel, "active_sessions", return_value=[row]), patch.object(channel, "live", return_value=False), patch.object(channel.os, "kill") as kill:
             self.assertFalse(channel.handoff_session(request)["running"])

@@ -30,7 +30,7 @@ try {
     if (url.pathname.endsWith("/open")) {
       opened.push(req.postDataJSON());
       if (host.open) return text(...host.open);
-      return route.fulfill({json: {...snapshot(), live: undefined, connection_waiting: true, connection_notice: "Claude Desktop 正在运行这段会话，这一轮结束后会自动接续。"}});
+      return route.fulfill({json: {...snapshot(), live: undefined, connection_waiting: true, connection_notice: "Claude Desktop 正在运行这段会话，这一轮结束后会自动接续。", ...host.occupied?.(opened.at(-1))}});
     }
     if (url.pathname.endsWith("/attachments")) {
       const piece = req.postDataJSON();
@@ -221,9 +221,34 @@ try {
   await page.waitForFunction(() => !document.querySelector("textarea").value);
   assert.deepEqual(clean(messages.at(-1)), {text: "停一下", note: true, now: true});
 
+  // The user's own terminal runs it: the message waits until the user decides.
+  opened.length = 0;
+  host.features = [...host.features.filter(name => name !== "desktop-send"), "takeover"]; // it last ran in Desktop
+  host.occupied = body => body.takeover ? {connection_notice: "电脑终端里的这一轮结束后会自动接续。"} : {computer_terminal: true, connection_notice: "这段会话正在电脑的终端里运行，启动时没有接通手机。在电脑上退出它之后，消息会自动发出。"};
+  Object.assign(host, {ready: false, busy: false, desktop: false}); host.turns.at(-1).status = "completed"; changed();
+  await page.reload();
+  const before = messages.length;
+  await field.fill("在电脑上继续"); await button("发送").or(button("加入待发队列")).first().click();
+  await page.getByText("启动时没有接通手机").waitFor();
+  await page.waitForTimeout(1500);
+  assert.ok(opened.length > 1 && opened.every(body => body.automatic && !("takeover" in body)), "nothing is taken over unasked");
+  await shot("computer-terminal");
+  await button("转到手机继续").click();
+  await page.getByText("电脑终端里的 Claude Code 会退出").waitFor();
+  await button("取消").click();
+  assert.ok(opened.every(body => !("takeover" in body)));
+  await button("转到手机继续").click();
+  await button("发送并继续").click();
+  await page.getByText("电脑终端里的这一轮结束后会自动接续").waitFor();
+  assert.deepEqual(opened.at(-1), {automatic: true, takeover: true});
+  assert.equal(messages.length, before);
+  Object.assign(host, {ready: true}); changed();
+  await queued.waitFor({state: "detached"});
+  assert.deepEqual(clean(messages.at(-1)), {text: "在电脑上继续"});
+  host.occupied = null;
+
   // A session that never starts says where it stopped.
   Object.assign(host, {ready: false, desktop: false, busy: false, turns: [], open: [422, "Claude Code 停在启动画面，需要在电脑的终端里确认后才能继续：\nAdding a new directory:\n/work/other"]});
-  host.features = host.features.filter(name => name !== "desktop-send");
   await page.reload();
   await field.fill("Hi"); await button("发送").click();
   const answer = page.getByRole("button", {name: "发送并继续"});

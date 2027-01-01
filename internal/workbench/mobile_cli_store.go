@@ -98,6 +98,7 @@ type mobileSession struct {
 	CanSend               *bool        `json:"can_send,omitempty"`
 	ConnectionNotice      string       `json:"connection_notice,omitempty"`
 	ConnectionWaiting     bool         `json:"connection_waiting,omitempty"`
+	ComputerTerminal      bool         `json:"computer_terminal,omitempty"`
 	HistoryTruncated      bool         `json:"history_truncated,omitempty"`
 	AcknowledgedRequestID string       `json:"acknowledged_request_id,omitempty"`
 	Held                  bool         `json:"held,omitempty"`

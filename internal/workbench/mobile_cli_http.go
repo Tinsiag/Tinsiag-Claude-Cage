@@ -51,11 +51,14 @@ func (s *Server) mobileCLIRoutes(mux desktopclient.RouteRegistrar) {
 func (s *Server) mobileOpenTerminal(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Automatic bool `json:"automatic"`
+		// Takeover ends the Claude Code that runs this session in the user's
+		// own terminal. The phone sends it only after asking.
+		Takeover bool `json:"takeover"`
 	}
 	if !readJSON(w, r, &input) {
 		return
 	}
-	s.connectTerminal(w, r, input.Automatic, false)
+	s.connectTerminal(w, r, input.Automatic, false, input.Takeover)
 }
 
 func (s *Server) mobileContinueTerminal(w http.ResponseWriter, r *http.Request) {
@@ -63,10 +66,10 @@ func (s *Server) mobileContinueTerminal(w http.ResponseWriter, r *http.Request) 
 	if !readJSON(w, r, &input) {
 		return
 	}
-	s.connectTerminal(w, r, true, true)
+	s.connectTerminal(w, r, true, true, false)
 }
 
-func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automatic, explicitContinue bool) {
+func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automatic, explicitContinue, takeover bool) {
 	s.mobileConnectMu.Lock()
 	defer s.mobileConnectMu.Unlock()
 	view, ok := s.authorizedMobileSession(w, r)
@@ -126,6 +129,7 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 			Paused        bool   `json:"paused"`
 			ChannelReady  bool   `json:"channel_ready"`
 			ClaudeDesktop bool   `json:"claude_desktop"`
+			Terminal      bool   `json:"terminal"`
 			Error         string `json:"error"`
 		}
 		mode := "active"
@@ -138,6 +142,7 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 		}
 		query := map[string]any{"cli_id": record.CLIID, "config": record.GuestConfig, "workspace": record.GuestWorkspace}
 		if automatic {
+			query["takeover"] = takeover
 			record.bindTerminalWorktree(query)
 		}
 		if err := s.runCLIChannel(r.Context(), mode, query, &state); err != nil {
@@ -172,6 +177,11 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 					view.ConnectionNotice = "其他窗口占用中，退出原会话后可接续"
 					if state.ClaudeDesktop {
 						view.ConnectionNotice = "Claude Desktop 正在运行这段会话，这一轮结束后会自动接续。"
+					} else if state.Terminal && takeover {
+						view.ConnectionNotice = "电脑终端里的这一轮结束后会自动接续。"
+					} else if state.Terminal {
+						view.ComputerTerminal = true
+						view.ConnectionNotice = "这段会话正在电脑的终端里运行，启动时没有接通手机。在电脑上退出它之后，消息会自动发出。"
 					}
 				}
 				view.ConnectionWaiting = true

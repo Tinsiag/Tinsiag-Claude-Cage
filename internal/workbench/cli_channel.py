@@ -1776,7 +1776,11 @@ def handoff_session(request):
         # channel so any permission decision is requested again on the phone.
         if row.get("status") not in ("idle", "waiting") or row.get("kind") != "interactive":
             desktop = session_entrypoint(row, Path(config)) in DESKTOP_ENTRYPOINTS
-            return {"running": True, **({"claude_desktop": True} if desktop else {})}
+            return {"running": True, **({"claude_desktop": True} if desktop else {"terminal": True})}
+    # Moving a session ends the Claude Code in the user's own terminal. Only
+    # the user decides that. The phone asks before it moves one of Desktop.
+    if not request.get("takeover") and any(session_entrypoint(row, Path(config)) not in DESKTOP_ENTRYPOINTS for row in rows):
+        return {"running": True, "terminal": True}
     for row in rows:
         # Refresh the supported CLI registry immediately before signalling so
         # stale discovery data cannot select a different process or workspace.
@@ -2217,15 +2221,40 @@ def worktree_arguments(request):
     return ["--worktree", name]
 
 
+def managed_prefix(prefix):
+    return len(prefix) == 5 and Path(prefix[2]).name == "claude-account" and prefix[3] in ("run", "native")
+
+
+def launch_own(request):
+    """Starts the `claude` the user typed at the computer, connected to the
+    phone. Whatever stands in the way of that, the command itself still runs."""
+    environment = dict(os.environ)
+    try:
+        return launch(request)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        command = [*request["prefix"], *request["arguments"][0], *request["arguments"][1]]
+        try:
+            with state_file(identifier(request["id"])) as state:
+                state["closed"] = True
+        except (OSError, ValueError):
+            pass
+    try:
+        os.execvpe(command[0], command, environment)
+    except FileNotFoundError as error:
+        missing_cli(error)
+
+
 def launch(request):
     _runtime = client_runtime()
     worktree = worktree_arguments(request)
     if os.name == "nt" and request.get("ccs_profile"):
         return _platform["launch_ccs_parent"](request, globals())
+    own = request.get("arguments")  # the user's `claude` command, see launch_own
     policy_available = migrate_cage_policy()
     connection = identifier(request["id"])
     folder = ROOT / connection
-    os.environ["LOGIN_CONNECTION"] = connection
+    if not own:
+        os.environ["LOGIN_CONNECTION"] = connection
     folder.mkdir(parents=True, exist_ok=True, mode=PRIVATE_MODE)
     prefix = request["prefix"]
     if os.name == "nt":
@@ -2235,9 +2264,10 @@ def launch(request):
             _controller_context["ACCOUNT_SUBJECT"] = request["subject"]
         prefix = [_controller_context["CAGE_CLI_BINARY"]]
         request["prefix"] = prefix
-    elif len(prefix) == 5 and Path(prefix[2]).name == "claude-account" and prefix[3] == "run":
+    elif managed_prefix(prefix):
         os.environ["CLAUDE_CONFIG_DIR"] = str(config_directory(prefix[4]))
-        _controller_context["ACCOUNT_SUBJECT"] = prefix[1].split("=", 1)[1]
+        if not own:  # Cage follows a changed login only in terminals of its own.
+            _controller_context["ACCOUNT_SUBJECT"] = prefix[1].split("=", 1)[1]
     elif request.get("config"):
         os.environ["CLAUDE_CONFIG_DIR"] = request["config"]
     session_id = identifier(request.get("resume") or request.get("session_id") or connection)
@@ -2245,6 +2275,8 @@ def launch(request):
     if request.get("resume"):
         if active_session(request["resume"]):
             raise ValueError("原会话仍在电脑终端运行，请先结束该终端中的 Claude Code 再接续")
+    elif own and registered_session(config_directory("default"), session_id):
+        raise ValueError("another process runs this session")
     command = _runtime["command_text"](__file__, ["hook", connection])
     events = ("SessionStart", "UserPromptSubmit", "MessageDisplay", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "SessionEnd")
     handler = {"type": "command", "command": command, "timeout": 5}
@@ -2265,7 +2297,7 @@ def launch(request):
         if not account["has_status_line"](account["profile"](account_id)):
             status_command = _runtime["command_text"](_controller_context["CAGE_CLI_ACCOUNT_HELPER"], ["statusline", account_id])
             settings["statusLine"] = account["status_line"](status_command) if "status_line" in account else {"type": "command", "command": status_command}
-    elif len(prefix) == 5 and Path(prefix[2]).name == "claude-account" and prefix[3] == "run":
+    elif managed_prefix(prefix):
         account = runpy.run_path(prefix[2])
         if not account["has_status_line"](account["profile"](prefix[4])):
             command = _runtime["command_text"](prefix[2], ["statusline", prefix[4]])
@@ -2288,7 +2320,8 @@ def launch(request):
             state["pid_birth"] = process_birth(os.getpid())
         receipt = handoff_receipt(config_directory("default"), session_id)
         transfer = read_json(receipt, {})
-        state["resume_task"] = previous.get("resume_task", False) or transfer.get("resume_task", False)
+        # At the computer the user says what comes next.
+        state["resume_task"] = not own and (previous.get("resume_task", False) or transfer.get("resume_task", False))
         state["account_resume"] = previous.get("account_resume", False)
         if request.get("resume_transcript"):
             state["resume_transcript"] = request["resume_transcript"]
@@ -2296,7 +2329,7 @@ def launch(request):
             state["account_resume"] = True
             transfer = read_json(ROOT.parent / "cli-account-switches" / identifier(request["switch_id"]) / "receipt.json", {})
             state["requests"] = {**transfer.get("requests", {}), **state["requests"]}
-        state["handoff_permission_mode"] = transfer.get("permission_mode") or previous.get("handoff_permission_mode", "")
+        state["handoff_permission_mode"] = "" if own else transfer.get("permission_mode") or previous.get("handoff_permission_mode", "")
         receipt.unlink(missing_ok=True)
         for sent in state.get("sent", []):
             sent["interrupted"] = True
@@ -2307,7 +2340,7 @@ def launch(request):
         except (OSError, ValueError):
             state["blocked"] = False
         state["policy_unavailable"] = policy_available is False
-    args = [*request["prefix"], "--settings", _runtime["path"](folder / "settings.json"), "--mcp-config", _runtime["path"](folder / "mcp.json"),
+    args = [*request["prefix"], *(own[0] if own else []), "--settings", _runtime["path"](folder / "settings.json"), "--mcp-config", _runtime["path"](folder / "mcp.json"),
             "--dangerously-load-development-channels", "server:" + connection]
     for directory in request.get("additional_directories", []):
         if not isinstance(directory, str) or not Path(directory).is_absolute() or not Path(directory).is_dir():
@@ -2320,9 +2353,9 @@ def launch(request):
         for frozen in (expected.parent / "file-history").glob("*"):
             copy_history(frozen, Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "file-history" / frozen.name)
         args += ["--resume", _runtime["path"](expected), "--fork-session", "--session-id", session_id]
-    else:
+    elif not own or request.get("fresh"):
         args += ["--resume", session_id] if request.get("resume") else ["--session-id", session_id]
-    args += worktree
+    args += own[1] if own else worktree
     options = request.get("options") or {}
     if re.fullmatch(r"[a-z][a-z0-9.-]{0,63}", options.get("model") or ""):
         args += ["--model", options["model"]]
@@ -2336,7 +2369,7 @@ def launch(request):
         return _platform["launch_cli"](args, request, connection, state_file)
     # Managed account wrappers need their private launch state until they reach
     # the official executable; the ordinary direct launch crosses that boundary here.
-    managed = len(request["prefix"]) == 5 and request["prefix"][3] == "run"
+    managed = managed_prefix(request["prefix"])
     if args[0] == "claude" and _runtime["incomplete_claude_launcher"](shutil.which("claude")):
         missing_cli(FileNotFoundError())
     try:
@@ -2590,6 +2623,9 @@ def main():
         request = json.load(sys.stdin) if argument == "-" else json.loads(argument)
         if mode == "launch":
             return launch(request)
+        if mode == "own":
+            os.umask(shell_umask)
+            return launch_own(request)
         if mode == "terminal":
             return start_terminal(request, shell_umask) if os.name == "posix" else launch(request)
         if mode == "discover":

@@ -1511,7 +1511,7 @@ func TestWaitingDesktopApprovalMovesToPhone(t *testing.T) {
 		t.Fatal("missing legacy history", listing.Body.String())
 	}
 	path := "/api/mobile/cli/sessions/" + catalog.Sessions[0].ID
-	opened := request(s, "POST", path+"/open", s.origin, `{"automatic":true}`, true)
+	opened := request(s, "POST", path+"/open", s.origin, `{"automatic":true,"takeover":true}`, true)
 	if opened.Code != 200 {
 		t.Fatal(opened.Code, opened.Body.String())
 	}
